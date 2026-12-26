@@ -267,7 +267,7 @@ fn channel_major(m: &[f64], channels: usize) -> Vec<f64> {
 #[inline]
 fn transmittance(d: &mut [f64; WL]) {
     for v in d.iter_mut() {
-        let t = (-*v * std::f64::consts::LN_10).exp();
+        let t = crate::fastmath::exp(-*v * std::f64::consts::LN_10);
         *v = if t.is_nan() { 0.0 } else { t };
     }
 }
@@ -406,9 +406,13 @@ impl Look {
             }
         };
         let mut lut = vec![0.0; l * l * nf];
-        lut.par_chunks_mut(nf)
-            .enumerate()
-            .for_each(|(cell, out)| relight(&table.spectra[cell * WL..(cell + 1) * WL], out));
+        lut.par_chunks_mut(nf * l.max(1))
+            .zip(table.spectra.par_chunks(WL * l.max(1)))
+            .for_each(|(out, spectra)| {
+                for (o, s) in out.chunks_exact_mut(nf).zip(spectra.chunks_exact(WL)) {
+                    relight(s, o);
+                }
+            });
         let tx = scene_xy[0];
         let white_tc = [
             ((1.0 - tx) * (1.0 - tx)).clamp(0.0, 1.0),
@@ -667,8 +671,9 @@ impl Plan {
                 let mut out = [0.0; 3];
                 for (c, o) in out.iter_mut().enumerate().take(np) {
                     let raw = dot(&t, &pp.sensitivity[c * WL..(c + 1) * WL]);
-                    let log_raw = ((raw * pp.factor[c]).max(0.0) + 1e-10).log10();
-                    let exposed = 10f64.powf(log_raw) * pp.print_exposure;
+                    // Python's `10 ** log10(max(raw, 0) + 1e-10)`, without the
+                    // round trip (it only adds rounding).
+                    let exposed = ((raw * pp.factor[c]).max(0.0) + 1e-10) * pp.print_exposure;
                     *o = pp.curves[c].eval((exposed.max(0.0) + 1e-10).log10());
                 }
                 out
@@ -678,10 +683,8 @@ impl Plan {
         let s = &self.scan;
         let mut t = spectral_density(&s.base_density, &s.channel_density, &scanned[..s.channels]);
         transmittance(&mut t);
-        let xyz: [f64; 3] = std::array::from_fn(|k| {
-            let v = dot(&t, &s.light_cmfs[k * WL..(k + 1) * WL]);
-            10f64.powf((v.max(0.0) + 1e-10).log10())
-        });
+        let xyz: [f64; 3] =
+            std::array::from_fn(|k| dot(&t, &s.light_cmfs[k * WL..(k + 1) * WL]).max(0.0) + 1e-10);
         let rgb = colour::apply(&s.xyz_to_rgb, xyz);
         match &self.output_gamut {
             Some(g) => g.compress(rgb),

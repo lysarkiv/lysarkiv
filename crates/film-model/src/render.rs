@@ -281,6 +281,12 @@ impl Plan {
             if h.bounces(nf) {
                 let mut tmp = vec![0.0f32; n];
                 for (c, p) in raw.iter_mut().enumerate() {
+                    let a = h.strength[c];
+                    let norm = if h.renormalize { 1.0 + a } else { 1.0 };
+                    if a == 0.0 && norm == 1.0 {
+                        // (v + blur * 0) / 1: nothing to blur.
+                        continue;
+                    }
                     let mut acc = vec![0.0f64; n];
                     for (k, wk) in h.bounce_weights.iter().enumerate() {
                         let sigma =
@@ -290,8 +296,6 @@ impl Plan {
                             .zip(tmp.par_iter())
                             .for_each(|(a, &t)| *a += t as f64 * wk);
                     }
-                    let a = h.strength[c];
-                    let norm = if h.renormalize { 1.0 + a } else { 1.0 };
                     p.par_iter_mut()
                         .zip(acc.par_iter())
                         .for_each(|(v, &b)| *v = ((*v as f64 + b * a) / norm) as f32);

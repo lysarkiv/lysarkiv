@@ -559,6 +559,7 @@ Portra 400 on Endura, rendering only (no file reading or writing):
 | A (Negs), CPU, f32 | core / defaults / grain | 3.2 s / 3.7 s / 7.2 s | 5.8 s / 8.7 s / 19.2 s |
 | A (Negs), GPU, f32, wgpu 24 | core / defaults / grain | 0.16 s / 0.21 s / 0.26 s | 0.36 s / 0.49 s / 0.63 s |
 | B (ours), CPU, f64 | core / defaults / grain | 1.6 s / 2.8–3.3 s / 4.0 s | 3.9 s / 6.9–7.5 s / 9.9 s, 12 GB peak memory |
+| B (ours), GPU, f32, wgpu 30 (film-gpu) | core / no grain / grain | 0.07 s / 0.21 s / 0.25 s | 0.18 s / 0.83 s / 0.93 s |
 
 Negs's published numbers (M1 Pro, Negs 0.10, defaults with LUTs on):
 24.5 MP 0.9 s GPU / 13.2 s CPU f64; 60.5 MP 2.1 s / 35.3 s; Python
@@ -577,6 +578,10 @@ spektrafilm on the same machine (`docs/benchmarks.md`).
   the interactive path.
 - The interactive preview target needs the GPU stage: at Negs's GPU speed,
   a 3 MP view takes about 20–35 ms (scaled from the 24 MP times).
+- Our GPU stage (film-gpu) renders a 3 MP preview with everything on in
+  about 29 ms and a 4 MP preview in about 37 ms, including copying the
+  image in and out; a new plan after a slider move takes about 3 ms on the
+  CPU (the first plan in a process about 10–15 ms).
 
 ## 10. How stocks and tables reach the app
 

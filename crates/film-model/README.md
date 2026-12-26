@@ -25,7 +25,7 @@ let table = SpectralTable::load(&table_npy, &table_toml)?;
 let filters = EnlargerFilters { kg3: Some(FilterCurve::from_csv(&kg3_csv, Scale::Fraction)?), ..Default::default() };
 let data = StockData { couplers, grain, neutral_filters }; // presets from the pack
 let look = Look::new(film, Output::Print(Box::new(paper)), &data)?;
-let plan = look.plan(&table, &filters)?;               // about 10 ms
+let plan = look.plan(&table, &filters)?;               // about 10 ms the first time, 3 ms after
 let opts = RenderOptions { pixel_pitch_um: pixel_pitch_um(w, h, 35.0), seed: 1 };
 let rgb = plan.render_in_bands(&input, w, h, &opts, DEFAULT_BAND_ROWS)?;
 ```
@@ -136,6 +136,10 @@ The input and output alone are 0.58 GB at 24 MP and 1.44 GB at 60 MP, so
 1024-row bands work in about 0.4 GB (24 MP) and 0.8 GB (60 MP) on top.
 Bands cost extra time because the early steps also run on the margins.
 Python spektrafilm needs about 12 GB for a 60 MP frame.
+
+These times were measured on an idle machine before later speed-ups that
+cut the CPU time used by 10–17% (core 10%, whole frame 12%, bands 16–17%),
+measured on a busy machine, so the table above has not been redone.
 
 ## GPU
 

@@ -131,6 +131,8 @@ pub enum Entry {
     Encode,
     FirV,
     FirH,
+    /// Both FIR passes in one dispatch (what the programs use).
+    Fir,
     IirH,
     IirV,
     IirRun,
@@ -171,7 +173,7 @@ use Binding::{Input, Look, Output, Pass, Read as R, Tables, Write as W};
 
 impl Entry {
     /// Every entry point, for compiling them up front.
-    pub const ALL: [Entry; 17] = [
+    pub const ALL: [Entry; 18] = [
         Entry::Expose,
         Entry::DevelopStart,
         Entry::DevelopFinish,
@@ -184,6 +186,7 @@ impl Entry {
         Entry::Encode,
         Entry::FirV,
         Entry::FirH,
+        Entry::Fir,
         Entry::IirH,
         Entry::IirV,
         Entry::IirRun,
@@ -206,6 +209,7 @@ impl Entry {
             Entry::Encode => "encode",
             Entry::FirV => "fir_v",
             Entry::FirH => "fir_h",
+            Entry::Fir => "fir",
             Entry::IirH => "iir_h",
             Entry::IirV => "iir_v",
             Entry::IirRun => "iir_run",
@@ -233,6 +237,7 @@ impl Entry {
             | Entry::GrainFinish
             | Entry::FirV
             | Entry::FirH
+            | Entry::Fir
             | Entry::IirH
             | Entry::IirRun
             | Entry::Copy => PLANES_IN_OUT,
