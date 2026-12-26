@@ -281,16 +281,15 @@ lines of WGSL show the size of the job, but we don't copy them under B.
 **The order of per-pixel and spatial steps.** This is the main design
 constraint:
 
-1. per pixel: spectral upsampling, film exposure (log raw);
-2. **spatial: halation and scatter** (blurs of the exposure);
+1. per pixel: spectral upsampling, linear film exposure;
+2. **spatial: camera diffusion, then halation and scatter** (blurs of the exposure);
 3. per pixel: development through the density curves;
 4. **spatial: DIR coupler diffusion** (blur of the developed density);
 5. per pixel: coupler correction, development at the corrected exposure;
 6. **spatial: grain** (on film density);
 7. per pixel: enlarger, print exposure, print development, scan, output
    gamut compression;
-8. **spatial: the scanner's unsharp mask** (and glare and diffusion
-   filters, when on);
+8. **spatial: the scanner's unsharp mask** (scanner glare is not ported);
 9. per pixel: encode.
 
 The B prototype confirmed this order. So "colour per pixel" is really four per-pixel blocks with spatial steps
@@ -307,6 +306,14 @@ spektrafilm's blurs are recursive (Young–van Vliet) filters with infinite
 reach, so tiles only approach the whole image as the margin grows: in the
 B prototype, 512 px tiles of a 1536 px image differed from the whole image
 by ΔE00 0.078 with a 32 px margin, 0.002 with 96 px and 0.000 with 256 px.
+
+Camera diffusion fits spektrafilm's default Black Pro-Mist kernel with
+weighted separable blurs so it can use the same CPU and GPU blur passes.
+The wider blurs run on a smaller grid aligned to the frame, not the tile.
+The margin adds seven widths of the widest diffusion blur, plus the
+grid's sampling reach, before the halation margin. At zero strength the
+step adds no margin or blur passes. Enlarger diffusion is still unported:
+it would need a separate print exposure step before print development.
 At 60 MP the widest blur's σ is about 150 px, so a full-quality margin is
 about 600 px. For
 export tiles (2,048 px) that is fine. For small preview tiles it is not;

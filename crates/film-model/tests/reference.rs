@@ -12,6 +12,9 @@ use film_model::RenderOptions;
 /// 1e-3 to catch regressions early.
 const CORE_LIMIT: f64 = 1e-3;
 const SPATIAL_LIMIT: f64 = 1e-3;
+// The separable camera filter is an approximation to Python's radial FFT
+// filter; use the original spatial-effects limit for it.
+const DIFFUSION_LIMIT: f64 = 0.5;
 
 #[test]
 fn colour_model_matches_python() {
@@ -74,6 +77,52 @@ fn spatial_effects_match_python() {
         worst = worst.max(max);
     }
     assert!(worst < SPATIAL_LIMIT, "worst ΔE00 {worst}");
+}
+
+#[test]
+fn camera_diffusion_matches_python() {
+    let Some(d) = data() else { return };
+    let fixture = vector_json("diffusion.json");
+    let integer = |v: &serde_json::Value| v.as_u64().unwrap() as usize;
+    let (w, h) = (integer(&fixture["size"][0]), integer(&fixture["size"][1]));
+    let mut input = vec![0.09; w * h * 3];
+    for (xs, ys, rgb) in [
+        (290..320, 290..320, [2.0, 1.75, 1.5]),
+        (390..420, 265..285, [0.12, 0.35, 0.5]),
+    ] {
+        for y in ys {
+            for x in xs.clone() {
+                input[(y * w + x) * 3..][..3].copy_from_slice(&rgb);
+            }
+        }
+    }
+    let xs = fixture["x"].as_array().unwrap();
+    let ys = fixture["y"].as_array().unwrap();
+    let mut look = d.look("kodak_portra_400", "scan", "core", 0.0);
+    let off = look.plan(&d.table, &d.filters).unwrap();
+    assert!(off.is_per_pixel());
+    for case in fixture["cases"].as_array().unwrap() {
+        let grade = case["grade"].as_f64().unwrap();
+        look.camera_diffusion_strength = grade;
+        let plan = look.plan(&d.table, &d.filters).unwrap();
+        let opts = RenderOptions {
+            pixel_pitch_um: case["pitch"].as_f64().unwrap(),
+            seed: 0,
+        };
+        assert!(!plan.is_per_pixel());
+        assert!(plan.margin(opts.pixel_pitch_um) > off.margin(opts.pixel_pitch_um));
+        let render = plan.render(&input, w, h, &opts).unwrap();
+        let ours: Vec<f32> = ys
+            .iter()
+            .flat_map(|y| xs.iter().map(move |x| (integer(y) * w + integer(x)) * 3))
+            .flat_map(|i| &render[i..][..3])
+            .copied()
+            .collect();
+        let python = vector_rgb(case["vector"].as_str().unwrap());
+        let (max, mean) = delta_e(&ours, &python);
+        println!("camera diffusion grade {grade}: ΔE00 max {max:.4}, mean {mean:.4}");
+        assert!(max < DIFFUSION_LIMIT, "grade {grade}: ΔE00 {max}");
+    }
 }
 
 #[test]

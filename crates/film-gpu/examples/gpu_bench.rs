@@ -9,7 +9,8 @@
 //!
 //! Each case runs four times; the first (which also creates the buffers) is
 //! reported apart, then the best of the other three. `--cpu` also times
-//! film-model's CPU path for the same frames.
+//! film-model's CPU path for the same frames. `--diffusion` compares grade
+//! ½ to off on the 4 MP preview and 24 MP export with a full film look.
 
 use film_gpu::FilmGpu;
 use film_model::data::filter::{FilterCurve, Scale};
@@ -39,6 +40,8 @@ fn ms(d: Duration) -> f64 {
 
 fn main() {
     let cpu = std::env::args().any(|a| a == "--cpu");
+    // Isolate the cost of diffusion at the two standard preview/export sizes.
+    let diffusion = std::env::args().any(|a| a == "--diffusion");
     let root =
         std::path::PathBuf::from(std::env::var_os("FILM_MODEL_DATA").expect("set FILM_MODEL_DATA"));
     let read = |rel: &str| std::fs::read(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
@@ -65,7 +68,7 @@ fn main() {
     let film = Profile::load(&read("profiles/kodak_portra_400.json")).unwrap();
     let paper = Profile::load(&read("profiles/kodak_portra_endura.json")).unwrap();
     let full = Look::new(film, Output::Print(Box::new(paper)), &stock).unwrap();
-    let looks = [
+    let mut looks = vec![
         (
             "core",
             full.clone().without_spatial_effects().without_grain(),
@@ -73,6 +76,11 @@ fn main() {
         ("no grain", full.clone().without_grain()),
         ("full", full.clone()),
     ];
+    if diffusion {
+        let mut on = full;
+        on.camera_diffusion_strength = 0.5;
+        looks = vec![looks.pop().unwrap(), ("full + diffusion grade 0.5", on)];
+    }
 
     let (device, queue) = film_gpu::headless_device().expect("no GPU adapter");
     let mut gpu = FilmGpu::new(device, queue).unwrap();
@@ -109,6 +117,9 @@ fn main() {
         ),
     ];
     for (frame, w, h, region) in frames {
+        if diffusion && !matches!(frame, "preview 4 MP" | "24 MP") {
+            continue;
+        }
         let img = image(w, h);
         let opts = RenderOptions {
             pixel_pitch_um: pixel_pitch_um(w, h, 35.0),

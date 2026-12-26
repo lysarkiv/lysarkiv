@@ -160,6 +160,16 @@ fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<d
             preview > 0.3,
             "the preview shows the film look",
         )?;
+        client.execute("develop.film.set", json!({ "diffusion": 100 }))?;
+        let diffused = export_once(client, &dir.join("diffused"), EDGE)?;
+        let (top, bottom) = band_changed(&filmed, &diffused)?;
+        check(
+            top.max(bottom) > 0.01,
+            "camera diffusion changes the film export",
+        )?;
+        client.execute("edit.undo", json!({}))?;
+        let diffusion_undone = export_once(client, &dir.join("diffusion-undone"), EDGE)?;
+        check(diffusion_undone == filmed, "undo restores the film without diffusion")?;
     } else {
         check(
             plain == filmed,

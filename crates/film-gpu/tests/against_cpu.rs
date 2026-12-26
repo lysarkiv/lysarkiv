@@ -131,6 +131,79 @@ fn spatial_effects_match_the_cpu() {
     }
 }
 
+#[test]
+fn camera_diffusion_matches_cpu_and_render_crops() {
+    let Some(d) = data() else { return };
+    let Some(mut g) = gpu() else { return };
+    let (w, h) = (920, 740);
+    let input = chart(w, h);
+    let mut look = d.look("kodak_portra_400", "kodak_portra_endura", "spatial", 0.0);
+    look.couplers.diffusion_tail_um = 30.0;
+    let off = look.plan(&d.table, &d.filters).unwrap();
+    look.camera_diffusion_strength = 0.5;
+    let plan = look.plan(&d.table, &d.filters).unwrap();
+    let opts = RenderOptions {
+        pixel_pitch_um: 14.0,
+        seed: 7,
+    };
+    let region = Region {
+        x: 326,
+        y: 263,
+        width: 164,
+        height: 145,
+    };
+    assert!(plan.margin(opts.pixel_pitch_um) > off.margin(opts.pixel_pitch_um));
+    let program = plan.gpu_program(w, h, region, &opts).unwrap();
+    assert!(program.crops[0].w < w && program.crops[0].h < h);
+    g.set_plan(&plan).unwrap();
+    let gpu = g.render(&input, w, h, &opts).unwrap();
+    let cpu = plan.render(&input, w, h, &opts).unwrap();
+    let bands = g.render_in_bands(&input, w, h, &opts, 140).unwrap();
+    assert!(g.stats().tiles > 1);
+    let cpu_bands = plan.render_in_bands(&input, w, h, &opts, 140).unwrap();
+    let part = g.render_region(&input, w, h, region, &opts).unwrap();
+    let window = Region {
+        x: 41,
+        y: 33,
+        width: w - 90,
+        height: h - 80,
+    };
+    let window_input: Vec<f32> = (window.y..window.y + window.height)
+        .flat_map(|y| &input[(y * w + window.x) * 3..][..window.width * 3])
+        .copied()
+        .collect();
+    let window_rgb = g
+        .render_window(
+            &window_input,
+            window.width,
+            window.height,
+            (window.x, window.y),
+            &opts,
+        )
+        .unwrap();
+    let inner: Vec<f32> = (region.y - window.y..region.y + region.height - window.y)
+        .flat_map(|y| {
+            &window_rgb[(y * window.width + region.x - window.x) * 3..][..region.width * 3]
+        })
+        .copied()
+        .collect();
+    let expected: Vec<f32> = (region.y..region.y + region.height)
+        .flat_map(|y| &gpu[(y * w + region.x) * 3..][..region.width * 3])
+        .copied()
+        .collect();
+    let (max, mean, _) = delta_e(&gpu, &cpu);
+    let (band_max, _, _) = delta_e(&bands, &gpu);
+    let (cpu_band_max, _, _) = delta_e(&cpu_bands, &cpu);
+    let (part_max, _, _) = delta_e(&part, &expected);
+    let (window_max, _, _) = delta_e(&inner, &expected);
+    println!(
+        "diffusion ΔE00: GPU/CPU max {max:.5}, mean {mean:.5}; GPU bands {band_max:.5}, CPU bands {cpu_band_max:.5}, GPU region {part_max:.5}, GPU window {window_max:.5}"
+    );
+    for error in [max, band_max, cpu_band_max, part_max, window_max] {
+        assert!(error < NO_GRAIN_LIMIT, "diffusion ΔE00 {error}");
+    }
+}
+
 /// The ColorChecker's 24 patches (sRGB, 8 bit), a log grey ramp, saturated
 /// ProPhoto colours and speculars up to 16× white, in linear ProPhoto.
 fn chart(w: usize, h: usize) -> Vec<f32> {

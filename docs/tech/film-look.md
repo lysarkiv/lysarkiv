@@ -31,10 +31,17 @@ settings schema 29) holds one film look, or nothing:
   `grain_size` (25…400 %, default 100) and `development_time` (the
   profile's own units, left out for the stock's default).
 
-A film look never names a pack, a pack version or a path. Newer packs or a
-newer build therefore never change an existing photo. The photo keeps
-rendering with the data and model it names, or shows that the data is
-missing.
+Diffusion works like a Black Pro-Mist filter in front of the lens. It
+softens detail and spreads light from bright areas before the film's
+halation. A value of 50 is grade ½ and 100 is grade 1 (about 41% of light
+is redistributed). Below 12.5 the effect fades smoothly to off, rather
+than jumping straight to the first grade. Zero leaves the render and its
+cache key unchanged. If a photo already had a nonzero value saved before
+diffusion was available, it now renders with that value.
+
+A film look never names a pack, a pack version or a path. A newer pack
+doesn't change an existing photo. The photo keeps rendering with the data
+and model it names, or shows that the data is missing.
 
 The store computes a pack's preset pin by hashing `film-pack-v1` and a
 NUL byte, then the raw SHA-256 digests of `pack.toml` and `SOURCES.toml`,

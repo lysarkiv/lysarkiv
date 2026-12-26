@@ -156,6 +156,8 @@ pub struct Look {
     pub encoding: Encoding,
     /// Camera exposure, stops.
     pub exposure_ev: f64,
+    /// Camera Black Pro-Mist strength, in commercial grades (0 = off).
+    pub camera_diffusion_strength: f64,
     pub halation: Halation,
     pub couplers: Couplers,
     pub grain: GrainParams,
@@ -188,6 +190,7 @@ impl Look {
             output_gamut: Some(OutputGamut::default()),
             encoding: Encoding::Srgb,
             exposure_ev: 0.0,
+            camera_diffusion_strength: 0.0,
             halation,
             couplers,
             grain,
@@ -211,9 +214,10 @@ impl Look {
             .unwrap_or(NeutralFilters::FALLBACK);
     }
 
-    /// `debug.deactivate_spatial_effects`: no halation, scatter, coupler
+    /// `debug.deactivate_spatial_effects`: no diffusion, halation, scatter, coupler
     /// spread, grain blurs or scanner sharpening.
     pub fn without_spatial_effects(mut self) -> Look {
+        self.camera_diffusion_strength = 0.0;
         self.halation.active = false;
         self.halation.scatter_core_um = [0.0; 3];
         self.halation.scatter_tail_um = [0.0; 3];

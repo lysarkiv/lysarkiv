@@ -14,6 +14,7 @@ pub mod colour;
 pub mod couplers;
 pub mod curves;
 pub mod data;
+mod diffusion;
 pub mod error;
 mod fastmath;
 pub mod gamut;

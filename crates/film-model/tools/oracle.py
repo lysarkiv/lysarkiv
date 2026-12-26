@@ -7,6 +7,8 @@ commit 28bf883) is importable:
 
     python tools/oracle.py /path/to/spektrafilm/src/spektrafilm/data tests/vectors
 
+Pass `--diffusion-only` after the paths to regenerate just the diffusion vectors.
+
 It writes, for a few film and paper pairs:
 
 - core_<case>.npy: 300 colour patches and a grey ramp through the colour
@@ -105,9 +107,37 @@ def sha256(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def diffusion_vectors(out):
+    # A flat field, a bright block, and a coloured block. Sample cuts across
+    # both blocks and their surround rather than storing full frames.
+    w = h = 768
+    img = np.full((h, w, 3), 0.09, np.float32)
+    img[290:320, 290:320] = [2.0, 1.75, 1.5]
+    img[265:285, 390:420] = [0.12, 0.35, 0.5]
+    xs = sorted(set(range(200, 480, 11)) | {0, 289, 290, 319, 320, 389, 390, 419, 420})
+    ys = [0, 267, 289, 298, 320, 340, 390]
+    cases = []
+    for pitch, grade, name in [(14.0, 0.125, "eighth"), (6.0, 0.5, "half"), (14.0, 1.0, "one")]:
+        p = build("kodak_portra_400", "scan", "core", film_format_mm=pitch * w / 1000.0)
+        p = digest_params(p)
+        p.camera.diffusion_filter.active = True
+        p.camera.diffusion_filter.strength = grade
+        sim = Simulator(p)
+        result = np.asarray(sim.process(img.astype(np.float64)))
+        vector = f"diffusion_{name}.npy"
+        np.save(os.path.join(out, vector), result[np.ix_(ys, xs)][..., :3].astype(np.float32))
+        cases.append({"pitch": pitch, "grade": grade, "vector": vector})
+    with open(os.path.join(out, "diffusion.json"), "w") as f:
+        json.dump({"size": [w, h], "x": xs, "y": ys, "cases": cases}, f, indent=1)
+        f.write("\n")
+
+
 def main():
-    data, out = sys.argv[1], sys.argv[2]
+    data, out = sys.argv[1:3]
     os.makedirs(out, exist_ok=True)
+    if sys.argv[3:] == ["--diffusion-only"]:
+        diffusion_vectors(out)
+        return
     manifest = {"spektrafilm_commit": "28bf883", "table": TABLE, "cases": [], "files": {}}
     used = {
         f"luts/spectral_upsampling/{TABLE}_reflectance_xy_tc.npy",
@@ -170,6 +200,7 @@ def main():
     manifest["spatial_input"] = "64 x 48 synthetic image"
     with open(os.path.join(out, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)
+    diffusion_vectors(out)
 
 
 if __name__ == "__main__":

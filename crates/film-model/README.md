@@ -49,18 +49,23 @@ Images are interleaved RGB `f32`: linear in the look's input space
 ## What the model does
 
 In order: the spectral table relit by the film's reference light (with
-the input gamut remap), exposure, halation and in-emulsion scatter,
+the input gamut remap), exposure, camera diffusion, halation and in-emulsion scatter,
 development with DIR couplers and their spread, grain, the enlarger and
 the paper (print route), the scan to XYZ and the output space, output
 gamut compression (Oklch), scanner sharpening, sRGB encoding.
 
 Not ported (spektrafilm defaults leave all of them off, except glare which
-the debug switches turn off): glare, camera and enlarger diffusion filters,
+the debug switches turn off): glare, enlarger diffusion filters,
 lens blur, highlight boost, black and white correction, preflash, camera
 colour filters, base-density tuning, auto exposure, the Hanatos irradiance
 table (only reflectance tables load), the enlarger and scanner LUT
 shortcuts, the "convert film" routes and transfer curves other than sRGB
 and linear.
+
+Camera diffusion is the default Black Pro-Mist profile, off unless
+requested. The CPU and GPU use the same separable fit to the Python filter
+on the linear film exposure. The filter mixes light across nearby pixels
+without changing a flat field's exposure.
 
 ## Grain
 

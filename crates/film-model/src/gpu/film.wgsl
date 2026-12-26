@@ -476,6 +476,52 @@ fn copy_planes(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
+// Broad camera diffusion lobes use a coarse grid anchored in the frame,
+// not the tile. This keeps the taps aligned in bands and in zoomed windows.
+@compute @workgroup_size(16, 16)
+fn diffusion_reduce(@builtin(global_invocation_id) id: vec3<u32>) {
+    let p = px(id);
+    if !p.ok {
+        return;
+    }
+    let scale = pu(0u);
+    let phase = pass_.geo.zw % vec2<u32>(scale);
+    let start = vec2<i32>(id.xy * scale) - vec2<i32>(phase);
+    let end = vec2<i32>(i32(pu(1u)) - 1, i32(pu(2u)) - 1);
+    for (var l = 0u; l < lanes(); l++) {
+        var sum = 0.0;
+        for (var dy = 0u; dy < scale; dy++) {
+            let y = u32(clamp(start.y + i32(dy), 0, end.y));
+            for (var dx = 0u; dx < scale; dx++) {
+                let x = u32(clamp(start.x + i32(dx), 0, end.x));
+                sum += rd(l, y * stride() + x);
+            }
+        }
+        wset(l, p.y * pass_.rect.z + p.x, sum / f32(scale * scale));
+    }
+}
+
+@compute @workgroup_size(16, 16)
+fn diffusion_expand(@builtin(global_invocation_id) id: vec3<u32>) {
+    let p = px(id);
+    if !p.ok {
+        return;
+    }
+    let scale = pu(0u);
+    let phase = pass_.geo.zw % vec2<u32>(scale);
+    let end = vec2<u32>(pu(1u), pu(2u)) - vec2<u32>(1u);
+    let q = clamp((vec2<f32>(id.xy + phase) + 0.5) / f32(scale) - 0.5,
+                  vec2<f32>(0.0), vec2<f32>(end));
+    let lo = vec2<u32>(q);
+    let hi = min(lo + 1u, end);
+    let f = fract(q);
+    for (var l = 0u; l < lanes(); l++) {
+        let top = mix(rd(l, lo.y * pu(1u) + lo.x), rd(l, lo.y * pu(1u) + hi.x), f.x);
+        let bottom = mix(rd(l, hi.y * pu(1u) + lo.x), rd(l, hi.y * pu(1u) + hi.x), f.x);
+        wset(l, p.i, mix(top, bottom, f.y));
+    }
+}
+
 const FIR_TAPS: u32 = 19u;
 
 /// The FIR's vertical pass (r to w); radius in `u[l]`, weights in
