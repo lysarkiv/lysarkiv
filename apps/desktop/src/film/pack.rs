@@ -67,7 +67,7 @@ pub(super) struct Source {
 }
 
 impl Source {
-    fn licence_label(&self) -> &str {
+    pub(super) fn licence_label(&self) -> &str {
         match self.licence.as_deref() {
             None | Some("" | "NOASSERTION") => "Licence not confirmed; for your own use.",
             Some(licence) => licence,
@@ -85,18 +85,19 @@ impl Source {
     pub fn credit(&self) -> String {
         let mut credit = vec![self.path.clone()];
         credit.push(self.short_credit());
-        credit.extend(
-            [
-                &self.repository,
-                &self.copyright,
-                &self.change,
-                &self.licence_note,
-            ]
-            .into_iter()
-            .flatten()
-            .cloned(),
-        );
+        credit.extend(self.details().map(str::to_owned));
         credit.join(" — ")
+    }
+
+    pub(super) fn details(&self) -> impl Iterator<Item = &str> {
+        [
+            self.repository.as_deref(),
+            self.copyright.as_deref(),
+            self.change.as_deref(),
+            self.licence_note.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 

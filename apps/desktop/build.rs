@@ -72,7 +72,7 @@ fn main() {
                 assert!(!license.is_empty(), "no license declared for {package}");
                 license
             };
-            format!("{package}  |  {license}")
+            format!("{package}\t{license}")
         })
         .collect();
     assert!(!notices.is_empty(), "no desktop dependency notices");

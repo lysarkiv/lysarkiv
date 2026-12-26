@@ -2,31 +2,134 @@ import { ScrollView, VerticalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
 import { Appearance, Metrics, Palette, Theme } from "theme.slint";
 
+export enum AboutPage { overview, acknowledgements, licence }
+
+export struct NoticeRow {
+    name: string,
+    summary: string,
+    url: string,
+    details: string,
+}
+
+export struct NoticeSection {
+    heading: string,
+    rows: [NoticeRow],
+}
+
 component AboutText inherits Text {
     color: Palette.text;
     font-size: Metrics.font-body;
-    horizontal-alignment: center;
     wrap: word-wrap;
+}
+
+component NoticeEntry inherits VerticalLayout {
+    in property <NoticeRow> entry;
+    property <bool> expanded;
+    callback open-link(string);
+    spacing: Metrics.space-sm;
+
+    HorizontalLayout {
+        spacing: Metrics.space-md;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            AboutText {
+                text: root.entry.name;
+                font-weight: 600;
+            }
+            if root.entry.summary != "": AboutText {
+                text: root.entry.summary;
+                color: Palette.muted;
+            }
+        }
+        if root.entry.url != "": Button {
+            text: "Website";
+            accessible-label: "Open website for " + root.entry.name;
+            focusable: true;
+            clicked => { root.open-link(root.entry.url); }
+        }
+        if root.entry.details != "": Button {
+            text: root.expanded ? "Hide" : "Show";
+            accessible-label: (root.expanded ? "Hide " : "Show ") + root.entry.name;
+            focusable: true;
+            clicked => { root.expanded = !root.expanded; }
+        }
+    }
+    if root.expanded: Rectangle {
+        background: Palette.raised;
+        border-radius: 6px;
+        VerticalLayout {
+            padding: Metrics.space-md;
+            TextInput {
+                text: root.entry.details;
+                color: Palette.text;
+                font-size: Metrics.font-body;
+                read-only: true;
+                single-line: false;
+                wrap: word-wrap;
+                accessible-label: root.entry.name;
+            }
+        }
+    }
+}
+
+component AboutDocument inherits ScrollView {
+    in property <[NoticeSection]> sections;
+    callback open-link(string);
+    vertical-stretch: 1;
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    content-height: content.preferred-height;
+
+    content := VerticalBox {
+        width: parent.width;
+        alignment: start;
+        padding: 0px;
+        padding-right: Metrics.space-md;
+        spacing: Metrics.space-lg;
+        for section in root.sections: VerticalLayout {
+            spacing: Metrics.space-sm;
+            AboutText {
+                text: section.heading;
+                font-size: Metrics.font-title;
+                font-weight: 650;
+            }
+            Rectangle {
+                height: 1px;
+                background: Palette.border;
+            }
+            for entry in section.rows: NoticeEntry {
+                entry: entry;
+                open-link(url) => { root.open-link(url); }
+            }
+        }
+    }
 }
 
 export component AboutWindow inherits Window {
     title: "About Lysarkiv";
-    preferred-width: 520px;
-    min-width: 440px;
-    preferred-height: 520px;
+    preferred-width: 600px;
+    min-width: 500px;
+    preferred-height: 600px;
     min-height: 440px;
     background: Palette.background;
-    default-font-family: "Inter";
+    default-font-family: Metrics.font-family;
     forward-focus: keys;
 
     in property <string> version;
     in property <string> build;
-    in property <string> notices;
-    in-out property <bool> showing-notices;
+    in property <[NoticeSection]> acknowledgements;
+    in property <[NoticeSection]> licence;
+    in-out property <AboutPage> page: AboutPage.overview;
+    in-out property <string> link-error;
     property <image> stack: @image-url("../../../docs/img/lysarkiv-stack.svg");
-    out property <bool> logo-visible: !showing-notices && stack.width > 0;
+    out property <bool> logo-visible: page == AboutPage.overview && stack.width > 0;
+    out property <string> build-label: "Version " + version
+        + (build == "development" ? "  ·  Development build" : "  ·  Commit " + build);
     callback dismiss();
     callback app-action(string);
+    callback copy-page();
+    callback open-link(string);
 
     // Slint installs an app menu for the focused window on macOS. Keep
     // these roles here as well so its default menu can't bypass app.quit.
@@ -54,13 +157,10 @@ export component AboutWindow inherits Window {
     }
 
     keys := FocusScope {
+        init => { self.focus(); }
         capture-key-pressed(event) => {
             if event.modifiers.control && event.text == "w" {
                 root.dismiss();
-                return accept;
-            }
-            if event.text == Key.Escape && root.showing-notices {
-                root.showing-notices = false;
                 return accept;
             }
             if event.text == Key.Escape {
@@ -71,69 +171,102 @@ export component AboutWindow inherits Window {
         }
 
         VerticalLayout {
-            padding: 20px;
-            spacing: 12px;
+            padding: Metrics.space-lg;
+            spacing: Metrics.space-lg;
 
-            if !root.showing-notices: VerticalLayout {
-                spacing: 8px;
+            if root.page == AboutPage.overview: VerticalLayout {
+                alignment: center;
+                vertical-stretch: 1;
+                spacing: Metrics.space-sm;
                 Image {
                     source: root.stack;
                     image-fit: contain;
-                    vertical-stretch: 1;
                     preferred-height: 220px;
-                    min-height: 140px;
-                    max-height: 250px;
+                    min-height: 135px;
                     accessible-role: image;
                     accessible-label: "Lysarkiv slide stack";
                 }
                 AboutText {
                     text: "Lysarkiv";
+                    horizontal-alignment: center;
                     font-size: Metrics.font-title * 2;
                     font-weight: 650;
                 }
-                AboutText { text: "Sort, keep and develop your photos"; }
                 AboutText {
-                    text: "Version " + root.version + "  ·  Build: " + root.build;
-                    color: Palette.muted;
+                    text: "Sort, keep and develop your photos";
+                    horizontal-alignment: center;
                 }
-                AboutText {
-                    text: "Copyright © Lysarkiv contributors";
-                    color: Palette.muted;
-                }
-                AboutText {
-                    text: "The project is GPL-3.0-or-later. This app build is GPL-3.0-only because it uses Slint under that licence.";
-                }
-            }
-            if root.showing-notices: VerticalLayout {
-                spacing: 12px;
-                AboutText {
-                    text: "Credits & Notices";
-                    font-size: Metrics.font-title;
-                    font-weight: 650;
-                }
-                ScrollView {
-                    vertical-stretch: 1;
-                    horizontal-scrollbar-policy: always-off;
-                    content-width: self.visible-width;
-                    VerticalBox {
-                        width: parent.width;
-                        padding: 12px;
-                        Text {
-                            text: root.notices;
-                            color: Palette.text;
-                            font-size: Metrics.font-body;
-                            wrap: word-wrap;
-                        }
+                Rectangle { height: Metrics.space-sm; }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: Metrics.space-sm;
+                    AboutText {
+                        text: root.build-label;
+                        vertical-alignment: center;
+                        color: Palette.muted;
+                    }
+                    Button {
+                        text: "Copy";
+                        accessible-label: "Copy version and build";
+                        focusable: true;
+                        clicked => { root.copy-page(); }
                     }
                 }
+                AboutText {
+                    text: "Free software under the GNU GPL 3.0.";
+                    horizontal-alignment: center;
+                    color: Palette.muted;
+                }
+            }
+            if root.page != AboutPage.overview: AboutText {
+                text: root.page == AboutPage.licence ? "Licence" : "Acknowledgements";
+                font-size: Metrics.font-title * 1.5;
+                font-weight: 650;
+            }
+            if root.page == AboutPage.acknowledgements: AboutDocument {
+                sections: root.acknowledgements;
+                open-link(url) => { root.open-link(url); }
+            }
+            if root.page == AboutPage.licence: AboutDocument {
+                sections: root.licence;
+                open-link(url) => { root.open-link(url); }
+            }
+            if root.link-error != "": AboutText {
+                text: root.link-error;
             }
             HorizontalLayout {
-                alignment: center;
-                spacing: 8px;
-                Button {
-                    text: root.showing-notices ? "Back to About" : "Credits & Notices";
+                spacing: Metrics.space-sm;
+                if root.page != AboutPage.overview: Button {
+                    text: "Back to About";
                     focusable: true;
-                    clicked => { root.showing-notices = !root.showing-notices; }
+                    clicked => {
+                        root.page = AboutPage.overview;
+                        root.link-error = "";
+                        keys.focus();
+                    }
+                }
+                if root.page != AboutPage.acknowledgements: Button {
+                    text: "Acknowledgements";
+                    focusable: true;
+                    clicked => {
+                        root.page = AboutPage.acknowledgements;
+                        keys.focus();
+                    }
+                }
+                if root.page != AboutPage.licence: Button {
+                    text: "Licence";
+                    focusable: true;
+                    clicked => {
+                        root.page = AboutPage.licence;
+                        root.link-error = "";
+                        keys.focus();
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.page != AboutPage.overview: Button {
+                    text: "Copy text";
+                    focusable: true;
+                    clicked => { root.copy-page(); }
                 }
                 Button {
                     text: "Close";

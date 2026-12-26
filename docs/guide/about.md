@@ -1,14 +1,18 @@
 ## About Lysarkiv
 
 Choose **Lysarkiv ▸ About Lysarkiv** to see which version you're running.
-An app bundle shows the short Git revision used to build it. A build made
-straight from Cargo shows **development** instead.
+An app bundle shows the Git commit used to build it. A build made straight
+from Cargo says **Development build** instead. Choose **Copy** to copy the
+version and build details, for example when reporting a problem.
 
-The project is licensed under **GPL-3.0-or-later**. The app build is
-**GPL-3.0-only** because it uses Slint under that licence.
+**Acknowledgements** starts with the film simulation and any film packs
+you've installed, followed by the RAW decoder, the interface toolkit,
+fonts, icons and SQLite. Choose **Show** beside an installed pack to see
+the credits and licence for each file. The desktop app's open-source
+libraries are grouped by licence, using Cargo's list for the build platform.
 
-Choose **Credits & Notices** to see the bundled fonts and icons, SQLite, the
-film model's credit to spektrafilm and the Rust libraries used by the desktop
-app. Film packs you installed are listed too, with each file's credit. The library list comes from Cargo for
-the platform the app was built for. Choose **Back to About** or press Escape
-to return to the version and build.
+**Licence** explains why the project is **GPL-3.0-or-later** while this app
+build is **GPL-3.0-only**. It also includes the full GNU GPL and the bundled
+font and icon licences. **Copy text** on either page copies the complete
+text, including details that aren't expanded. **Back to About** returns to
+the version and build; **Escape** closes the window from any page.
