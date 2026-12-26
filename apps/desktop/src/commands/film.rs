@@ -39,6 +39,7 @@ fn refresh(editor: &Editor, app: &AppWindow) {
 }
 
 pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    film::previews::install(app, editor);
     for (id, label, help, pack) in [
         (
             "film.pack.install",

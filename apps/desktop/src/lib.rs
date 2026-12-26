@@ -676,6 +676,8 @@ pub struct Editor {
     /// The app-wide LUT store and the LUTs panel (#81, #368).
     pub luts: RefCell<lut::LutLibrary>,
     pub films: RefCell<film::store::FilmStore>,
+    /// The Film panel's previews of the open photo on each stock (#481).
+    pub film_previews: film::previews::Previews,
     /// The app-wide camera profile store and Settings › Profiles (#368).
     pub profiles: RefCell<camera_profile::store::ProfileSettings>,
     /// Import from Lightroom / Camera Raw…'s review while it is open
@@ -746,6 +748,7 @@ impl Editor {
             commands: commands::registry(),
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
             films: RefCell::default(),
+            film_previews: Default::default(),
             profiles: RefCell::default(),
             migrate: RefCell::default(),
             presets: RefCell::new(presets::PresetController::default()),
@@ -1143,6 +1146,7 @@ impl Editor {
             &self.films.borrow(),
             edits.document().live().adjustments.film.as_ref(),
         );
+        self.film_previews.kick();
         let embedded = self
             .develop
             .dng_rendering()

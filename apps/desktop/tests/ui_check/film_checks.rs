@@ -1,8 +1,10 @@
 use super::*;
 use serde_json::json;
 
+/// Both run in one test, in turn: the second installs the build's film
+/// stage, which is global, and the first checks the panel without one.
 #[test]
-fn film_pack_selection_edits_and_missing_data() {
+fn film_pack_selection_edits_missing_data_and_stock_previews() {
     let Some(starter) = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK") else {
         assert_ne!(
             std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(),
@@ -12,6 +14,17 @@ fn film_pack_selection_edits_and_missing_data() {
         eprintln!("Skipping Film UI check: set PHOTO_WORKFLOW_FILM_PACK to the starter pack ZIP.");
         return;
     };
+    pack_selection_edits_and_missing_data(Path::new(&starter));
+    // A thread of its own: each thread has one headless window.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| stock_previews_render_from_the_open_photo(Path::new(&starter)))
+            .join()
+            .expect("the stock previews check");
+    });
+}
+
+fn pack_selection_edits_and_missing_data(starter: &Path) {
     let workspace = tempfile::tempdir().expect("Film UI workspace");
     let root = workspace.path();
     let zip = root.join("starter-1.0.0.zip");
@@ -141,4 +154,138 @@ fn film_pack_selection_edits_and_missing_data() {
         resolver.resolve(&portra),
         "the installed store can be opened again without the source files"
     );
+}
+
+/// The Film panel's previews (#481): each stock on the open photo, from
+/// Develop's decoded mosaic once its preview has settled; new ones for new
+/// edits, a stale job stopped, none while the panel is closed. Runs the
+/// develop pool on a headless GPU adapter and passes without one.
+fn stock_previews_render_from_the_open_photo(starter: &Path) {
+    use render_core::film_stage::FilmAdapter;
+
+    let Some(compositor) = headless_compositor() else {
+        eprintln!("no GPU adapter; skipping the stock previews");
+        return;
+    };
+    let workspace = tempfile::tempdir().expect("Film previews workspace");
+    let root = workspace.path();
+    let zip = root.join("starter-1.0.0.zip");
+    std::fs::copy(starter, &zip).expect("copy starter pack");
+    let mut ui = Harness::start(&root.join("catalog.sqlite3"));
+    ui.editor.develop.start_on(compositor);
+    ui.app.global::<LibraryState>().set_active(false);
+    ui.editor.set_data_root(Some(root));
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    run("film.pack.install", json!({"path": zip}));
+    // The app's stage reads the store `use_store` names, which other checks
+    // running at the same time also set; this one reads its own.
+    let store = ui.editor.films.borrow().clone();
+    render_core::film_stage::install(Arc::new(FilmAdapter::new(move |sha256| {
+        store.resolve(sha256)
+    })));
+
+    let inspect = |ui: &Harness| film::previews::inspect(&ui.editor.film_previews);
+    // Opened before the photo: the headless renderer cannot draw the GPU
+    // frame of a settled photo, so nothing below draws the window.
+    scroll_panel_to(&mut ui, "develop.film.panel");
+    click_widget(&mut ui, "develop.film.panel");
+    assert_eq!(inspect(&ui)["stocks"], json!([]), "no photo: no previews");
+    assert_eq!(inspect(&ui)["busy"], false);
+
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    let pump = |ui: &mut Harness, what: &str, done: &dyn Fn(&Harness) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while !done(ui) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            assert_eq!(*ui.editor.fatal_error.borrow(), None);
+            ui.editor.develop.pump();
+            // The headless clock moves only when told: the previews' timer.
+            ui.wait(10);
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    pump(&mut ui, "the photo to open", &|ui| {
+        ui.editor.develop.render_report().opened && ui.app.get_controls_enabled()
+    });
+    let all_ready = |ui: &Harness| {
+        let previews = inspect(ui);
+        let stocks = previews["stocks"].as_array().unwrap();
+        !stocks.is_empty()
+            && stocks.iter().all(|stock| stock["state"] == "ready")
+            && previews["busy"] == false
+    };
+    pump(&mut ui, "the first previews", &all_ready);
+    let previews = inspect(&ui);
+    assert_eq!(previews["stocks"].as_array().unwrap().len(), 5);
+    assert_eq!(previews["rendered"], 5, "each stock once");
+    let app = ui.app.clone_strong();
+    let film = app.global::<FilmState>();
+    let rows = film.get_previews();
+    assert_eq!(rows.row_count(), 5);
+    for cell in rows.iter() {
+        let size = cell.image.size();
+        assert!(
+            cell.ready && size.width > 0 && size.height > 0,
+            "{}",
+            cell.name
+        );
+        assert!(size.width.max(size.height) <= film::previews::SIZE);
+    }
+    let first = rows.row_data(0).unwrap();
+    assert!(!first.selected, "no look yet");
+    let pixels = |cell: &crate::FilmPreview| {
+        cell.image
+            .to_rgb8()
+            .expect("RGB preview")
+            .as_bytes()
+            .to_vec()
+    };
+    let before = pixels(&first);
+    let other_before = pixels(&rows.row_data(1).unwrap());
+
+    // Choosing a stock is an edit: every preview is made again for it, and
+    // the chosen one is marked. A further edit while they render stops
+    // that job before its next stock.
+    run(
+        "develop.film.stock",
+        json!({"sha256": first.id.to_string()}),
+    );
+    pump(&mut ui, "a preview job", &|ui| {
+        inspect(ui)["running"] == true
+    });
+    let cancelled = inspect(&ui)["cancelled"].as_u64().unwrap();
+    run("develop.film.set", json!({"exposure_ev": 1.0}));
+    pump(&mut ui, "the edited previews", &all_ready);
+    let previews = inspect(&ui);
+    assert!(previews["cancelled"].as_u64().unwrap() > cancelled);
+    assert!(previews["rendered"].as_u64().unwrap() >= 10);
+    let chosen = film.get_previews().row_data(0).unwrap();
+    assert!(chosen.selected && chosen.id == first.id);
+    assert_ne!(pixels(&chosen), before, "+1 EV shows in its preview");
+    let other = film.get_previews().row_data(1).unwrap();
+    assert!(!other.selected);
+    assert_ne!(pixels(&other), other_before, "and in the other stocks'");
+
+    // Undoing both edits brings back the first previews from the cache.
+    let rendered = previews["rendered"].clone();
+    run("edit.undo", json!({}));
+    run("edit.undo", json!({}));
+    pump(&mut ui, "the cached previews", &all_ready);
+    assert_eq!(inspect(&ui)["rendered"], rendered, "from the cache");
+
+    film.set_expanded(false);
+    film.invoke_expanded_changed();
+    pump(&mut ui, "the closed panel", &|ui| {
+        inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
+    });
+    assert_eq!(film.get_previews().row_count(), 0);
+
+    develop_settings::film::install_stage(None);
+    viewport_renderer::film::install_film_renderer(None);
+    ui.editor.develop.shutdown();
 }

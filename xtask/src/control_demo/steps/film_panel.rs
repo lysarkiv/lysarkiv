@@ -27,6 +27,20 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         .ok_or("The starter pack did not install Portra 400.")?;
     client.execute("develop.film.stock", json!({"sha256": stock["sha256"]}))?;
     client.execute("develop.film.set", json!({"exposure_ev": 0.5, "diffusion": 25}))?;
+    // The screenshot waits for the stock previews (#481), as it waits for
+    // the photo. Scroll on from the Stock row so all five previews fit.
+    show_panel_row(client, "develop.film.stock")?;
+    client.call("ui.scroll", json!({"id": "develop.film.stock", "dx": 0, "dy": -450}))?;
+    let previews = client.screenshot("03-film-panel-previews")?;
+    let stocks = previews["inspect"]["film"]["previews"]["stocks"].as_array();
+    check(
+        stocks.is_some_and(|stocks| {
+            stocks.len() == 5
+                && stocks.iter().all(|stock| stock["state"] == "ready")
+                && stocks.iter().filter(|stock| stock["selected"] == true).count() == 1
+        }),
+        "Film shows the photo on each stock, with the chosen one marked",
+    )?;
     // Film is the last section. Scroll from its heading so the controls
     // and status fit in the shot, even without other slider labels in view.
     show_panel_row(client, panel)?;

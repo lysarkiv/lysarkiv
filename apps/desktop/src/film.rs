@@ -5,6 +5,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use crate::{AppWindow, Editor, FilmControlRow, FilmPackRow, FilmState};
 
 mod pack;
+pub mod previews;
 mod solve;
 pub mod store;
 
@@ -196,6 +197,7 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
 }
 
 pub(crate) fn publish(app: &AppWindow, editor: &Editor) {
+    editor.film_previews.kick();
     let store = editor.films.borrow();
     let state = app.global::<FilmState>();
     state.set_available(store.available());
@@ -244,5 +246,6 @@ pub(crate) fn inspect(editor: &Editor, in_develop: bool) -> Value {
         "tables": store.choices(Choice::Table),
         "credits": look.map(|look| store.look_credits(look)),
         "packs": store.film_credits(),
+        "previews": previews::inspect(&editor.film_previews),
     })
 }

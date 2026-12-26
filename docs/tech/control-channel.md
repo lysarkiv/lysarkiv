@@ -54,7 +54,7 @@ macOS are not allowed them anyway.
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.template`, `export.profile`, `export.profile_name`, `export.profile.save`, `export.profile.update`, `export.profile.rename`, `export.profile.delete`, `export.profile.confirm`, `export.profile.cancel`, `export.profile.summary`, `export.policy`, `export.sharpen`, `export.sharpen_level` (choices `export.sharpen.<n>`, `export.sharpen_level.<n>`), for Custom `slider.export.sharpen_amount`, `slider.export.sharpen_radius`, `slider.export.sharpen_threshold`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Lightroom / Camera Raw import (#368) | `migrate.dialog`, `migrate.rows`, `migrate.kind.<id>` (a kind's checkbox: `profiles`, `presets`, `curves`, …; disabled for kinds that are skipped), `migrate.problem`, `migrate.choose` (Choose Folder…), `migrate.cancel`, `migrate.import` |
   | LUTs panel (#368) | `develop.section.luts`, `lut.filter`, `lut.actions` (the panel's ⋯), `lut.group.<n>`, `lut.row.<n>` (`n` its index in `ui.inspect`'s `luts_panel.rows`), `lut.menu.<n>`, `lut.rename`, `lut.empty`, `lut.dialog.*` |
-  | Film panel (#481) | `develop.film.panel`, `develop.film.enabled`, `develop.film.stock`, `develop.film.paper`, `develop.film.table`, `develop.film.status`, `settings.film.install`, `settings.film.install-folder`, `settings.film.add` |
+  | Film panel (#481) | `develop.film.panel`, `develop.film.enabled`, `develop.film.stock`, `develop.film.paper`, `develop.film.table`, `develop.film.status`, `develop.film.preview.<sha256>` (a stock's preview; its default action chooses the stock), `settings.film.install`, `settings.film.install-folder`, `settings.film.add` |
   | Lightroom presets import | `preset_import.dialog`, `preset_import.report` (the review's scroll view), `preset_import.row.<n>` (a group, preset or field row, `n` its index in `ui.inspect`'s `presets.import.rows`), `preset_import.group`, `preset_import.problem`, `preset_import.close`, `preset_import.import` |
   | Lightroom import | `lightroom.dialog`, `lightroom.busy` (while reading), `lightroom.report` (the dry run's scroll view), `lightroom.root.<n>.choose`, `lightroom.root.<n>.reset` (per root folder, `n` its index in `ui.inspect`'s `lightroom.roots`), `lightroom.policy`, `lightroom.close`, `lightroom.import` |
   | Lightroom reference | `reference.pane` (the left half of Develop's stage while O shows it: an image labelled with its chip, or with why there is none) |
@@ -115,9 +115,17 @@ paper. `develop.film.set` takes named controls (for example
 turns off the look without removing it. `film.look`, `film.status` and
 `film.message` show the result.
 
+While the Film panel is open in Develop, `film.previews` lists each stock's
+preview of the open photo: `stocks` (each `sha256`, `state` as `pending`,
+`ready` or `failed`, and `selected`), `busy` (rendering or about to),
+`running` (a job is rendering), and the `rendered` and `cancelled` counts.
+Previews start once the main preview has settled, so `ui.settle` and
+screenshots also wait for them while the panel is open.
+
 With `PHOTO_WORKFLOW_FILM_PACK` set to the starter pack ZIP, the demo's
 `film-panel` step installs a copy in the demo store, chooses Portra 400,
-changes exposure, removes the pack and captures the missing-data state.
+changes exposure, captures the stock previews, removes the pack and
+captures the missing-data state.
 Set `FILM_MODEL_REQUIRE_DATA=1` to fail instead of skipping if no ZIP is set.
 
 `cargo xtask control-demo [--folder PATH] [--keep-open] [--debug]` walks

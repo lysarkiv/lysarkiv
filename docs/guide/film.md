@@ -12,6 +12,10 @@ or scan it. Film files aren't bundled with the app.
    Slide film starts in **Scan**. For a negative, choose another compatible
    paper or **Scan** under **Output**. The **Table** sets how the app turns
    the photo's colours into spectra.
+   Below **Stock**, a small preview shows your photo on each installed stock,
+   with your current film settings, the stock's usual paper and your table.
+   Click a preview to choose that stock. The previews appear after the main
+   view has finished, and are made again after you change the photo.
 3. Adjust camera exposure, grain, halation or diffusion. With paper
    selected, you can also change print exposure and the yellow and magenta
    filters. The filters are measured from neutral in Kodak CC units.
