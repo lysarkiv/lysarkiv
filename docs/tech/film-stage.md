@@ -100,18 +100,25 @@ Matching the grid keeps grain in the same place. Otherwise it renders
 the new window and keeps it once the source tiles are ready.
 
 The cache is shared across the compositor's visible panes. It keeps at
-most the smaller of 512 MiB and 1/32 of physical RAM (128 MiB if RAM size
+most the smaller of 300 MiB and 1/32 of physical RAM (128 MiB if RAM size
 is unknown). Textures use 8 bytes per pixel, including the Fit base.
+300 MiB holds the Fit base and one 1:1 window on a 5K display (about
+266 MiB), so going back and forth between Fit and 1:1 never renders
+again. On smaller displays it also holds several 1:1 windows. On a 5K
+display, panning back to an earlier 1:1 area renders it again.
 It drops least recently used windows first and protects the Fit base
 where it fits. This budget counts only retained film outputs, not the
-renderer and its working buffers. A photo switch, edit, change to the
-film look or stage parameters, or leaving Develop drops that view's
-outputs. The same unchanged inputs can still reuse a result without
+renderer and its working buffers. A photo switch, an edit the film
+reads, a change to the film look or stage parameters, or leaving
+Develop and the Loupe drops that view's outputs. A slider after the film
+(LUT, Tone Curve, Colour Grading, post-crop vignette, grain) does not
+change the film's input, so it keeps the kept windows, does not draft and
+reuses the output. The same unchanged inputs can still reuse a result without
 reading pixels back: the cache remembers the input plane IDs, not the
 textures themselves.
 
-**Drafts while dragging (#336).** A slider before the film, or a Film
-slider, runs the film again on every move. At Fit on a 5K display that is
+**Drafts while dragging (#336).** A slider before the film (Exposure,
+the tone and colour controls), or a Film slider, runs the film again on every move. At Fit on a 5K display that is
 a 13-megapixel window and about 210 ms a move. So while a control is
 being dragged, the film renders as a draft: its pixels are 2, 3 or 4
 screen pixels wide, the fewest that keep the window within 1.2 megapixels

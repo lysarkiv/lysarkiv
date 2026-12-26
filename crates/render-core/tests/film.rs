@@ -759,63 +759,65 @@ fn pan_zoom_timing() {
     let fit = (photo_w / f64::from(width)).max(photo_h / f64::from(height));
     // The view with `stored_per_screen` stored pixels per device pixel and
     // the photo's point `centre` in the middle of the viewport.
-    let compose = |stored_per_screen: f64, centre: (f64, f64), draft: bool| {
-        let s = stored_per_screen;
-        let (tx, ty) = (
-            centre.0 - s * f64::from(width) / 2.0,
-            centre.1 - s * f64::from(height) / 2.0,
-        );
-        let frame = [-tx / s, -ty / s, (photo_w - tx) / s, (photo_h - ty) / s];
-        let (plane, level_scale) = if s >= 2.0 { (&half, 0.5) } else { (&full, 1.0) };
-        let level = (6000.0 * level_scale, 4000.0 * level_scale);
-        let draws = [TileDraw {
-            plane,
-            placement: DrawPlacement {
-                level_scale,
-                level_origin: (0.0, 0.0),
-                texel_origin: (0, 0),
-                core: [0.0, 0.0, level.0, level.1],
-            },
-            correction: None,
-        }];
-        let view = ComposeView {
-            width,
-            height,
-            screen_to_stored: [s, 0.0, 0.0, s, tx, ty].into(),
-            exposure_scale: 1.0,
-            tone_curve: None,
-            tone: ToneAdjustments::IDENTITY,
-            clip: Some(frame),
-            lut: None,
-            curves: None,
-            grading: None,
-            vignettes: Vignettes {
-                film: Some(FilmField {
-                    key: film_key(&look),
-                    seed: 9,
-                    frame,
-                    stored_long_edge: 6000.0,
-                    draft,
-                    content: 0,
-                }),
-                ..Vignettes::OFF
-            },
-            profile: None,
+    let compose_with =
+        |stored_per_screen: f64, centre: (f64, f64), draft: bool, curves: Option<ToneCurves>| {
+            let s = stored_per_screen;
+            let (tx, ty) = (
+                centre.0 - s * f64::from(width) / 2.0,
+                centre.1 - s * f64::from(height) / 2.0,
+            );
+            let frame = [-tx / s, -ty / s, (photo_w - tx) / s, (photo_h - ty) / s];
+            let (plane, level_scale) = if s >= 2.0 { (&half, 0.5) } else { (&full, 1.0) };
+            let level = (6000.0 * level_scale, 4000.0 * level_scale);
+            let draws = [TileDraw {
+                plane,
+                placement: DrawPlacement {
+                    level_scale,
+                    level_origin: (0.0, 0.0),
+                    texel_origin: (0, 0),
+                    core: [0.0, 0.0, level.0, level.1],
+                },
+                correction: None,
+            }];
+            let view = ComposeView {
+                width,
+                height,
+                screen_to_stored: [s, 0.0, 0.0, s, tx, ty].into(),
+                exposure_scale: 1.0,
+                tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
+                clip: Some(frame),
+                lut: None,
+                curves,
+                grading: None,
+                vignettes: Vignettes {
+                    film: Some(FilmField {
+                        key: film_key(&look),
+                        seed: 9,
+                        frame,
+                        stored_long_edge: 6000.0,
+                        draft,
+                        content: 0,
+                    }),
+                    ..Vignettes::OFF
+                },
+                profile: None,
+            };
+            let started = Instant::now();
+            let texture = compositor.compose(&view, &draws).expect("compose");
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("poll");
+            drop(texture);
+            let stats = compositor.film_stats().expect("a film frame");
+            assert_eq!(stats.uncovered, 0);
+            (
+                started.elapsed(),
+                stats.reused,
+                compositor.film_cache_bytes(),
+            )
         };
-        let started = Instant::now();
-        let texture = compositor.compose(&view, &draws).expect("compose");
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll");
-        drop(texture);
-        let stats = compositor.film_stats().expect("a film frame");
-        assert_eq!(stats.uncovered, 0);
-        (
-            started.elapsed(),
-            stats.reused,
-            compositor.film_cache_bytes(),
-        )
-    };
+    let compose = |s: f64, centre: (f64, f64), draft: bool| compose_with(s, centre, draft, None);
     let middle = (photo_w / 2.0, photo_h / 2.0);
     let report =
         |name: &str, frames: Vec<(Duration, bool, u64)>, settled: (Duration, bool, u64)| {
@@ -899,6 +901,36 @@ fn pan_zoom_timing() {
         "scroll zoom out to Fit",
         frames,
         compose(fit, middle, false),
+    );
+    // A Tone Curve drag at 1:1: only the pass after the film changes, so
+    // the session keeps the film's content number and nothing drafts.
+    compose(1.0, middle, false);
+    let curve = |middle_out: u8| ToneCurves {
+        point: PointCurve::new(&[[0, 0], [128, middle_out], [255, 255]]).expect("curve"),
+        ..ToneCurves::IDENTITY
+    };
+    let frames = (0..10)
+        .map(|i| compose_with(1.0, middle, false, Some(curve(140 + 6 * i))))
+        .collect();
+    report(
+        "curves drag at 1:1",
+        frames,
+        compose_with(1.0, middle, false, Some(curve(200))),
+    );
+    // The Loupe's Space: Fit ↔ 100 %, at once, twice each way.
+    let toggles: Vec<_> = [0.5, fit, 0.5, fit]
+        .into_iter()
+        .map(|s| compose(s, middle, false))
+        .collect();
+    println!(
+        "  Space Fit ↔ 100% ×4: settled frames {} ms ({} film renders); retained {:.1} MiB",
+        toggles
+            .iter()
+            .map(|(t, _, _)| format!("{:.1}", ms(*t)))
+            .collect::<Vec<_>>()
+            .join(" / "),
+        toggles.iter().filter(|(_, r, _)| !r).count(),
+        toggles.last().map_or(0, |t| t.2) as f64 / (1024.0 * 1024.0),
     );
     install_film_renderer(None);
     develop_settings::film::install_stage(None);

@@ -2933,6 +2933,28 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     assert_eq!(frame.report.quality, Quality::Settled);
     assert_eq!(compositor.film_stats().expect("a film frame").draft, 1);
     assert_eq!(harness.pixels(&frame), expected);
+    // A slider after the film (Tone Curve) keeps the film: each drag frame
+    // reuses the kept output at full quality, and nothing waits to settle.
+    let kept = compositor.film_cache_bytes();
+    // Past the exposure drag's settle delay, as a hand moving to another
+    // slider is.
+    std::thread::sleep(SETTLE_DELAY);
+    harness.view.set_edit_drag(true);
+    for middle in [160, 200, 140] {
+        let curves = image_domain::ToneCurves {
+            point: image_domain::PointCurve::new(&[[0, 0], [128, middle], [255, 255]]).unwrap(),
+            ..image_domain::ToneCurves::IDENTITY
+        };
+        harness.set_edits(film(0.0, process).with_curves(curves));
+        assert_eq!(compositor.film_cache_bytes(), kept);
+        let frame = harness.compose().expect("a curves frame");
+        assert_eq!(frame.report.quality, Quality::Settled);
+        let stats = compositor.film_stats().expect("a film frame");
+        assert!(stats.reused && stats.draft == 1, "{stats:?}");
+        assert_ne!(harness.pixels(&frame), expected, "the new curve");
+    }
+    assert!(!harness.view.needs_compose(Instant::now() + SETTLE_DELAY));
+    harness.view.set_edit_drag(false);
     // Then a white balance drag with the view still: the resident planes draw
     // corrected, and the film renders a draft of them instead of showing
     // the last full-quality film.

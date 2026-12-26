@@ -5115,20 +5115,22 @@ fn a_moving_view_shows_the_film_output_moved_or_scaled() {
     // one on a photo switch leaves the other pane's output alive.
     use viewport_renderer::film::FilmCachePolicy;
     let fit = view(2.0, (0.0, 0.0), 1.0, false);
-    let in_pane = |scope| {
+    let in_pane_as = |view: &ComposeView, scope, enabled| {
         compositor
             .compose_with_film(
-                &fit,
+                view,
                 &draws,
                 false,
                 FilmCachePolicy {
                     scope,
+                    enabled,
                     ..FilmCachePolicy::default()
                 },
             )
             .expect("compose pane");
         compositor.film_stats().expect("film pane").reused
     };
+    let in_pane = |scope| in_pane_as(&fit, scope, true);
     compositor.clear_film_cache(0);
     assert!(!in_pane(1));
     let one = compositor.film_cache_bytes();
@@ -5139,6 +5141,18 @@ fn a_moving_view_shows_the_film_output_moved_or_scaled() {
     assert_eq!(compositor.film_cache_bytes(), one);
     assert!(in_pane(2));
     assert!(!in_pane(1));
+    // A pane outside Develop and the Loupe (a Survey tile) keeps only its
+    // last output: the same view again reuses it, another view replaces it.
+    compositor.clear_film_cache(1);
+    compositor.clear_film_cache(2);
+    let closer = view(1.0, (-200.0, -100.0), 1.0, false);
+    assert!(!in_pane_as(&fit, 3, false));
+    assert!(in_pane_as(&fit, 3, false));
+    let one = compositor.film_cache_bytes();
+    assert!(!in_pane_as(&closer, 3, false));
+    assert!(in_pane_as(&closer, 3, false));
+    assert!(!in_pane_as(&fit, 3, false));
+    assert_eq!(compositor.film_cache_bytes(), one);
     install_film_renderer(None);
 }
 

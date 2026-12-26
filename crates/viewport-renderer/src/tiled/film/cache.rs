@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use super::{FilmLook, FilmOutput};
 
 const MIB: u64 = 1024 * 1024;
-const MAX_BYTES: u64 = 512 * MIB;
+const MAX_BYTES: u64 = 300 * MIB;
 const UNKNOWN_RAM_BYTES: u64 = 128 * MIB;
 
 #[derive(Default)]
@@ -18,6 +18,11 @@ pub(in crate::tiled) struct FilmCache {
 impl FilmCache {
     pub(super) fn invalidate(&mut self, scope: u64, keep: Option<&FilmLook>) {
         self.remove_where(|output| output.scope == scope && keep != Some(&output.look));
+    }
+
+    /// Keeps only the scope's last output, as a view outside Develop does.
+    pub(super) fn keep_last_only(&mut self, scope: u64) {
+        self.remove_where(|output| output.scope == scope && output.retained);
     }
 
     pub(super) fn entries(&self) -> &VecDeque<FilmOutput> {

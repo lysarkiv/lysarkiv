@@ -29,7 +29,8 @@ pub(super) use cache::FilmCache;
 pub struct FilmCachePolicy {
     /// Stable identity of the view, independent of its content generation.
     pub scope: u64,
-    /// False when the photo is no longer shown in Develop.
+    /// False when the photo is not shown in Develop or the Loupe (a
+    /// Survey tile): the view keeps only its last output.
     pub enabled: bool,
     /// The film input came from current, complete source planes.
     pub retain: bool,
@@ -854,8 +855,11 @@ impl TiledCompositor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let look = FilmLook::new(view, geometry);
-        cache.invalidate(policy.scope, policy.enabled.then_some(&look));
-        let retain = !geometry.field.draft && policy.retain;
+        cache.invalidate(policy.scope, Some(&look));
+        if !policy.enabled {
+            cache.keep_last_only(policy.scope);
+        }
+        let retain = policy.enabled && !geometry.field.draft && policy.retain;
         let input = FilmInput::new(view, draws, geometry);
         let full = full_quality(view, geometry, renderer);
         let full_input = full.map(|full| FilmInput::new(view, draws, &full));
@@ -962,21 +966,19 @@ impl TiledCompositor {
                 film = read.elapsed();
                 let retained = retain && uncovered == 0;
                 let [x, y, width, height] = geometry.window;
-                if policy.enabled {
-                    cache.insert(FilmOutput {
-                        scope: policy.scope,
-                        retained,
-                        base: retained && (x, y) == (0, 0) && (width, height) == geometry.size,
-                        source_scale: policy.source_scale,
-                        input,
-                        look,
-                        screen_to_stored: view.screen_to_stored,
-                        geometry: *geometry,
-                        uncovered,
-                        path,
-                        plane: plane.clone(),
-                    });
-                }
+                cache.insert(FilmOutput {
+                    scope: policy.scope,
+                    retained,
+                    base: retained && (x, y) == (0, 0) && (width, height) == geometry.size,
+                    source_scale: policy.source_scale,
+                    input,
+                    look,
+                    screen_to_stored: view.screen_to_stored,
+                    geometry: *geometry,
+                    uncovered,
+                    path,
+                    plane: plane.clone(),
+                });
                 (path, uncovered, plane, geometry.uniform(), *geometry)
             }
         };

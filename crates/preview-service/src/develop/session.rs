@@ -12,8 +12,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{
-    BoundsEase, ByteLru, DetailFields, DevelopKey, Framing, LevelKey, LevelRect, LevelSpec,
-    LevelStorage, LinearKey, LruStats, Orientation, PresentationGate, PresentationKey,
+    BoundsEase, ByteLru, DetailFields, DevelopKey, FinalParams, Framing, LevelKey, LevelRect,
+    LevelSpec, LevelStorage, LinearKey, LruStats, Orientation, PresentationGate, PresentationKey,
     PresentationRejection, Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey,
     SpatialPlane, SpotKey, StageParams, TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState,
     WhiteBalanceKey, ZoomMode, ZoomPreset, plan_view_within,
@@ -222,6 +222,35 @@ impl Drop for FilmScope {
     }
 }
 
+/// Whether `new` changes what goes into the film: anything but the LUT,
+/// the curves, the colour grading, the grain and the post-crop vignette,
+/// which only the pass after the film reads.
+fn film_reads_change(old: &EditParameters, new: &EditParameters) -> bool {
+    *new != EditParameters {
+        lut: new.lut,
+        curves: new.curves,
+        grading: new.grading,
+        post_crop_vignette: new.post_crop_vignette,
+        grain: new.grain,
+        ..*old
+    }
+}
+
+/// [`film_reads_change`] for stage parameters.
+fn film_reads_change_params(old: &StageParams, new: &StageParams) -> bool {
+    *new != StageParams {
+        final_pass: FinalParams {
+            lut: new.final_pass.lut,
+            curves: new.final_pass.curves,
+            grading: new.final_pass.grading,
+            post_crop_vignette: new.final_pass.post_crop_vignette,
+            grain: new.final_pass.grain,
+            ..old.final_pass
+        },
+        ..*old
+    }
+}
+
 /// Everything the diagnostics overlay shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DevelopStats {
@@ -368,7 +397,7 @@ pub struct DevelopView {
     /// A control is being dragged (#336): while it moves, the film renders
     /// as a draft ([`Self::set_edit_drag`]).
     edit_drag: bool,
-    /// The last change of the edits.
+    /// The last change of the edits the film reads.
     edits_changed: Option<Instant>,
     /// The frame on screen has a draft film.
     shown_film_draft: bool,
@@ -976,6 +1005,8 @@ impl DevelopView {
     pub fn set_edits(&mut self, edits: EditParameters) {
         if edits != self.edits {
             self.dirty = true;
+        }
+        if film_reads_change(&self.edits, &edits) {
             self.edits_changed = Some(Instant::now());
             self.invalidate_film();
         }
@@ -1003,9 +1034,12 @@ impl DevelopView {
             }
             // Also a detail preview (`set_detail_preview`), which redevelops
             // the tiles as its grey image with the edits unchanged.
+            let film_reads = film_reads_change_params(&self.params, &params);
             self.params = params;
             self.dirty = true;
-            self.invalidate_film();
+            if film_reads {
+                self.invalidate_film();
+            }
         }
         if edits.geometry != self.geometry {
             self.geometry = edits.geometry;
@@ -1548,7 +1582,12 @@ impl DevelopView {
         self.edit_drag = dragging;
     }
 
-    /// Releases cached film textures when leaving Develop.
+    /// Whether the view keeps film outputs beyond its last one.
+    pub fn film_cache_enabled(&self) -> bool {
+        self.film_cache_enabled
+    }
+
+    /// Releases cached film textures when leaving Develop and the Loupe.
     pub fn set_film_cache_enabled(&mut self, enabled: bool) {
         if self.film_cache_enabled != enabled {
             self.film_cache_enabled = enabled;
