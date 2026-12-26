@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
-use super::{ComposeView, LETTERBOX, ReferencePlane, TileDraw, TiledCompositor, reference_linear};
+use super::{
+    ComposeView, DrawPlacement, LETTERBOX, ReferencePlane, TileDraw, TiledCompositor,
+    reference_linear,
+};
 use crate::RenderError;
 use crate::film::{
     FilmGeometry, FilmPath, FilmRenderer, after_film_at, before_film, before_film_at,
@@ -32,24 +35,55 @@ pub(super) enum FilmPass<'a> {
 /// The last film output, reused while the film's input and settings stay
 /// the same (a slider after the film: LUT, curves, grading, grain).
 pub(super) struct FilmCache {
+    input: FilmInput,
+    /// Film input pixels no drawn plane covered.
+    uncovered: usize,
+    path: FilmPath,
+    plane: wgpu::TextureView,
+}
+
+/// What a film output was rendered from: the film's settings and window,
+/// the pass before the film and the planes it drew. A plane's texture is
+/// never written after it is made, and the cache holds it, so the same
+/// textures with the same view give the same input without reading it
+/// back. Equal inputs from other planes (a tile developed again) render
+/// again.
+#[derive(PartialEq)]
+struct FilmInput {
     key: u64,
     seed: u32,
     origin: (usize, usize),
     size: (usize, usize),
     pitch: (u64, u64),
-    input: Vec<f32>,
-    path: FilmPath,
-    plane: wgpu::TextureView,
+    before: ComposeView,
+    draws: Vec<(wgpu::Texture, DrawPlacement, Option<[f32; 9]>)>,
 }
 
-impl FilmCache {
-    fn matches(&self, request: &crate::film::FilmRequest<'_>) -> bool {
-        self.key == request.key
-            && self.seed == request.seed
-            && self.origin == request.origin
-            && self.size == (request.width, request.height)
-            && self.pitch == (request.pitch_um.to_bits(), request.full_pitch_um.to_bits())
-            && self.input == request.input
+impl FilmInput {
+    fn new(view: &ComposeView, draws: &[TileDraw<'_>], geometry: &FilmGeometry) -> Self {
+        let before = before_film_view(view, geometry);
+        Self {
+            key: geometry.field.key,
+            seed: geometry.field.seed,
+            origin: (geometry.window[0], geometry.window[1]),
+            size: (geometry.window[2], geometry.window[3]),
+            pitch: (
+                geometry.pitch_um.to_bits(),
+                geometry.full_pitch_um.to_bits(),
+            ),
+            // What only the pass after the film reads does not change
+            // the film's input.
+            before: ComposeView {
+                lut: None,
+                curves: None,
+                grading: None,
+                ..before
+            },
+            draws: draws
+                .iter()
+                .map(|draw| (draw.plane.texture.clone(), draw.placement, draw.correction))
+                .collect(),
+        }
     }
 }
 
@@ -59,7 +93,12 @@ pub struct FilmStats {
     pub path: FilmPath,
     /// The film window, pixels.
     pub window: (usize, usize),
-    /// Composing and reading back the film's input.
+    /// How many times coarser than full quality the film rendered: 1, or
+    /// more in a draft (`FilmField::draft`). A draft that could reuse the
+    /// full-quality output (only a slider after the film moved) does, at 1.
+    pub draft: usize,
+    /// Composing and reading back the film's input (zero when its last
+    /// output was reused).
     pub before: Duration,
     /// The film itself (zero when its last output was reused).
     pub film: Duration,
@@ -86,14 +125,51 @@ pub(super) fn film_view(view: &ComposeView) -> Option<(FilmGeometry, Arc<dyn Fil
     Some((geometry, renderer))
 }
 
+/// The full-quality film over `view` when `geometry` is a draft.
+fn full_quality(
+    view: &ComposeView,
+    geometry: &FilmGeometry,
+    renderer: &dyn FilmRenderer,
+) -> Option<FilmGeometry> {
+    (geometry.draft > 1)
+        .then(|| {
+            FilmGeometry::full_quality(
+                geometry.field,
+                view.stored_per_screen(),
+                Some(view.drawn_rect()),
+                renderer,
+            )
+        })
+        .flatten()
+}
+
 /// The stored pixels the film over `view` reads, `[x0, y0, x1, y1]`: its
 /// window with the look's margin, which reaches past what is drawn because
 /// the film blurs. A caller must draw planes over all of it, or the film
 /// reads black at the edges ([`FilmStats::uncovered`]). `None` without a
 /// film look the installed renderer can render.
 pub fn film_reach(view: &ComposeView) -> Option<[f64; 4]> {
-    let (geometry, _) = film_view(view)?;
-    let before = before_film_view(view, &geometry);
+    let (geometry, renderer) = film_view(view)?;
+    // A draft reads what the settled frame will, so the same tiles serve
+    // both; its coarser pixels can reach a pixel or two further.
+    let full = full_quality(view, &geometry, renderer.as_ref());
+    [Some(geometry), full]
+        .into_iter()
+        .flatten()
+        .filter_map(|geometry| window_reach(view, &geometry))
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+}
+
+/// The stored pixels `geometry`'s window reads.
+fn window_reach(view: &ComposeView, geometry: &FilmGeometry) -> Option<[f64; 4]> {
+    let before = before_film_view(view, geometry);
     let (width, height) = (f64::from(before.width), f64::from(before.height));
     // The window's edge, sampled: a warp can bend it.
     const STEPS: u32 = 16;
@@ -173,38 +249,60 @@ impl TiledCompositor {
         renderer: &dyn FilmRenderer,
     ) -> Result<Arc<wgpu::Texture>, RenderError> {
         let started = Instant::now();
-        let before = before_film_view(view, geometry);
-        let input = self.compose_pass(&before, draws, false, Some(FilmPass::Before))?;
-        let rgba = self.read_texture(&input, 16)?;
-        drop(input);
-        let texels = bytemuck::cast_slice::<u8, f32>(&rgba).chunks_exact(4);
-        // The pass writes alpha 1 wherever a plane covers the pixel.
-        let uncovered = texels.clone().filter(|texel| texel[3] == 0.0).count();
-        let rgb: Vec<f32> = texels
-            .flat_map(|texel| [texel[0], texel[1], texel[2]])
-            .collect();
-        let read = Instant::now();
-        let request = geometry.request(&rgb);
         let mut cache = self
             .film_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let reused = cache.as_ref().is_some_and(|c| c.matches(&request));
+        // A draft first looks for the full-quality output: a slider after
+        // the film leaves it as it was.
+        let full = full_quality(view, geometry, renderer)
+            .map(|full| (FilmInput::new(view, draws, &full), full))
+            .filter(|(input, _)| cache.as_ref().is_some_and(|c| c.input == *input));
+        let (input, geometry) = match full {
+            Some((input, full)) => (input, full),
+            None => (FilmInput::new(view, draws, geometry), *geometry),
+        };
+        let geometry = &geometry;
+        let reused = cache.as_ref().is_some_and(|c| c.input == input);
+        let mut before = Duration::ZERO;
+        let mut film = Duration::ZERO;
         if !reused {
             *cache = None;
-            let (film, path) =
-                match render_film(renderer, Some((&self.device, &self.queue)), &request) {
-                    Ok(film) => film,
-                    // A look that cannot render shows without its film.
-                    Err(_) => {
-                        drop(cache);
-                        return self.compose_pass(view, draws, readable, None);
-                    }
-                };
-            let texels: Vec<f32> = film
+            let pass = self.compose_pass(
+                &before_film_view(view, geometry),
+                draws,
+                false,
+                Some(FilmPass::Before),
+            )?;
+            let rgba = self.read_texture(&pass, 16)?;
+            drop(pass);
+            let texels = bytemuck::cast_slice::<u8, f32>(&rgba).chunks_exact(4);
+            // The pass writes alpha 1 wherever a plane covers the pixel.
+            let uncovered = texels.clone().filter(|texel| texel[3] == 0.0).count();
+            let rgb: Vec<f32> = texels
+                .flat_map(|texel| [texel[0], texel[1], texel[2]])
+                .collect();
+            drop(rgba);
+            let read = Instant::now();
+            before = read - started;
+            let (output, path) = match render_film(
+                renderer,
+                Some((&self.device, &self.queue)),
+                &geometry.request(&rgb),
+            ) {
+                Ok(output) => output,
+                // A look that cannot render shows without its film.
+                Err(_) => {
+                    drop(cache);
+                    return self.compose_pass(view, draws, readable, None);
+                }
+            };
+            drop(rgb);
+            let texels: Vec<f32> = output
                 .chunks_exact(3)
                 .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 1.0])
                 .collect();
+            drop(output);
             let plane = self
                 .device
                 .create_texture_with_data(
@@ -227,19 +325,16 @@ impl TiledCompositor {
                     bytemuck::cast_slice(&texels),
                 )
                 .create_view(&wgpu::TextureViewDescriptor::default());
+            film = read.elapsed();
             *cache = Some(FilmCache {
-                key: request.key,
-                seed: request.seed,
-                origin: request.origin,
-                size: (request.width, request.height),
-                pitch: (request.pitch_um.to_bits(), request.full_pitch_um.to_bits()),
-                input: rgb,
+                input,
+                uncovered,
                 path,
                 plane,
             });
         }
         let cached = cache.as_ref().expect("a film output");
-        let (path, plane) = (cached.path, &cached.plane);
+        let (path, uncovered, plane) = (cached.path, cached.uncovered, &cached.plane);
         let filmed = Instant::now();
         let frame = self.compose_pass(
             &after_film_view(view),
@@ -256,8 +351,9 @@ impl TiledCompositor {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(FilmStats {
             path,
             window: (geometry.window[2], geometry.window[3]),
-            before: read - started,
-            film: filmed - read,
+            draft: geometry.draft,
+            before,
+            film,
             reused,
             uncovered,
             after: filmed.elapsed(),

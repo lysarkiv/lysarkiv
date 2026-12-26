@@ -74,6 +74,7 @@ impl FilmFinish {
             field,
             frame_origin: (-(origin.0 as f64), -(origin.1 as f64)),
             scale: 1.0,
+            draft: 1,
             size,
             window: [
                 origin.0,

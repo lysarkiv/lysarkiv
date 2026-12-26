@@ -508,6 +508,7 @@ impl FinalParams {
                 seed: grain_seed,
                 frame,
                 stored_long_edge: stored.0.max(stored.1),
+                draft: false,
             }),
         }
     }

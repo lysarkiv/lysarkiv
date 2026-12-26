@@ -972,7 +972,9 @@ impl Editor {
         if !change.needs_render() {
             return;
         }
-        // Any edit shows its result.
+        // Any edit shows its result: live input (a drag, a hover) as a
+        // draft film until it settles, a committed step at full quality.
+        self.develop.set_edit_drag(change == Change::Preview);
         self.set_before(&app, false);
         self.render(&app);
     }

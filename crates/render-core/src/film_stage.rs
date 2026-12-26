@@ -268,6 +268,14 @@ impl FilmAdapter {
         Ok(plan)
     }
 
+    /// Where the time of the last film-gpu render on `device` went (timing).
+    pub fn gpu_stats(&self, device: &wgpu::Device) -> Option<film_gpu::Stats> {
+        let gpus = self.gpus.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, slot) = gpus.iter().find(|(d, _)| d == device)?;
+        let slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.film.as_ref().map(FilmGpu::stats)
+    }
+
     fn gpu_slot(
         &self,
         gpu: Option<(&wgpu::Device, &wgpu::Queue)>,

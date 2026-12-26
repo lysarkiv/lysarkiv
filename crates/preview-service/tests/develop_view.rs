@@ -2864,6 +2864,65 @@ fn a_zoomed_film_reads_its_margin_from_tiles_at_every_pan() {
     }
 }
 
+/// Dragging a slider with a film look (#336) composes draft frames whose
+/// film renders coarser (a smaller window); the frame settles at full
+/// quality as soon as the drag ends, or once the pointer rests, and is then
+/// exactly the frame of the same edits that never drafted.
+#[test]
+fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
+    use preview_service::develop::SETTLE_DELAY;
+    use viewport_renderer::film::{DRAFT_PIXELS, install_film_renderer};
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let mut harness = Harness::open_on(
+        compositor.clone(),
+        "pentax-k10d-iso100.pef",
+        GPU_CACHE_BYTES,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    // A 5K-class Fit: the film window is well over the draft's budget.
+    harness.view.set_viewport(2400, 1600);
+    install_film_renderer(Some(Arc::new(ReachingFilm { reach: 4 })));
+    harness.first_frame();
+    let film = |stops: f32, process| {
+        EditParameters::with_process(process, ExposureEv::new(stops).unwrap())
+            .with_film(Some(image_domain::FilmEdit { key: 7 }))
+    };
+    let process = harness.view.process();
+    harness.set_edits(film(0.0, process));
+    let settled = harness.settle();
+    let expected = harness.pixels(&settled);
+    let full = compositor.film_stats().expect("a film frame");
+    assert_eq!(full.draft, 1);
+
+    harness.view.set_edit_drag(true);
+    for stops in [0.3, 0.6, 0.0] {
+        harness.set_edits(film(stops, process));
+        let frame = harness.compose().expect("a draft frame");
+        assert_eq!(frame.report.quality, Quality::Draft);
+        let draft = compositor.film_stats().expect("a film frame");
+        assert!(draft.draft > 1, "{draft:?}");
+        assert!(draft.window.0 * draft.window.1 <= DRAFT_PIXELS);
+        assert!(draft.window.0 * draft.window.1 * 3 < full.window.0 * full.window.1);
+    }
+    // Resting: the view settles on its own after the settle delay.
+    let now = Instant::now();
+    assert!(!harness.view.needs_compose(now));
+    assert!(harness.view.needs_compose(now + SETTLE_DELAY));
+    // Released: at once, at full quality, as if it never drafted.
+    harness.view.set_edit_drag(false);
+    assert!(harness.view.needs_compose(Instant::now()));
+    let frame = harness.compose().expect("the settled frame");
+    assert_eq!(frame.report.quality, Quality::Settled);
+    assert_eq!(compositor.film_stats().expect("a film frame").draft, 1);
+    assert_eq!(harness.pixels(&frame), expected);
+    install_film_renderer(None);
+    harness.view.shutdown();
+}
+
 fn write_png(path: &std::path::Path, rgba: &[u8]) {
     let file = std::fs::File::create(path).expect("snapshot file");
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), VIEWPORT.0, VIEWPORT.1);
