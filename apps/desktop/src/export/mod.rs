@@ -1184,9 +1184,7 @@ pub(crate) fn lower_priority() {
     let status =
         unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
     if status != 0 {
-        eprintln!(
-            "photo-workflow warning: could not lower a background thread's priority ({status})"
-        );
+        eprintln!("lysarkiv warning: could not lower a background thread's priority ({status})");
     }
 }
 

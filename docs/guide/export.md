@@ -153,7 +153,7 @@ is missing or cannot be written to, the dialog opens with the profile
 chosen and says so; a missing folder is created when you click **Export**.
 
 Profiles are yours, shared by every archive, in
-`~/Library/Application Support/Photo Workflow Lab/Export Profiles.json`,
+`~/Library/Application Support/Lysarkiv/Export Profiles.json`,
 next to the [presets](presets.md#presets) folder. A profiles file written by a newer
 version of the app is used but never changed (the dialog says it is
 read-only), and an entry this version cannot read is kept as it is.

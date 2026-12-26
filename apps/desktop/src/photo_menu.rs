@@ -98,7 +98,7 @@ pub fn open(
         _ => Err(format!("unknown view {view}")),
     };
     if let Err(error) = made {
-        eprintln!("photo-workflow warning: {error}");
+        eprintln!("lysarkiv warning: {error}");
         return false;
     }
     if view == "strip"

@@ -51,18 +51,18 @@ press **Space** to see it larger; press **Space** again to go back.
   folder again does not bring them back.
 - **Move to Trash**: each photo's original goes to the Trash with its XMP
   sidecars and paired JPEG, and the photo leaves the archive. On a writable
-  share without a Mac Trash, PWL moves the files to `.pwl-deleted/` on the
+  share without a Mac Trash, Lysarkiv moves the files to `.pwl-deleted/` on the
   same share instead. Neither move deletes files.
 - **Delete Permanently…**: review the full list of files, including hidden
   rejects and companions, then confirm. There is no shortcut, and Undo
   cannot restore the files. A share might have its own recycle bin, but
-  PWL cannot detect it or count on it.
+  Lysarkiv cannot detect it or count on it.
 - **Cancel** (**Esc**).
 
 Offline, missing and read-only originals can only be removed from the
 archive. Originals shared by more than one version cannot be moved or
 deleted from this dialog. Photos that could not be moved stay in the
-archive, and PWL offers to remove them from the archive instead (**Keep**
+archive, and Lysarkiv offers to remove them from the archive instead (**Keep**
 leaves them). A failed move never causes a permanent deletion. If a file
 has changed since review or could not be deleted, the results list says
 what was left and why.
@@ -70,18 +70,18 @@ what was left and why.
 **Remove from Archive** and **Move to Trash** are undoable (**Cmd-Z** in
 the Library, or **Photo ▸ Undo Library Step**). Undo restores the archive
 entries and, for Move to Trash, puts the files back if it can. A file
-already put back with Finder's **Put Back** counts as back. PWL reports
+already put back with Finder's **Put Back** counts as back. Lysarkiv reports
 files that are gone or can't be restored without replacing something else.
 
 The Library header shows the number and size of files this archive has
 on record as held on shares. **Library ▸ Empty Deleted Photos…** shows
 those totals per share. Choose **Put Back** to restore them, even after restarting
-PWL. Choose **Empty…** and then confirm to permanently delete the files
-held on connected, writable shares. PWL never empties the holding folder
-automatically. If PWL finds that a held file is already back at its
+Lysarkiv. Choose **Empty…** and then confirm to permanently delete the files
+held on connected, writable shares. Lysarkiv never empties the holding folder
+automatically. If Lysarkiv finds that a held file is already back at its
 original path, it restores the archive entry instead of removing it.
 
-If PWL stopped in the middle of moving files to the holding folder, it
+If Lysarkiv stopped in the middle of moving files to the holding folder, it
 puts them back when it starts again or when you open Deleted Photos. A file
 that can't go back (for example, another file now has its name) stays in
 Deleted Photos, and the list says why.

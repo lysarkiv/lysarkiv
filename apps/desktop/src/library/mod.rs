@@ -144,7 +144,7 @@ enum LibraryStep {
     Remove(relink::RemoveStep),
     /// Photos moved to the Trash and removed from the catalog (#316).
     Trash(remove::TrashStep),
-    /// Lightroom develop presets imported as PWL presets (#175).
+    /// Lightroom develop presets imported as Lysarkiv presets (#175).
     PresetImport(PresetImportStep),
     Versions(versions::VersionStep),
 }
@@ -1186,7 +1186,7 @@ impl LibraryController {
                 self.add_problem(
                     message,
                     "",
-                    "Try again. If it keeps failing, quit and reopen Photo Workflow Lab.",
+                    "Try again. If it keeps failing, quit and reopen Lysarkiv.",
                 );
                 (true, false)
             }
@@ -2832,7 +2832,7 @@ impl LibraryController {
             .is_some_and(|pending| pending.targets != self.edit_targets())
             && let Err(error) = self.commit_pending()
         {
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
             self.add_problem(
                 error,
                 "",
@@ -3291,7 +3291,7 @@ impl LibraryController {
                 pending.field.label().to_lowercase(),
                 if gone == 1 { "photo" } else { "photos" },
             );
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
             self.add_problem(
                 error,
                 "",
@@ -3944,14 +3944,14 @@ fn count_label(count: usize, noun: &str) -> String {
 pub fn default_cache_dir() -> Option<PathBuf> {
     let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     if cfg!(target_os = "macos") {
-        env("HOME").map(|home| PathBuf::from(home).join("Library/Caches/Photo Workflow Lab"))
+        env("HOME").map(|home| PathBuf::from(home).join("Library/Caches/Lysarkiv"))
     } else if cfg!(windows) {
-        env("LOCALAPPDATA").map(|data| PathBuf::from(data).join("Photo Workflow Lab").join("cache"))
+        env("LOCALAPPDATA").map(|data| PathBuf::from(data).join("Lysarkiv").join("cache"))
     } else {
         env("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".cache")))
-            .map(|cache| cache.join("photo-workflow-lab"))
+            .map(|cache| cache.join("lysarkiv"))
     }
 }
 
@@ -4019,11 +4019,7 @@ mod tests {
         );
         if cfg!(target_os = "macos") && std::env::var_os("HOME").is_some() {
             let default = library_paths(None, Some(PathBuf::from("/c.sqlite3"))).expect("default");
-            assert!(
-                default
-                    .cache_dir
-                    .ends_with("Library/Caches/Photo Workflow Lab")
-            );
+            assert!(default.cache_dir.ends_with("Library/Caches/Lysarkiv"));
         }
         assert!(library_paths(None, None).is_none());
     }

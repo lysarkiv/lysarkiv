@@ -829,7 +829,7 @@ mod tests {
         let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
         photo.fingerprint = Some("fp".into());
         if let Some(metadata) = &mut photo.metadata {
-            metadata.make = Some("PWL".into());
+            metadata.make = Some("Lysarkiv".into());
             metadata.model = Some("Looks Camera Y2".into());
         }
         let mut settings = DevelopSettings::default();

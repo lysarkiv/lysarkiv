@@ -89,7 +89,7 @@ being touched. Nothing on disk is changed.
   - `library_index::Trash` is the seam: `SystemTrash` (macOS
     `NSFileManager trashItemAtURL:resultingItemURL:error:`; Cocoa error
     3328 means no Trash; 642 means read-only) in the app; `FolderTrash`, a
-    folder, in ui_check and the control demo (`PHOTO_WORKFLOW_TRASH_DIR`,
+    folder, in ui_check and the control demo (`LYSARKIV_TRASH_DIR`,
     honoured only with `--control`); `NoTrash` by default under
     test mode. A failed Trash move never permanently deletes a file.
   - `ShareTrash` uses `.pwl-deleted/<batch>/<relative path>` when a writable

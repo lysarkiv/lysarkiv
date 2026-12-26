@@ -10,11 +10,12 @@ pub struct CatalogLock {
     file: File,
 }
 
-const INHERITED: &str = "PHOTO_WORKFLOW_CATALOG_LOCK";
+#[cfg(unix)]
+const INHERITED: &str = "LYSARKIV_CATALOG_LOCK";
 
 #[cfg(unix)]
 pub(crate) fn inherited_value() -> Option<std::ffi::OsString> {
-    std::env::var_os(INHERITED)
+    std::env::var_os(INHERITED).or_else(|| std::env::var_os("PHOTO_WORKFLOW_CATALOG_LOCK"))
 }
 
 impl CatalogLock {
@@ -37,7 +38,7 @@ impl CatalogLock {
             .open(&lock_path)
             .map_err(|error| format!("Cannot lock {}: {error}", path.display()))?;
         file.try_lock().map_err(|error| format!(
-            "Cannot open {}: this archive is already open in another Photo Workflow Lab instance, or its disk cannot lock files ({error}). Close the other instance and try again.",
+            "Cannot open {}: this archive is already open in another Lysarkiv instance, or its disk cannot lock files ({error}). Close the other instance and try again.",
             path.display()
         ))?;
         file.set_len(0)

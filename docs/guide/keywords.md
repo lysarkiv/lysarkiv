@@ -193,6 +193,6 @@ away until the app starts again. A different disk that happens to have
 the same name is never taken for the known one.
 
 If macOS refuses access to a folder, the status line says so: allow
-Photo Workflow Lab in **System Settings ▸ Privacy & Security ▸ Files and
+Lysarkiv in **System Settings ▸ Privacy & Security ▸ Files and
 Folders** (or Full Disk Access). A folder the app cannot read is never
 taken for an empty one.

@@ -184,7 +184,7 @@ impl Review {
     }
 
     /// Why a kind is skipped, or for local adjustment presets where they
-    /// go and the adjustments PWL's masks lack.
+    /// go and the adjustments Lysarkiv's masks lack.
     fn reason(&self, kind: Kind) -> String {
         match kind {
             Kind::Other => "skipped: not a profile or preset".to_owned(),

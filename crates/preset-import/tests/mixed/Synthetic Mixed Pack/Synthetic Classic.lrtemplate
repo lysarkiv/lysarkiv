@@ -1,4 +1,4 @@
--- A synthetic, partial develop preset for PWL's tests (#255).
+-- A synthetic, partial develop preset for Lysarkiv's tests (#255).
 s = {
 	title = "Synthetic Classic",
 	type = "Develop",

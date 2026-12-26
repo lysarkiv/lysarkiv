@@ -136,7 +136,7 @@ pub fn startup(
 
 pub fn title(path: &Path) -> String {
     format!(
-        "{} — Photo Workflow Lab",
+        "{} — Lysarkiv",
         path.file_stem()
             .unwrap_or(path.as_os_str())
             .to_string_lossy()

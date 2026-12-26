@@ -77,7 +77,7 @@ pub fn write(docs: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
     fs::write(
         out.join(USER_GUIDE),
         page(
-            "Photo Workflow Lab User Guide",
+            "Lysarkiv User Guide",
             &format!("<nav><a href=\"{SHORTCUTS}\">Keyboard shortcuts</a></nav>\n"),
             &body,
         ),
@@ -85,8 +85,8 @@ pub fn write(docs: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
     fs::write(
         out.join(SHORTCUTS),
         page(
-            "Keyboard shortcuts — Photo Workflow Lab",
-            &format!("<nav><a href=\"{USER_GUIDE}\">Photo Workflow Lab User Guide</a></nav>\n"),
+            "Keyboard shortcuts — Lysarkiv",
+            &format!("<nav><a href=\"{USER_GUIDE}\">Lysarkiv User Guide</a></nav>\n"),
             shortcuts
                 .as_deref()
                 .ok_or("the guide has no Keyboard shortcuts")?,

@@ -267,7 +267,7 @@ pub fn pick(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Edit
         false,
     );
     if let Err(error) = culled {
-        eprintln!("photo-workflow warning: {error}");
+        eprintln!("lysarkiv warning: {error}");
         app.set_status_label(error.into());
         return;
     }
@@ -301,7 +301,7 @@ pub fn cull(
         .borrow_mut()
         .cull(std::slice::from_ref(&target), command, false);
     if let Err(error) = culled {
-        eprintln!("photo-workflow warning: {error}");
+        eprintln!("lysarkiv warning: {error}");
         app.set_status_label(error.into());
     }
 }

@@ -876,7 +876,7 @@ fn favourites_are_added_from_the_row_menus_and_follow_their_presets() {
 /// Lightroom and Camera Raw presets (never a real pack), its rows and
 /// group, the import as one Library undo step, and the dialog on a 13"
 /// screen; then a folder of mixed formats, each read by its content
-/// (a template named .json, a PWL preset), and a failure the problem
+/// (a template named .json, a Lysarkiv preset), and a failure the problem
 /// banner shows.
 #[test]
 fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
@@ -1125,7 +1125,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
         ("Synthetic Returned.json", "lrtemplate"),
         ("Synthetic Classic.lrtemplate", "lrtemplate"),
         ("Synthetic Camera Raw.xmp", "XMP"),
-        ("Synthetic Look.json", "PWL"),
+        ("Synthetic Look.json", "Lysarkiv"),
         ("notes.json", "unknown"),
     ] {
         assert!(
@@ -1142,7 +1142,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
         .map(|row| row["value"].as_str().expect("value"))
         .collect();
     assert!(
-        shown.contains(&"PWL") && shown.contains(&"lrtemplate"),
+        shown.contains(&"Lysarkiv") && shown.contains(&"lrtemplate"),
         "{shown:?}"
     );
     ui.render();

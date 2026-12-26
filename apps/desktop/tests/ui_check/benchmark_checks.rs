@@ -134,7 +134,9 @@ fn bench_sync(ui: &mut Harness, library: &RefCell<LibraryController>) {
 /// ([`bench_sync`]) and scrolls the developed thumbnails after a relaunch.
 pub(super) fn library_bench() {
     let folder = PathBuf::from(
-        std::env::var_os("PHOTO_WORKFLOW_LIBRARY_BENCH").expect("PHOTO_WORKFLOW_LIBRARY_BENCH"),
+        std::env::var_os("LYSARKIV_LIBRARY_BENCH")
+            .or_else(|| std::env::var_os("PHOTO_WORKFLOW_LIBRARY_BENCH"))
+            .expect("PHOTO_WORKFLOW_LIBRARY_BENCH"),
     );
     let workspace =
         std::env::temp_dir().join(format!("desktop-library-bench-{}", std::process::id()));

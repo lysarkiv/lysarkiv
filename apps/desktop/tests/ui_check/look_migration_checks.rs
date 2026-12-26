@@ -752,8 +752,8 @@ fn the_profile_section_explains_a_profile_that_is_not_here() {
         state.set_has_profile(true);
         state.set_missing(true);
     };
-    let adobe = "Lightroom used Adobe Color; shown with PWL colour.";
-    let absent = "Profile not installed: Synthetic Film. Shown with PWL colour until it is imported (Settings › Profiles).";
+    let adobe = "Lightroom used Adobe Color; shown with Lysarkiv colour.";
+    let absent = "Profile not installed: Synthetic Film. Shown with Lysarkiv colour until it is imported (Settings › Profiles).";
 
     // Collapsed, Adobe's own is named calmly and the description says the
     // app's colour stands in; one not installed is flagged as missing.

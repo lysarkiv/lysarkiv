@@ -6,7 +6,7 @@ screen capture and synthetic input are not used, and agent sessions on
 macOS are not allowed them anyway.
 
 - **Opt-in, loopback, token.** `--control DIR` or
-  `PHOTO_WORKFLOW_CONTROL=DIR` starts it; nothing else does, and an app
+  `LYSARKIV_CONTROL=DIR` starts it; nothing else does, and an app
   launched from its bundle refuses the flag and ignores the variable. It
   listens on an OS-chosen port on `127.0.0.1` only and writes
   `{port, token, pid, dir}` to `DIR/control.json` (mode 0600). Every
@@ -123,7 +123,7 @@ Previews are off by default. When **Show previews** is open in Film, they
 start once the main preview has settled. `ui.settle` and screenshots wait
 for them while they're shown.
 
-With `PHOTO_WORKFLOW_FILM_PACK` set to the starter pack ZIP, the demo's
+With `LYSARKIV_FILM_PACK` set to the starter pack ZIP, the demo's
 `film-panel` step installs a copy in the demo store, chooses Portra 400,
 changes exposure, then shows and captures the stock previews. It checks
 that they come back after a trip to the Library and stop when hidden, logs

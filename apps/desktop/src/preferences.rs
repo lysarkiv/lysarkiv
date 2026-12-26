@@ -43,7 +43,8 @@ pub fn path() -> Option<PathBuf> {
     if crate::test_support::enabled() {
         return TEST_PATH.with(|slot| slot.borrow().clone());
     }
-    std::env::var_os("PHOTO_WORKFLOW_PREFERENCES")
+    std::env::var_os("LYSARKIV_PREFERENCES")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_PREFERENCES"))
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .or_else(|| develop_settings::presets::user_data_dir().map(|dir| dir.join("preferences")))
@@ -282,7 +283,7 @@ impl Preferences {
     fn write(&self, path: &Path) -> io::Result<()> {
         if self.version > 1 {
             return Err(io::Error::other(
-                "Preferences were written by a newer app; update Photo Workflow Lab before changing them",
+                "Preferences were written by a newer app; update Lysarkiv before changing them",
             ));
         }
         if let Some(parent) = path

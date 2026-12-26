@@ -1,4 +1,4 @@
--- A synthetic, partial develop preset for PWL's tests (#175): a curve only.
+-- A synthetic, partial develop preset for Lysarkiv's tests (#175): a curve only.
 s = {
 	title = "Synthetic Fade",
 	type = "Develop",

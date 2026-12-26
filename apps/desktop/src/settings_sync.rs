@@ -557,7 +557,7 @@ impl Ui {
                 state.set_process_ready(true);
             }
             Err(error) => {
-                eprintln!("photo-workflow warning: {error}");
+                eprintln!("lysarkiv warning: {error}");
                 state.set_dialog_note(error.into());
             }
         }
@@ -706,7 +706,7 @@ impl Ui {
                 });
             }
             Err(error) => {
-                eprintln!("photo-workflow warning: {error}");
+                eprintln!("lysarkiv warning: {error}");
                 self.report(error);
             }
         }

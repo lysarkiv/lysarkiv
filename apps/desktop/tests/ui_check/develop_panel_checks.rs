@@ -1058,7 +1058,9 @@ pub(super) fn white_balance_preview_follows_the_pointer_while_option_is_held() {
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let mut ui = Harness::start(&workspace.join("catalog.sqlite3"));
-    let capture = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT").is_some();
+    let capture = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
+        .is_some();
     if capture {
         ui.set_scale(2.0);
     }

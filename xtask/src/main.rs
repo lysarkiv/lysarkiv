@@ -42,8 +42,8 @@ Commands:
       alone. Takes about two minutes after the release build.
   bundle-mac [--install] [-- <cargo build arguments>]
       Build the desktop app in release mode and assemble an unsigned
-      `target/bundle/Photo Workflow Lab.app` for local use on this Mac.
-      --install also replaces `~/Applications/Photo Workflow Lab.app`.
+      `target/bundle/Lysarkiv.app` for local use on this Mac.
+      --install also replaces `~/Applications/Lysarkiv.app`.
       Arguments after `--` go to the app's `cargo build`, e.g.
       `-- --features diagnostics-overlay`. The bundle holds `pwl` (the
       command line tool) in Contents/MacOS and the User Guide, rendered

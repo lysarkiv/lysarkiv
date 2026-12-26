@@ -239,7 +239,7 @@ pub fn launch(
     if app.global::<PreferencesState>().get_launch_import() {
         browse::show_grid(app, library);
         if let Err(error) = editor.commands.execute("library.import.open", &Value::Null) {
-            eprintln!("photo-workflow warning: {error:?}");
+            eprintln!("lysarkiv warning: {error:?}");
         }
         return Launched::Import;
     }

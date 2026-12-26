@@ -20,19 +20,13 @@ pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
 }
 
 pub async fn pick_catalog() -> Result<Option<PathBuf>, String> {
-    choose(
-        "Open",
-        "Choose a Photo Workflow Lab archive.",
-        Choose::File,
-        None,
-    )
-    .await
+    choose("Open", "Choose a Lysarkiv archive.", Choose::File, None).await
 }
 
 pub async fn pick_new_catalog() -> Result<Option<PathBuf>, String> {
     choose(
         "Create",
-        "Create a new Photo Workflow Lab archive.",
+        "Create a new Lysarkiv archive.",
         Choose::Save,
         None,
     )
@@ -199,7 +193,7 @@ pub async fn pick_replacement_root(
     .await
 }
 
-/// Asks the user for presets to import (#175, #255): PWL's own, or
+/// Asks the user for presets to import (#175, #255): Lysarkiv's own, or
 /// Lightroom or Camera Raw develop presets; a file, or a folder of them.
 pub async fn pick_presets() -> Result<Option<PathBuf>, String> {
     choose(

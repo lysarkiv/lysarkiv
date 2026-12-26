@@ -33,7 +33,7 @@ complete at Fit and then fades into it (#196).
   not match the view and frames show at once. The compare candidate holds
   its stand-in the same way and cuts. `ui.inspect`'s `render.handover`
   reports the frames held and whether the one shown was complete;
-  `PHOTO_WORKFLOW_DEVELOP_TRACE=frames` prints a line per frame and
+  `LYSARKIV_DEVELOP_TRACE=frames` prints a line per frame and
   stand-in.
 - **Prefetch.** `preview-service::develop::DevelopPool` owns the open
   photo's `DevelopView` plus parked views of its two nearest neighbours,
@@ -77,6 +77,6 @@ X-Trans, where Fit at this viewport needs 1:2 tiles. Holding the key through
 the ten RAFs at one step per 50 ms peaks at 712 MiB RSS (1.03 GiB through
 the three fixtures, including the 50-megapixel GFX); the last photo settles
 0.35–0.57 s after the key is released. The desktop prints the same
-milestones per step with `PHOTO_WORKFLOW_DEVELOP_TRACE=1`, and the
+milestones per step with `LYSARKIV_DEVELOP_TRACE=1`, and the
 diagnostics overlay shows the pool (parked views, running and abandoned
 decodes, retained bytes, hits and wasted prefetches).

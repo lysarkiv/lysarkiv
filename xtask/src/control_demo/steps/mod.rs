@@ -96,14 +96,15 @@ impl LaunchContext<'_> {
             .arg(self.dir.join("presets"))
             .args(folder)
             .env("LYSARKIV_DATA_DIR", self.dir.join("data"))
+            .env_remove("LYSARKIV_CONTROL")
             .env_remove("PHOTO_WORKFLOW_CONTROL")
             // Never the machine's Adobe or VSCO profiles (#254).
             .env(camera_profiles::ENV_DIRS, self.profile_dir)
             // Help's pages are recorded, never opened in a browser (#255).
-            .env("PHOTO_WORKFLOW_NO_OPEN", "1")
-            .env("PHOTO_WORKFLOW_PREFERENCES", self.dir.join("preferences"))
+            .env("LYSARKIV_NO_OPEN", "1")
+            .env("LYSARKIV_PREFERENCES", self.dir.join("preferences"))
             // Move to Trash moves into the demo's folder, never the user's Trash (#316).
-            .env("PHOTO_WORKFLOW_TRASH_DIR", self.dir.join("trash"))
+            .env("LYSARKIV_TRASH_DIR", self.dir.join("trash"))
             .stdout(Stdio::null())
             .stderr(File::create(&log)?)
             .spawn()?;

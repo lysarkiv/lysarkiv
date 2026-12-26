@@ -38,7 +38,7 @@ impl Standins {
         let store: Arc<dyn StandinStore> = crate::library::offline::standin_slot();
         let loader = StandinLoader::with_store(STANDIN_LONG_EDGE, None, Some(store))
             .inspect_err(|error| {
-                eprintln!("photo-workflow warning: no stand-in thread: {error}");
+                eprintln!("lysarkiv warning: no stand-in thread: {error}");
             })
             .ok();
         Self {

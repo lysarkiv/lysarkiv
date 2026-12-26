@@ -217,7 +217,7 @@ pub fn install_callbacks(
                 Ok(Some(folder)) => open_folder(&app, &controller, &folder, true),
                 Ok(None) => {}
                 Err(error) => {
-                    eprintln!("photo-workflow warning: {error}");
+                    eprintln!("lysarkiv warning: {error}");
                     controller.borrow_mut().report(error);
                     show_grid(&app, &controller);
                 }
@@ -248,7 +248,7 @@ fn install_info(app: &AppWindow, library: &Rc<RefCell<LibraryController>>) {
         };
         let staged = controller.borrow_mut().stage_descriptive(field, &text);
         if let Err(error) = staged {
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
             controller.borrow_mut().report(error);
         }
     });
@@ -259,7 +259,7 @@ fn install_info(app: &AppWindow, library: &Rc<RefCell<LibraryController>>) {
             Ok(Some(label)) => label,
             Ok(None) => return,
             Err(error) => {
-                eprintln!("photo-workflow warning: {error}");
+                eprintln!("lysarkiv warning: {error}");
                 error
             }
         };
@@ -315,7 +315,7 @@ pub(crate) fn cull(
 fn cull_selection(library: &RefCell<LibraryController>, command: CullCommand, advance: bool) {
     let culled = library.borrow_mut().cull_selection(command, advance);
     if let Err(error) = culled {
-        eprintln!("photo-workflow warning: {error}");
+        eprintln!("lysarkiv warning: {error}");
         library.borrow_mut().report(error);
     }
 }
@@ -357,7 +357,7 @@ fn cull_develop_photo(
         }
         Ok(_) => {}
         Err(error) => {
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
             app.set_status_label(error.into());
         }
     }
@@ -500,7 +500,7 @@ fn report_library_step(
         }
         Ok(None) => return,
         Err(error) => {
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
             error
         }
     };
@@ -532,7 +532,7 @@ pub(crate) fn open_folder(
         library.borrow_mut().browse_folder(folder)
     };
     if let Err(error) = opened {
-        eprintln!("photo-workflow warning: {error}");
+        eprintln!("lysarkiv warning: {error}");
         library.borrow_mut().report(error);
     }
     show_grid(app, library);

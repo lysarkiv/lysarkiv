@@ -1,6 +1,6 @@
 # Development
 
-How to build, test, bundle and measure Photo Workflow Lab. For using the
+How to build, test, bundle and measure Lysarkiv. For using the
 app, see the [user guide](user-guide.md); for the architecture, see the
 [technical direction](technical-direction.md).
 
@@ -132,15 +132,20 @@ pick the next number from `main`.
 ## macOS app for local testing
 
 One command builds the desktop app in release mode and wraps it in an unsigned
-`target/bundle/Photo Workflow Lab.app` with the Lysarkiv icon and
+`target/bundle/Lysarkiv.app` with the Lysarkiv icon and
 the workspace version (`CFBundleShortVersionString`) and git hash
 (`CFBundleVersion`, with `-dirty` for uncommitted changes) in its `Info.plist`:
 
 ```sh
-cargo xtask bundle-mac             # build target/bundle/Photo Workflow Lab.app
-cargo xtask bundle-mac --install   # also replace ~/Applications/Photo Workflow Lab.app
-open "target/bundle/Photo Workflow Lab.app"
+cargo xtask bundle-mac             # build target/bundle/Lysarkiv.app
+cargo xtask bundle-mac --install   # also replace ~/Applications/Lysarkiv.app
+open "target/bundle/Lysarkiv.app"
 ```
+
+Use `LYSARKIV_DATA_DIR=/path/to/scratch` for an isolated catalog and app
+data root. This also bypasses the macOS rename migration. The desktop
+and developer tools prefer `LYSARKIV_*` variables and still accept the
+matching `PHOTO_WORKFLOW_*` names for existing scripts.
 
 The bundle holds, besides the app:
 
@@ -167,8 +172,8 @@ The bundle holds, besides the app:
 
 Arguments after `--` go to the app's `cargo build`, for example
 `cargo xtask bundle-mac -- --features diagnostics-overlay`. To install by hand,
-copy the bundle with `ditto "target/bundle/Photo Workflow Lab.app"
-"$HOME/Applications/Photo Workflow Lab.app"` after removing any older copy.
+copy the bundle with `ditto "target/bundle/Lysarkiv.app"
+"$HOME/Applications/Lysarkiv.app"` after removing any older copy.
 
 Launched from Finder, the app opens the Library: choose **File ▸ Import
 Photos…** to bring in a card or folder. It never reaches back into the source checkout
@@ -176,11 +181,11 @@ for the fixture. To open a RAW file or a folder through the bundle, pass it as
 an argument:
 
 ```sh
-open -a "Photo Workflow Lab" --args "$PWD/fixtures/raw/pentax-k10d-iso100.pef"
+open -a "Lysarkiv" --args "$PWD/fixtures/raw/pentax-k10d-iso100.pef"
 ```
 
 A bundled launch appends its output, warnings, errors and panics to
-`~/Library/Logs/Photo Workflow Lab/photo-workflow-lab.log` (one
+`~/Library/Logs/Lysarkiv/lysarkiv.log` (one
 `--- launch` header per run, rotated to `.log.1` past 8 MB); open it in
 Console.app or `tail -f` it.
 
@@ -192,7 +197,7 @@ open it once and then choose **Open Anyway** in System Settings → Privacy &
 Security), or clear the attribute:
 
 ```sh
-xattr -dr com.apple.quarantine "$HOME/Applications/Photo Workflow Lab.app"
+xattr -dr com.apple.quarantine "$HOME/Applications/Lysarkiv.app"
 ```
 
 Each rebuild changes the ad-hoc code signature, so macOS may ask again for
@@ -234,7 +239,7 @@ alone as before.
 
 ## Control channel and screenshots
 
-`--control DIR` (or `PHOTO_WORKFLOW_CONTROL=DIR`) opens a loopback control
+`--control DIR` (or `LYSARKIV_CONTROL=DIR`) opens a loopback control
 channel for scripts and agents: JSON lines on a port written, with a token,
 to `DIR/control.json`. It runs commands, lists widgets and clicks or drags
 them by id, reports render status and timings, and saves settled
@@ -250,7 +255,7 @@ backtraces. `--debug` builds and runs the unoptimised debug build in
 demo took about an hour). As each step ends the demo prints
 `step NAME: SECONDS s` (a Develop sub-step as `03 develop/NAME`), and at
 the end a table of the steps, longest first, with their share of the run.
-With `PHOTO_WORKFLOW_NO_OPEN` set (the demo sets it), the **Help** menu records
+With `LYSARKIV_NO_OPEN` set (the demo sets it), the **Help** menu records
 the page it would open (`ui.inspect`'s `help.last_opened`) instead of
 opening a browser; `ui.inspect`'s `problem` is the problem banner's
 message, or null.
@@ -269,7 +274,7 @@ and `ui.inspect`'s `render.presented_frame`.
 
 ## Diagnostics
 
-Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print, for each photo, when the
+Set `LYSARKIV_DEVELOP_TRACE=1` to print, for each photo, when the
 stand-in, the first (draft) frame and the first settled frame reach the
 screen (and, on macOS, the window's `isOpaque`, `backgroundColor`,
 `titlebarAppearsTransparent` and `styleMask` at startup and on each

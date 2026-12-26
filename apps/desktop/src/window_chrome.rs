@@ -82,7 +82,7 @@ pub fn check(app: &AppWindow, moment: &str) -> bool {
     }
     if !chrome.is_opaque() {
         eprintln!(
-            "photo-workflow warning: the window is not opaque; the title bar will show the desktop through it ({chrome})"
+            "lysarkiv warning: the window is not opaque; the title bar will show the desktop through it ({chrome})"
         );
     }
     debug_assert!(chrome.is_opaque(), "window is not opaque: {chrome}");

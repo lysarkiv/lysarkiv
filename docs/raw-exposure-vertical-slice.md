@@ -33,7 +33,7 @@ cargo run --release --locked -p photo-workflow-desktop -- \
 ```
 
 Edits are saved to the platform data directory by default (on macOS
-`~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`). Use a
+`~/Library/Application Support/Lysarkiv/catalog.sqlite3`). Use a
 throwaway archive to experiment:
 
 ```sh
@@ -245,7 +245,7 @@ runnable.
 - A headless desktop test drives the real `AppWindow` with synthetic pointer
   and key events: drag, click, double-click reset, Ctrl-Z / Shift-Ctrl-Z through
   the Edit menu, and arrow-key nudges. Set
-  `PHOTO_WORKFLOW_UI_SNAPSHOT=/tmp/panel` to write BMP snapshots of each stage.
+  `LYSARKIV_UI_SNAPSHOT=/tmp/panel` to write BMP snapshots of each stage.
 - Scheduler tests pin latest-request coalescing, non-monotonic rejection, and
   shutdown.
 - A real-fixture worker test reaches a current GPU frame off-thread.

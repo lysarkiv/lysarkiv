@@ -450,7 +450,7 @@ user declined, reads fail with "operation not permitted". The rules:
 
 - A permission error is **never** read as "missing". The volume (or the
   folder, for Desktop and Documents) goes to the *no access* state, with
-  the hint "Photo Workflow Lab needs access to network volumes: System
+  the hint "Lysarkiv needs access to network volumes: System
   Settings ▸ Privacy & Security ▸ Files and Folders".
 - A scan that could not list a folder for any reason (permission, I/O
   error, timeout) does not count that folder as walked: nothing under it
@@ -896,7 +896,7 @@ share (and on a synthetic archive of 100,000 photos in 5,000 folders):
 ## Previews for offline photos
 
 Today the cache holds 512 px thumbnails (embedded and developed) in
-`~/Library/Caches/Photo Workflow Lab`, the developed ones trimmed to
+`~/Library/Caches/Lysarkiv`, the developed ones trimmed to
 512 MiB, and Lightroom references at up to 2560 px. The Loupe, Compare,
 Survey and Develop read the original (the stand-in is the RAW's embedded
 preview, read from the file, bounded to 2048 px). Offline browsing needs

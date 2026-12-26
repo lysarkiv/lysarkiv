@@ -1,14 +1,14 @@
 ### Importing presets
 
 **Import Presets…** (the Presets heading's **⋯**, or the **Photo**
-menu) imports develop presets: PWL's own (exported from another Mac, say)
-and Lightroom Classic and Camera Raw presets, which become PWL presets.
+menu) imports develop presets: Lysarkiv's own (exported from another Mac, say)
+and Lightroom Classic and Camera Raw presets, which become Lysarkiv presets.
 Choose a preset file or a folder (read with its subfolders, where files
 ending `.json`, `.lrtemplate` or `.xmp` are considered). Each file's format
 is read from its content, not its name: a preset pack whose Lightroom
 templates are named `.json` imports like any `.lrtemplate`. The formats:
 
-- **PWL**: a preset saved or exported by Photo Workflow Lab (`.json`).
+- **Lysarkiv**: a preset saved or exported by Lysarkiv (`.json`).
 - **lrtemplate**: Lightroom Classic's own presets (its presets folder, or a
   preset pack), whatever the file is named.
 - **XMP**: Camera Raw's `Settings` folder, or presets exported from newer
@@ -23,11 +23,11 @@ imported: a folder without presets, or a file that cannot be read, says
 why at the top of the review.
 
 - **Presets**: how many were found, how many will be imported, and how
-  many have nothing to import (they only set tools PWL does not have, or
+  many have nothing to import (they only set tools Lysarkiv does not have, or
   nothing at all) or were imported already.
 - **Profiles**: choices for presets that use an
   Adobe profile, a film profile made only for other cameras, or a film
-  profile that isn't available. By default, Adobe profiles use PWL colour,
+  profile that isn't available. By default, Adobe profiles use Lysarkiv colour,
   presets made only for other cameras are skipped, and presets missing a
   profile keep their other settings without it. With no photos that name a
   camera, presets made for other cameras are kept. A film preset stays if
@@ -35,14 +35,14 @@ why at the top of the review.
   show a note on photos from the other cameras. Choose **Show all** to see
   the full list when there are more names than shown.
 - **Groups**: each pack becomes a group, named after its folder (an `.xmp`
-  preset's own group, if it names one; a lone PWL preset goes into **My
+  preset's own group, if it names one; a lone Lysarkiv preset goes into **My
   Looks**). Each preset's row shows its format. Click a group to see its presets
   and a preset to see every field it holds: its value, and whether it was
-  **mapped** onto a PWL control, **approximated** (with why, such as a
-  value outside PWL's range), **skipped** (with why: a tool PWL does not
+  **mapped** onto a Lysarkiv control, **approximated** (with why, such as a
+  value outside Lysarkiv's range), **skipped** (with why: a tool Lysarkiv does not
   have yet, a per-photo value such as a crop or a lens profile), or
-  **neutral** (a tool PWL lacks, left at the value that changes nothing).
-- **Missing tools**: the tools PWL does not have yet that the presets use,
+  **neutral** (a tool Lysarkiv lacks, left at the value that changes nothing).
+- **Missing tools**: the tools Lysarkiv does not have yet that the presets use,
   and how many presets use each (creative profiles, dehaze, …).
 - **Into group** puts every preset in one group of your choosing instead.
 
@@ -53,7 +53,7 @@ before you cancel stay; in the Library, the status line says how many. Until the
 import is done, presets can't be saved, renamed or deleted, and no other
 import starts.
 
-**Import N Presets** writes them as normal PWL presets. If the selected
+**Import N Presets** writes them as normal Lysarkiv presets. If the selected
 folder contains DCPs that the new presets need, Import copies those to
 **Settings › Profiles** first. Undo removes the presets, not the shared
 profiles. A preset sets
@@ -104,10 +104,10 @@ the folder they are in, or **Lightroom** when they sit straight in the
 folder you chose). The same **Profiles** choices apply to develop presets.
 Unticking **Camera profiles** leaves out those DCPs unless they're already
 installed, and the review updates the preset choices accordingly.
-The review names the local adjustments PWL's masks do
+The review names the local adjustments Lysarkiv's masks do
 not have yet, with how many presets use each, such as "Dehaze (3),
 Sharpness (1)"; those are left out. Some things
 are listed but not imported, with why: Adobe's `.xmp` profiles and Looks
-(a format PWL does not read), Adobe's own profiles and other files. Nothing is copied until you click **Import**; the originals
+(a format Lysarkiv does not read), Adobe's own profiles and other files. Nothing is copied until you click **Import**; the originals
 are never changed, and running it again imports only what is new.
 

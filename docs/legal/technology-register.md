@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This register records the engineering basis and provenance of material technologies used by Photo Workflow Lab. It is intended to support maintenance, dependency review, reproducibility, and any later legal review.
+This register records the engineering basis and provenance of material technologies used by Lysarkiv. It is intended to support maintenance, dependency review, reproducibility, and any later legal review.
 
 It is not a freedom-to-operate opinion, patent search, claim chart, or representation that any component is legally cleared.
 

@@ -48,7 +48,7 @@ panel and the filmstrip.
   and Develop's [info overlay](info-panel.md#info-overlay), whether it shows briefly
   when changing photos or always, and its size: Small, Medium or Large.
 - These preferences live in
-  `~/Library/Application Support/Photo Workflow Lab/preferences`, a small
+  `~/Library/Application Support/Lysarkiv/preferences`, a small
   versioned `key=value` file (`appearance.accent` is `theme`, a swatch's
   name or `#rrggbb`; `overlay.info1.line1` to
   `overlay.info2.line3` keep changed overlay lines, `overlay.show` is

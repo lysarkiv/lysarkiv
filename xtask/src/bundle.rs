@@ -7,9 +7,8 @@ use std::process::Command;
 
 use crate::{help, icon};
 
-const APP_NAME: &str = "Photo Workflow Lab";
-const DISPLAY_NAME: &str = "Lysarkiv";
-const BUNDLE_ID: &str = "io.github.tkjaer.photo-workflow-lab";
+const APP_NAME: &str = "Lysarkiv";
+const BUNDLE_ID: &str = "io.github.lysarkiv.lysarkiv";
 const PACKAGE: &str = "photo-workflow-desktop";
 const EXECUTABLE: &str = "photo-workflow-desktop";
 /// The command line tool (#255), beside the app in `Contents/MacOS`.
@@ -17,7 +16,7 @@ const CLI_PACKAGE: &str = "photo-workflow-render-cli";
 const CLI: &str = "pwl";
 const MINIMUM_MACOS: &str = "11.0";
 /// Read by the desktop app's log header; see `apps/desktop/src/launch.rs`.
-const GIT_HASH_ENV: &str = "PWL_BUILD_GIT_HASH";
+const GIT_HASH_ENV: &str = "LYSARKIV_BUILD_GIT_HASH";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -171,7 +170,7 @@ fn assemble(app: &Path, parts: &Parts, info: &BundleInfo) -> Result<(), Box<dyn 
 fn info_plist(info: &BundleInfo) -> String {
     let entries = [
         ("CFBundleDevelopmentRegion", "en".to_string()),
-        ("CFBundleDisplayName", DISPLAY_NAME.to_string()),
+        ("CFBundleDisplayName", APP_NAME.to_string()),
         ("CFBundleExecutable", EXECUTABLE.to_string()),
         (
             "CFBundleGetInfoString",
@@ -183,7 +182,7 @@ fn info_plist(info: &BundleInfo) -> String {
         ("CFBundleIconFile", "AppIcon".to_string()),
         ("CFBundleIdentifier", BUNDLE_ID.to_string()),
         ("CFBundleInfoDictionaryVersion", "6.0".to_string()),
-        ("CFBundleName", DISPLAY_NAME.to_string()),
+        ("CFBundleName", APP_NAME.to_string()),
         ("CFBundlePackageType", "APPL".to_string()),
         ("CFBundleShortVersionString", info.version.to_string()),
         ("CFBundleVersion", info.git_hash.to_string()),
@@ -275,7 +274,7 @@ mod tests {
         for expected in [
             "<key>CFBundleDisplayName</key>\n\t<string>Lysarkiv</string>",
             "<key>CFBundleName</key>\n\t<string>Lysarkiv</string>",
-            "<key>CFBundleIdentifier</key>\n\t<string>io.github.tkjaer.photo-workflow-lab</string>",
+            "<key>CFBundleIdentifier</key>\n\t<string>io.github.lysarkiv.lysarkiv</string>",
             "<key>CFBundleExecutable</key>\n\t<string>photo-workflow-desktop</string>",
             "<key>CFBundleShortVersionString</key>\n\t<string>0.1.0</string>",
             "<key>CFBundleVersion</key>\n\t<string>abc&lt;123&gt;&amp;</string>",

@@ -91,7 +91,7 @@ instead. A source that is gone or offline gives way to All Photos. Without a
 session, a source-checkout run on the default archive, without --catalog,
 opens the reviewed Pentax K10D PEF fixture;
 the macOS app bundle opens the Library. The bundle logs to
-~/Library/Logs/Photo Workflow Lab/.
+~/Library/Logs/Lysarkiv/.
 
 The Library indexes a folder in the background and shows a thumbnail grid.
 Arrow keys, Home/End and PageUp/PageDown select (Shift extends, Cmd-click
@@ -208,10 +208,10 @@ or hide the Info panel, the photo's read-only metadata: beside the grid
 Info 2, chosen in Settings > Info Overlay. The Library, Compare, the Loupe and Develop each remember their own
 panels, in ARCHIVE_PATH.layout. Lysarkiv > Settings… (Cmd-,) keeps
 Appearance, Larger Text, At Launch and the Info Overlay app-wide in Application Support's
-Photo Workflow Lab/preferences file.
+Lysarkiv/preferences file.
 
 File > New Archive… creates an empty archive without replacing a file;
-File > Open Archive… opens an existing PWL archive. Open Recent lists eight,
+File > Open Archive… opens an existing Lysarkiv archive. Open Recent lists eight,
 with missing disks noted. The title names the open archive; File > Archive
 Info… shows its path. Switching cancels imports safely, finishes a Move to
 Trash, then restarts through the normal quit path. A second app cannot open
@@ -221,9 +221,9 @@ falls back to the default with a note. --catalog overrides that choice.
 
 The archive holds the Library and every photo's develop settings and undo
 history. ARCHIVE_PATH defaults to the platform data directory (on macOS
-~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3), with
-thumbnails in the platform cache directory (~/Library/Caches/Photo Workflow
-Lab/); an explicit ARCHIVE_PATH keeps them in ARCHIVE_PATH.cache/.
+~/Library/Application Support/Lysarkiv/catalog.sqlite3), with
+thumbnails in the platform cache directory (~/Library/Caches/Lysarkiv/);
+an explicit ARCHIVE_PATH keeps them in ARCHIVE_PATH.cache/.
 Develop presets are per user, shared by every archive: DIR/Presets, one
 JSON file per preset in group folders, with their LUTs in DIR/Preset LUTs.
 DIR is the platform data directory above (the default archive's folder)
@@ -305,13 +305,13 @@ pub fn main() {
     // Before anything opens a catalog or a RAW: macOS starts apps with a
     // soft limit of 256 descriptors (#180).
     if open_files::raise_limit().is_none() {
-        eprintln!("photo-workflow warning: could not raise the open-file limit");
+        eprintln!("lysarkiv warning: could not raise the open-file limit");
     }
     if launch::running_from_app_bundle() {
         launch::start_bundle_log();
     }
     if let Err(error) = run() {
-        eprintln!("photo-workflow error: {error}");
+        eprintln!("lysarkiv error: {error}");
         if let Ok(window) = CatalogFailure::new() {
             window.set_problem(error.to_string().into());
             window.on_dismiss(|| {
@@ -367,7 +367,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     );
     let control_dir = control::requested_dir(
         options.control_dir,
-        std::env::var_os(control::VARIABLE),
+        std::env::var_os(control::VARIABLE).or_else(|| std::env::var_os("PHOTO_WORKFLOW_CONTROL")),
         launch::running_from_app_bundle(),
     )?;
     let presets_root = options.presets_root.or_else(presets::default_root);
@@ -390,7 +390,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             command.arg("--presets-root").arg(dir);
         }
         #[cfg(unix)]
-        return Err(format!("Could not restart on {}: {}. Photo Workflow Lab has quit; reopen it and use Open Archive to try again.", target.path.display(), target.exec(&mut command)).into());
+        return Err(format!("Could not restart on {}: {}. Lysarkiv has quit; reopen it and use Open Archive to try again.", target.path.display(), target.exec(&mut command)).into());
         #[cfg(not(unix))]
         return Err("Archive switching requires a Unix platform".into());
     }
@@ -540,7 +540,7 @@ fn run_window(
         }
         Start::Folder(folder) => {
             if let Err(error) = library.borrow_mut().open_folder_explicitly(&folder) {
-                eprintln!("photo-workflow warning: {error}");
+                eprintln!("lysarkiv warning: {error}");
             }
             browse::show_grid(&app, &library);
             session::Launched::Nothing
@@ -615,7 +615,10 @@ fn run_window(
 /// to Trash (#316) move files into that folder rather than the user's
 /// Trash, so the control demo never touches it.
 fn use_folder_trash(library: &RefCell<LibraryController>) {
-    let Some(dir) = std::env::var_os(TRASH_DIR_VARIABLE).filter(|dir| !dir.is_empty()) else {
+    let Some(dir) = std::env::var_os(TRASH_DIR_VARIABLE)
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_TRASH_DIR"))
+        .filter(|dir| !dir.is_empty())
+    else {
         return;
     };
     match library_index::FolderTrash::new(PathBuf::from(&dir)) {
@@ -624,13 +627,13 @@ fn use_folder_trash(library: &RefCell<LibraryController>) {
             library.borrow_mut().set_trash(std::sync::Arc::new(trash));
         }
         Err(error) => eprintln!(
-            "photo-workflow warning: could not use {} as the Trash: {error}",
+            "lysarkiv warning: could not use {} as the Trash: {error}",
             PathBuf::from(dir).display()
         ),
     }
 }
 
-const TRASH_DIR_VARIABLE: &str = "PHOTO_WORKFLOW_TRASH_DIR";
+const TRASH_DIR_VARIABLE: &str = "LYSARKIV_TRASH_DIR";
 
 /// Owns the edit controller and connects its changes to the UI and the
 /// revisioned Develop view.
@@ -868,7 +871,7 @@ impl Editor {
         };
         edits.set_catalog_writing(self.commands.catalog_writing());
         if let Some(warning) = edits.warning() {
-            eprintln!("photo-workflow warning: {warning}");
+            eprintln!("lysarkiv warning: {warning}");
         }
         let parameters = edits.edit_parameters();
         let summary = edits.summary();
@@ -959,7 +962,7 @@ impl Editor {
         let change = match change {
             Ok(change) => change,
             Err(error) => {
-                eprintln!("photo-workflow warning: {error}");
+                eprintln!("lysarkiv warning: {error}");
                 app.set_status_label(error.to_string().into());
                 return;
             }
@@ -1071,7 +1074,7 @@ impl Editor {
         let mut edits = EditController::open_catalogued(catalog_path, &open.photo, Some(&open.id));
         edits.set_catalog_writing(self.commands.catalog_writing());
         if let Some(warning) = edits.warning() {
-            eprintln!("photo-workflow warning: {warning}");
+            eprintln!("lysarkiv warning: {warning}");
         }
         // Decoded once per photo; the reloaded settings still need it.
         edits.set_photo_white_balance(self.edits.borrow().photo_white_balance());
@@ -1337,7 +1340,7 @@ pub fn set_unavailable_because(
     message: String,
     reason: &str,
 ) {
-    eprintln!("photo-workflow error: {message}");
+    eprintln!("lysarkiv error: {message}");
     *fatal_error.borrow_mut() = Some(message.clone());
     if let Some(app) = app_weak.upgrade() {
         app.set_loading(false);

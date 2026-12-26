@@ -13,10 +13,10 @@
 //!   (#368), so the preset works in any catalog.
 //! - **Rename, delete, import, export** work on the files; a preset that
 //!   cannot be read is listed with why and never rewritten.
-//! - **Import Presets…** (in [`import`], #175, #255) imports PWL,
+//! - **Import Presets…** (in [`import`], #175, #255) imports Lysarkiv,
 //!   Lightroom and Camera Raw develop presets, each file's format read
 //!   from its content, after a dry-run review, as one Library undo step.
-//!   `develop.preset.import` copies one PWL preset at once (for scripts);
+//!   `develop.preset.import` copies one Lysarkiv preset at once (for scripts);
 //!   any other file goes to the review.
 //! - A failure shows in the problem banner (#255), not only in the
 //!   status line and the log.
@@ -49,8 +49,7 @@ use crate::library::LibraryController;
 use crate::{AppWindow, CompareState, Editor, LibraryState, LoupeState};
 
 /// The per-user data folder presets live in by default: the default
-/// catalog's folder (on macOS `~/Library/Application Support/Photo
-/// Workflow Lab`).
+/// catalog's folder (on macOS `~/Library/Application Support/Lysarkiv`).
 pub fn default_root() -> Option<PathBuf> {
     crate::edits::default_catalog_path().and_then(|catalog| catalog.parent().map(Path::to_path_buf))
 }
@@ -384,7 +383,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
         CommandSpec::new(
             "develop.preset.import",
             "Import Preset",
-            "Copies a PWL preset file into a group, under a name not yet in it. A file \
+            "Copies a Lysarkiv preset file into a group, under a name not yet in it. A file \
              whose content is another format (a Lightroom template or a Camera Raw \
              preset, whatever its extension) opens Import Presets…'s review instead, as \
              does the picker without `path`.",

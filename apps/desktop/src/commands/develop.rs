@@ -423,7 +423,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
              .dcp file read where it is. A null `name` clears the choice: the profile a \
              DNG embeds where its process renders with one (process 14 and later), else \
              none. \"embedded\" and \"none\" choose explicitly (#293): the embedded \
-             profile, or none, Photo Workflow Lab's own colour.",
+             profile, or none, Lysarkiv's own colour.",
         )
         .param(ParamSpec::optional(
             "name",

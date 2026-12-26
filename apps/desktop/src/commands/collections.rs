@@ -64,7 +64,7 @@ pub(super) fn report(
         Ok(message) if message.is_empty() => return,
         Ok(message) => message,
         Err(error) => {
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
             capitalized(&error)
         }
     };

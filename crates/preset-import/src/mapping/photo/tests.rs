@@ -396,7 +396,7 @@ fn ai_masks_are_never_carried() {
         subject[0]
             .outcome
             .detail()
-            .contains("never carried, PWL uses no AI")
+            .contains("never carried, Lysarkiv uses no AI")
     );
     let brushed = rows(&conversion, "MaskGroupBasedCorrections 2");
     assert!(matches!(
@@ -570,7 +570,7 @@ fn fields_skipped_for_one_reason_give_one_report_line() {
         lines,
         [
             "Lightroom's Upright and Transform; level it with Geometry here",
-            "Lightroom's chromatic aberration removal; PWL has Defringe",
+            "Lightroom's chromatic aberration removal; Lysarkiv has Defringe",
             "HSL / Colour (turned off in Lightroom)",
         ]
     );

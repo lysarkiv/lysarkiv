@@ -74,7 +74,7 @@ export { HistogramPaths } from "histogram.slint";
 export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryMessage, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutPanelState, LutRow, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, MigrateRow, MigrateState, DevelopMetrics, LibraryMetrics, Metrics, NoiseReductionState, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PanelLayoutState, PanelSection, PhotoMenuState, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
-    in property <string> window-title: "Photo Workflow Lab";
+    in property <string> window-title: "Lysarkiv";
     in-out property <image> viewport-texture;
     // The viewport size `viewport-texture` was composed for (#461).
     in property <int> viewport-frame-width: 0;
@@ -550,7 +550,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            // PWL, Lightroom and Camera Raw develop presets, each file's
+            // Lysarkiv, Lightroom and Camera Raw develop presets, each file's
             // format read from its content, reviewed before anything is
             // written (#175, #255).
             MenuItem {
@@ -989,7 +989,7 @@ export component AppWindow inherits Window {
         Menu {
             title: "Help";
             MenuItem {
-                title: "Photo Workflow Lab User Guide";
+                title: "Lysarkiv User Guide";
                 enabled: Commands.is-enabled("help.user_guide");
                 activated => { Commands.run("help.user_guide", ""); }
             }

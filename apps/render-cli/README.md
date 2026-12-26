@@ -7,7 +7,7 @@ and a headless JPEG export (#62). Both are
 settings → output pixels path the desktop app's File ▸ Export… also uses;
 this crate adds argument parsing and PNG output.
 
-The app bundle ships it as `Photo Workflow Lab.app/Contents/MacOS/pwl`;
+The app bundle ships it as `Lysarkiv.app/Contents/MacOS/pwl`;
 the app's **Help ▸ Command Line Tool…** shows the path and links it into
 `~/.local/bin` (#255). `pwl --help` lists the commands and
 `pwl <command> --help` a command's options.
@@ -127,7 +127,7 @@ keep in step with settings versions.
 |---|---|
 | `--dry-run` | Write nothing; report per preset the fields mapped, approximated, skipped and neutral, the group and name it would get, and the tools PWL does not have yet with how many presets use each |
 | `--group NAME` | Import every preset into group `NAME` (default: a group per pack, named after its folder, or an `.xmp` preset's own group) |
-| `--to FOLDER` | The per-user data folder whose `Presets` folder is written (default: the app's, `~/Library/Application Support/Photo Workflow Lab` on macOS) |
+| `--to FOLDER` | The per-user data folder whose `Presets` folder is written (default: the app's, `~/Library/Application Support/Lysarkiv` on macOS) |
 | `--verbose` | List every field of every preset, with its value, outcome and the PWL control or why not |
 
 A preset that converts to nothing (only tools PWL lacks) is not written;

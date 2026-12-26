@@ -216,7 +216,9 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
     assert_eq!(drawn(&ui).heights, small.heights, "the overlay follows");
     click("settings.overlay.size.medium");
     assert_eq!(preferences::inspect()["info_overlay"]["size"], "medium");
-    if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
+    if let Some(prefix) = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
+    {
         preferences::with_settings(|window| {
             let frame = window.window().take_snapshot().expect("snapshot");
             let path = format!(

@@ -1,6 +1,6 @@
 ## Opening photos and the archive
 
-Photo Workflow Lab opens the camera RAW files rawler decodes, such as Canon
+Lysarkiv opens the camera RAW files rawler decodes, such as Canon
 CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
 [Supported cameras and files](../../README.md#supported-cameras-and-files)).
 
@@ -47,18 +47,25 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   - Without a session to reopen, the app bundle opens the Library. A
     source-checkout run on the default archive, without an explicit
     `--catalog`, opens the reviewed Pentax K10D fixture in Develop.
-- PWL reads originals without writing edits into them. If you choose **Move
+- Lysarkiv reads originals without writing edits into them. If you choose **Move
   to Trash** in the photo removal dialog, it moves files to the Mac's Trash
   or to a holding folder on a share. **Delete Permanently…** requires a
   separate confirmation and cannot be undone. See [Culling](culling.md#deleting-rejected-photos).
   Your work lives in the
   **archive**, a SQLite file: the Library's index, culling, and every
   photo's develop settings and undo history. It defaults to
-  `~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`; pass
+  `~/Library/Application Support/Lysarkiv/catalog.sqlite3`; pass
   **File > New Archive...** to try things in a throwaway one, or pass
   `--catalog /tmp/try.sqlite3`. See [Archives](catalogs.md) for opening,
   switching, recent archives and the At Launch choice.
-- Thumbnails are cached in `~/Library/Caches/Photo Workflow Lab/` (in
+- If you used the app under its old name, quit the old build before opening
+  Lysarkiv. On macOS, Lysarkiv moves the `Photo Workflow Lab` folder in
+  `~/Library/Application Support` to `Lysarkiv`, keeping its archives,
+  preferences, presets, LUTs and film packs together. If the new folder
+  already exists, it is used and the old folder is left alone. If the move
+  fails, the app keeps using the old folder and logs why. Thumbnails can be
+  rebuilt, and macOS may ask again for access to files and folders.
+- Thumbnails are cached in `~/Library/Caches/Lysarkiv/` (in
   `ARCHIVE_PATH.cache/` with an explicit `--catalog`), never next to the
   originals. Panel layout is kept in `ARCHIVE_PATH.layout`, the last
   session in `ARCHIVE_PATH.session` and imported LUTs in

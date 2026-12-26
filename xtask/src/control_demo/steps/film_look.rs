@@ -54,7 +54,7 @@ fn film_look(client: &mut Client) -> Result<(), Box<dyn Error>> {
 fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<dyn Error>> {
     const NAME: &str = "Film Demo Portra 400";
     const EDGE: &str = "1024";
-    let pack = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK").filter(|pack| !pack.is_empty());
+    let pack = std::env::var_os("LYSARKIV_FILM_PACK").or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK")).filter(|pack| !pack.is_empty());
     let packs = pack.is_some();
     // Run alone (`--only film-look`), the app starts in the grid.
     if alone {

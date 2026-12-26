@@ -1,4 +1,4 @@
--- A synthetic develop preset written for PWL's tests (#175). Its values are
+-- A synthetic develop preset written for Lysarkiv's tests (#175). Its values are
 -- made up; it only has the structure of a film-look preset.
 s = {
 	id = "5F1A0C2E-1750-4000-8000-000000000001",

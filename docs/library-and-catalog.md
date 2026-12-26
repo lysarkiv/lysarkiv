@@ -766,7 +766,7 @@ is the window's starting point when there is no photo to open:
   `library_shutdown_during_indexing_joins_promptly_and_keeps_the_catalog_consistent`
   covers this.
 
-The thumbnail cache lives in `~/Library/Caches/Photo Workflow Lab` next to
+The thumbnail cache lives in `~/Library/Caches/Lysarkiv` next to
 the default archive. With `--catalog PATH` it lives in `PATH.cache`. It is
 never placed next to the originals. Edited photos' developed thumbnails
 (#108) live in its `thumbnails/developed/` directory, keyed by their
@@ -783,7 +783,7 @@ software renderer (a pessimistic stand-in for the GPU window), and keeps the
 archive and cache in a temp dir. To run it:
 
 ```sh
-PHOTO_WORKFLOW_LIBRARY_BENCH=/path/to/folder cargo test --release \
+LYSARKIV_LIBRARY_BENCH=/path/to/folder cargo test --release \
   -p photo-workflow-desktop library_bench -- --ignored --nocapture
 ```
 

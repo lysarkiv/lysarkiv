@@ -1,6 +1,6 @@
 //! The Help menu and the problem banner (#255).
 //!
-//! - **Photo Workflow Lab User Guide** and **Keyboard Shortcuts** open
+//! - **Lysarkiv User Guide** and **Keyboard Shortcuts** open
 //!   the guide bundled offline in `Contents/Resources/Help` (HTML that
 //!   `cargo xtask bundle-mac` renders from `docs/user-guide.md`) in the
 //!   default browser. A build that is not a bundle opens the repository's
@@ -30,7 +30,7 @@ use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::{AppWindow, HelpState, ProblemState};
 
 /// Set, nothing is opened in a browser (the control demo).
-pub const NO_OPEN: &str = "PHOTO_WORKFLOW_NO_OPEN";
+pub const NO_OPEN: &str = "LYSARKIV_NO_OPEN";
 
 /// The bundle's help folder, beside `Contents/MacOS`.
 const HELP_DIR: &str = "Help";
@@ -88,20 +88,19 @@ pub fn pwl_path(exe: &Path) -> Option<PathBuf> {
 /// download (App Translocation, under `/private/var/folders`), or a disk
 /// image or another disk under `/Volumes` that is ejected.
 pub fn temporary_location(pwl: &Path) -> Option<String> {
-    const MOVE: &str =
-        "Move Photo Workflow Lab to Applications and open it from there, then Install.";
+    const MOVE: &str = "Move Lysarkiv to Applications and open it from there, then Install.";
     if pwl
         .components()
         .any(|part| part.as_os_str() == "AppTranslocation")
     {
         return Some(format!(
-            "Photo Workflow Lab is running from a temporary copy macOS made, so a link \
+            "Lysarkiv is running from a temporary copy macOS made, so a link \
              to its pwl would break when the app quits. {MOVE}"
         ));
     }
     if pwl.starts_with("/Volumes") {
         return Some(format!(
-            "Photo Workflow Lab is running from a disk image or another disk (/Volumes), \
+            "Lysarkiv is running from a disk image or another disk (/Volumes), \
              so a link to its pwl would break when that is ejected. {MOVE}"
         ));
     }
@@ -169,7 +168,7 @@ pub fn install_link(pwl: &Path, dir: &Path) -> Result<String, String> {
         }
         Link::Unlinked => {
             return Err(format!(
-                "{} is a file, not a link; PWL leaves it alone. Move it away and Install \
+                "{} is a file, not a link; Lysarkiv leaves it alone. Move it away and Install \
                  again, or run pwl from the path above.",
                 tilde(&link)
             ));
@@ -242,7 +241,7 @@ pub fn install(app: &AppWindow, registry: &Registry) {
     for (id, title, doc, which) in [
         (
             "help.user_guide",
-            "Photo Workflow Lab User Guide",
+            "Lysarkiv User Guide",
             "Opens the User Guide bundled with the app (offline) in the default browser.",
             Page::UserGuide,
         ),
@@ -433,7 +432,11 @@ fn publish(app: &AppWindow, help: &Help, pwl: Option<&Path>) {
 fn open(app: &AppWindow, path: &Path) -> Result<(), String> {
     app.global::<HelpState>()
         .set_last_opened(path.display().to_string().into());
-    if crate::test_support::enabled() || std::env::var_os(NO_OPEN).is_some() {
+    if crate::test_support::enabled()
+        || std::env::var_os(NO_OPEN)
+            .or_else(|| std::env::var_os("PHOTO_WORKFLOW_NO_OPEN"))
+            .is_some()
+    {
         return Ok(());
     }
     let opener = if cfg!(target_os = "macos") {
@@ -501,11 +504,11 @@ mod tests {
     #[test]
     fn the_bundle_has_its_help_and_pwl_beside_the_app() {
         let root = scratch("bundle");
-        let macos = root.join("Photo Workflow Lab.app/Contents/MacOS");
-        let help = root.join("Photo Workflow Lab.app/Contents/Resources/Help");
+        let macos = root.join("Lysarkiv.app/Contents/MacOS");
+        let help = root.join("Lysarkiv.app/Contents/Resources/Help");
         std::fs::create_dir_all(&macos).unwrap();
         std::fs::create_dir_all(&help).unwrap();
-        let exe = macos.join("Photo Workflow Lab");
+        let exe = macos.join("Lysarkiv");
         std::fs::write(&exe, "").unwrap();
         assert_eq!(pwl_path(&exe), None);
         std::fs::write(macos.join("pwl"), "").unwrap();
@@ -564,28 +567,21 @@ mod tests {
     #[test]
     fn install_refuses_an_app_that_runs_from_somewhere_temporary() {
         let translocated = Path::new(
-            "/private/var/folders/ab/xyz/T/AppTranslocation/0A1B2C3D/d/Photo Workflow Lab.app/\
+            "/private/var/folders/ab/xyz/T/AppTranslocation/0A1B2C3D/d/Lysarkiv.app/\
              Contents/MacOS/pwl",
         );
         let reason = temporary_location(translocated).expect("a translocated copy");
         assert!(reason.contains("temporary copy"), "{reason}");
-        assert!(
-            reason.contains("Move Photo Workflow Lab to Applications"),
-            "{reason}"
-        );
+        assert!(reason.contains("Move Lysarkiv to Applications"), "{reason}");
 
-        let image =
-            Path::new("/Volumes/Photo Workflow Lab/Photo Workflow Lab.app/Contents/MacOS/pwl");
+        let image = Path::new("/Volumes/Lysarkiv/Lysarkiv.app/Contents/MacOS/pwl");
         let reason = temporary_location(image).expect("a disk image");
         assert!(reason.contains("/Volumes"), "{reason}");
-        assert!(
-            reason.contains("Move Photo Workflow Lab to Applications"),
-            "{reason}"
-        );
+        assert!(reason.contains("Move Lysarkiv to Applications"), "{reason}");
 
         for lasting in [
-            "/Applications/Photo Workflow Lab.app/Contents/MacOS/pwl",
-            "/Users/someone/Applications/Photo Workflow Lab.app/Contents/MacOS/pwl",
+            "/Applications/Lysarkiv.app/Contents/MacOS/pwl",
+            "/Users/someone/Applications/Lysarkiv.app/Contents/MacOS/pwl",
             "/Users/someone/src/photo-workflow-lab/target/release/pwl",
             "/VolumesExtra/pwl",
         ] {
@@ -596,10 +592,7 @@ mod tests {
         let root = scratch("temporary");
         let dir = root.join("bin");
         let error = install_link(image, &dir).unwrap_err();
-        assert!(
-            error.contains("Move Photo Workflow Lab to Applications"),
-            "{error}"
-        );
+        assert!(error.contains("Move Lysarkiv to Applications"), "{error}");
         assert!(!dir.exists(), "nothing is made");
         std::fs::remove_dir_all(root).unwrap();
     }

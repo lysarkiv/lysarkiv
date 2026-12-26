@@ -90,7 +90,7 @@ fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box
         done["inspect"]["presets"]["import"].is_null()
             && imported.iter().all(|path| path.is_file())
             && !group.join("Synthetic Haze.json").exists(),
-        "Import writes the presets that set something PWL has",
+        "Import writes the presets that set something Lysarkiv has",
     )?;
     client.execute("library.undo", json!({}))?;
     check(

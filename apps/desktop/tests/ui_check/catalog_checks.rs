@@ -41,10 +41,7 @@ fn switch_item(name: &str, command: &str, panel: bool) {
     );
     Preferences::remember(&target).unwrap();
     let installed = install_library(&ui.app, &library, &ui.editor);
-    assert_eq!(
-        catalogs::inspect(&ui.app)["title"],
-        "Current — Photo Workflow Lab"
-    );
+    assert_eq!(catalogs::inspect(&ui.app)["title"], "Current — Lysarkiv");
     let commands = std::rc::Rc::clone(&ui.editor.commands);
     if panel {
         commands.execute(command, &json!({})).unwrap();

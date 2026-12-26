@@ -57,7 +57,7 @@ use widgets::Gesture;
 pub use methods::METHODS;
 
 /// `PHOTO_WORKFLOW_CONTROL=DIR` starts the channel like `--control DIR`.
-pub const VARIABLE: &str = "PHOTO_WORKFLOW_CONTROL";
+pub const VARIABLE: &str = "LYSARKIV_CONTROL";
 const INFO_FILE: &str = "control.json";
 /// How often waiting requests are advanced.
 const TICK: Duration = Duration::from_millis(16);

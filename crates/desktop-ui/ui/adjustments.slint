@@ -266,7 +266,7 @@ export global BlackWhiteState {
 
 // The Profile section (#254): the camera profile (a DNG camera profile,
 // `.dcp`, read where it is installed) the photo's colour starts from, or
-// None for PWL's own. Its heading index is set from Rust, after Presets.
+// None for Lysarkiv's own. Its heading index is set from Rust, after Presets.
 export global ProfileState {
     in property <int> heading: 2;
     // "None" first, then the camera's profiles (Adobe Standard, the
@@ -707,7 +707,7 @@ component ProfileSection inherits VerticalLayout {
                 accessible-id: "develop.profile.choice";
                 accessible-description: ProfileState.loading
                     ? "Reading the installed camera profiles"
-                    : "The camera profile the photo's colour starts from; None for Photo Workflow Lab's own";
+                    : "The camera profile the photo's colour starts from; None for Lysarkiv's own";
                 labels: ProfileState.names;
                 current-index <=> ProfileState.index;
                 index-selected(index) => {

@@ -5,7 +5,9 @@ use serde_json::json;
 /// stage, which is global, and the first checks the panel without one.
 #[test]
 fn film_pack_selection_edits_missing_data_and_stock_previews() {
-    let Some(starter) = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK") else {
+    let Some(starter) = std::env::var_os("LYSARKIV_FILM_PACK")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
+    else {
         assert_ne!(
             std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(),
             Ok("1"),

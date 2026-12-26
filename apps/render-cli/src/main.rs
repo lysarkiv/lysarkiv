@@ -258,7 +258,7 @@ read, never run or changed.
       --group NAME     Import every preset into group NAME
       --to FOLDER      The per-user data folder whose Presets folder to
                        write into (default: the app's, on macOS
-                       ~/Library/Application Support/Photo Workflow Lab)
+                       ~/Library/Application Support/Lysarkiv)
       --verbose        List every field and what became of it
   -h, --help           Show this help
 
@@ -268,7 +268,7 @@ Examples:
 ";
 
 const USAGE: &str = "\
-pwl: Photo Workflow Lab's command line tool.
+pwl: Lysarkiv's command line tool.
 
 Usage: pwl render <INPUT> -o <OUTPUT.png> [options]
        pwl export <INPUT>... -d <FOLDER> [options]
@@ -284,7 +284,7 @@ Commands:
 
 Run `pwl <command> --help` (e.g. `pwl presets --help`) for a command's
 options. The app ships pwl inside its bundle, at
-  Photo Workflow Lab.app/Contents/MacOS/pwl
+  Lysarkiv.app/Contents/MacOS/pwl
 and the app's Help > Command Line Tool... links it into ~/.local/bin.
 ";
 

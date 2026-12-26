@@ -590,7 +590,7 @@ pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
             }),
         };
         if let Err(error) = result {
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
         }
     });
     let (handler, ui) = (Rc::clone(registry), app.as_weak());
@@ -615,7 +615,7 @@ pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
         let handled = match handler.key(scope, &text, shift) {
             Some((_, Ok(()))) => true,
             Some((_, Err(error))) => {
-                eprintln!("photo-workflow warning: {error}");
+                eprintln!("lysarkiv warning: {error}");
                 true
             }
             None => false,

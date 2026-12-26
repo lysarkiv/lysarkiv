@@ -1,6 +1,6 @@
 ## Supported cameras and files
 
-Photo Workflow Lab opens the camera RAW files that
+Lysarkiv opens the camera RAW files that
 [rawler](https://github.com/dnglab/dnglab) decodes: Canon CR2, CR3 and CRW,
 Nikon NEF, Fujifilm RAF, Pentax PEF, Sony ARW, Olympus ORF, Panasonic RW2,
 DNG and others (the desktop app's and `pwl render`'s `--help` list every

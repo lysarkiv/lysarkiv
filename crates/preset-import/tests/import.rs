@@ -17,7 +17,7 @@ fn fixtures() -> PathBuf {
 }
 
 /// The mixed pack (#255): a template named `.json`, one that returns its
-/// table, a classic template, a Camera Raw preset, a PWL preset, JSON that
+/// table, a classic template, a Camera Raw preset, a Lysarkiv preset, JSON that
 /// is no preset, and a text file the folder walk leaves out.
 fn mixed() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mixed/Synthetic Mixed Pack")
@@ -580,7 +580,7 @@ fn a_mixed_folder_imports_each_file_by_its_content() {
         ("Synthetic Camera Raw.xmp", "XMP", "import"),
         ("Synthetic Classic.lrtemplate", "lrtemplate", "import"),
         ("Synthetic Json Template.json", "lrtemplate", "import"),
-        ("Synthetic Look.json", "PWL", "import"),
+        ("Synthetic Look.json", "Lysarkiv", "import"),
         ("Synthetic Returned.json", "lrtemplate", "import"),
         (
             "notes.json",
@@ -600,10 +600,10 @@ fn a_mixed_folder_imports_each_file_by_its_content() {
             .as_ref()
             .map(|conversion| conversion.fields.len()),
         Some(0),
-        "a PWL preset has no Lightroom fields"
+        "a Lysarkiv preset has no Lightroom fields"
     );
     let text = report(&plan, false);
-    assert!(text.contains("Synthetic Look [PWL] import"), "{text}");
+    assert!(text.contains("Synthetic Look [Lysarkiv] import"), "{text}");
     assert!(
         text.contains("Synthetic Json Template [lrtemplate] import"),
         "{text}"
@@ -614,7 +614,7 @@ fn a_mixed_folder_imports_each_file_by_its_content() {
     let group = store.presets_dir().join("Synthetic Mixed Pack");
     let (look, _) =
         Preset::decode(&fs::read_to_string(group.join("Synthetic Look.json")).expect("written"))
-            .expect("a PWL preset");
+            .expect("a Lysarkiv preset");
     assert_eq!(look.controls().len(), 2);
     let again = preset_import::plan(&mixed(), &store, None).expect("again");
     assert_eq!(again.to_import(), 0, "{}", report(&again, false));

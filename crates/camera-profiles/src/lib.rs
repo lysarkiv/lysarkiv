@@ -119,7 +119,7 @@ pub fn synthetic_parts(name: &str, camera_model: &str, strength: f32) -> Profile
         baseline_exposure_offset: 0.0,
         default_black_render: Some(0),
         embed_policy: Some(3),
-        copyright: Some("Synthetic profile written by Photo Workflow Lab".to_owned()),
+        copyright: Some("Synthetic profile written by Lysarkiv".to_owned()),
     }
 }
 

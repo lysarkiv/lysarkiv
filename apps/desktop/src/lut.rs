@@ -73,7 +73,7 @@ impl LutLibrary {
                     continue;
                 }
                 let note = migration_note(&folder, &migration);
-                eprintln!("photo-workflow: {note}");
+                eprintln!("lysarkiv: {note}");
                 self.migration.push(note);
             }
         }
@@ -81,7 +81,7 @@ impl LutLibrary {
         if let Some(root) = root {
             let presets = PresetStore::in_dir(root);
             if let Err(error) = self.rename_references(None, Some(&presets)) {
-                eprintln!("photo-workflow warning: LUT names: {error}");
+                eprintln!("lysarkiv warning: LUT names: {error}");
             }
         }
     }
