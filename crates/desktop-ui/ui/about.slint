@@ -79,9 +79,11 @@ component AboutDocument inherits ScrollView {
     vertical-stretch: 1;
     horizontal-scrollbar-policy: always-off;
     content-width: self.visible-width;
+    content-height: content.preferred-height;
 
-    VerticalBox {
+    content := VerticalBox {
         width: parent.width;
+        alignment: start;
         padding: 0px;
         padding-right: Metrics.space-md;
         spacing: Metrics.space-lg;

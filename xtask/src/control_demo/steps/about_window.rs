@@ -9,11 +9,16 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     }
     for theme in ["graphite", "warm"] {
         client.call("ui.theme", json!({ "name": theme }))?;
-        if cfg!(target_os = "macos") {
+        if cfg!(target_os = "macos") && theme == "graphite" {
             client.call("ui.about_menu", json!({}))?;
         } else {
             client.execute("app.about", json!({}))?;
         }
+        let state = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+        check(
+            state["inspect"]["about"]["open"] == true,
+            "the application menu opens About Lysarkiv",
+        )?;
         for page in ["overview", "acknowledgements", "licence"] {
             if page != "overview" {
                 client.execute("app.about", json!({ "page": page }))?;
