@@ -932,6 +932,19 @@ impl DevelopController {
     /// From process 12 toggling Profile corrections re-opens a photo with
     /// a chromatic aberration profile too: the correction is applied to
     /// the mosaic (#167).
+    /// Whether the edits come from a control still being dragged (#336):
+    /// a film look renders as a draft until it is released or rests.
+    pub fn set_edit_drag(&self, dragging: bool) {
+        if let Some(view) = self
+            .pool
+            .borrow_mut()
+            .as_mut()
+            .and_then(DevelopPool::current_mut)
+        {
+            view.set_edit_drag(dragging);
+        }
+    }
+
     pub fn set_edits(&self, edits: EditParameters, summary: String) {
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;

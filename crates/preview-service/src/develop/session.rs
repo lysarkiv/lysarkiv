@@ -345,6 +345,13 @@ pub struct DevelopView {
     /// The last white balance change; until it settles, resident planes
     /// are drawn corrected and nothing is redeveloped.
     white_balance_changed: Option<Instant>,
+    /// A control is being dragged (#336): while it moves, the film renders
+    /// as a draft ([`Self::set_edit_drag`]).
+    edit_drag: bool,
+    /// The last change of the edits.
+    edits_changed: Option<Instant>,
+    /// The frame on screen has a draft film.
+    shown_film_draft: bool,
     view_generation: u64,
     last_request: Vec<DevelopKey>,
     /// Tiles the GPU cache refused since they were last accepted; each is
@@ -448,6 +455,9 @@ impl DevelopView {
             mask_overlay: None,
             last_interaction: None,
             white_balance_changed: None,
+            edit_drag: false,
+            edits_changed: None,
+            shown_film_draft: false,
             view_generation: 0,
             last_request: Vec::new(),
             refused: HashSet::new(),
@@ -619,6 +629,8 @@ impl DevelopView {
         self.zoom_ease = None;
         self.view = self.framed_view();
         self.white_balance_changed = None;
+        self.edits_changed = None;
+        self.shown_film_draft = false;
         if let Some(view) = &mut self.view {
             view.set_viewport(self.viewport);
             view.fit();
@@ -931,6 +943,7 @@ impl DevelopView {
     pub fn set_edits(&mut self, edits: EditParameters) {
         if edits != self.edits {
             self.dirty = true;
+            self.edits_changed = Some(Instant::now());
         }
         if edits.spots != self.edits.spots {
             // Patches of spots that are gone are never drawn again.
@@ -1488,6 +1501,30 @@ impl DevelopView {
             && self.params.spatial.preview == SpatialPreview::Off
     }
 
+    /// Whether a control is being dragged (#336), so the edits are live
+    /// input that will change again. While it moves, a film look renders as
+    /// a draft: coarser, so the drag stays interactive. The frame settles
+    /// at full quality when the drag ends, or [`SETTLE_DELAY`] after the
+    /// last change while the pointer rests.
+    pub fn set_edit_drag(&mut self, dragging: bool) {
+        self.edit_drag = dragging;
+    }
+
+    /// Whether the film renders as a draft at `now`: while the view or
+    /// the white balance is still moving, or a dragged control changed the
+    /// edits within [`SETTLE_DELAY`].
+    fn film_draft(&self, now: Instant) -> bool {
+        self.quality(now) == Quality::Draft || self.edit_drag_at(now).is_some()
+    }
+
+    /// When a dragged control's edits settle, while that is still to come.
+    fn edit_drag_at(&self, now: Instant) -> Option<Instant> {
+        self.edits_changed
+            .filter(|_| self.edit_drag)
+            .map(|at| at + SETTLE_DELAY)
+            .filter(|settles| *settles > now)
+    }
+
     /// Overrides the stage parameters directly (tests of stage keying).
     pub fn set_stage_params(&mut self, params: StageParams) {
         if params != self.params {
@@ -1684,6 +1721,10 @@ impl DevelopView {
             .zoom_ease
             .as_ref()
             .map(|zoom| zoom.started + zoom.ease.duration());
+        let film = self
+            .edits_changed
+            .filter(|_| self.edit_drag)
+            .map(|at| at + SETTLE_DELAY);
         self.last_interaction
             .into_iter()
             .chain(self.white_balance_changed)
@@ -1691,6 +1732,7 @@ impl DevelopView {
             .map(|at| at + SETTLE_DELAY)
             .into_iter()
             .chain(eased)
+            .chain(film)
             .max()
     }
 
@@ -1699,6 +1741,7 @@ impl DevelopView {
             || self.fit_ease.is_some()
             || self.zoom_ease.is_some()
             || (self.shown_quality == Some(Quality::Draft) && self.quality(now) == Quality::Settled)
+            || (self.shown_film_draft && !self.film_draft(now))
     }
 
     fn source_key(&self, tile: TileId) -> SourceKey {
@@ -2473,6 +2516,12 @@ impl DevelopView {
             finest_scale = *ceiling;
             landing.clone()
         });
+        let film_draft = self.film_draft(started);
+        let mut vignettes = self.vignettes();
+        if let Some(film) = &mut vignettes.film {
+            film.draft = film_draft;
+        }
+        let film_drafted = film_draft && vignettes.film_field().is_some();
         let compose_view = ComposeView {
             width: self.viewport.0,
             height: self.viewport.1,
@@ -2484,7 +2533,7 @@ impl DevelopView {
             lut: self.params.final_pass.lut,
             curves: self.params.final_pass.curves,
             grading: self.params.final_pass.grading,
-            vignettes: self.vignettes(),
+            vignettes,
             profile: self.params.final_pass.profile,
         };
         // The film (#479) blurs, so it reads a margin around what is
@@ -2658,9 +2707,15 @@ impl DevelopView {
         } else {
             (plan.visible.len(), visible_resident)
         };
+        // A frame with a draft film is a draft, whatever its tiles.
+        let shown = if film_drafted {
+            Quality::Draft
+        } else {
+            quality
+        };
         let report = ComposeReport {
             target: plan.target,
-            quality,
+            quality: shown,
             zoom: view.zoom(),
             draws: draw_count,
             visible_tiles,
@@ -2672,13 +2727,14 @@ impl DevelopView {
         let key = PresentationKey {
             identity,
             view_generation: self.view_generation,
-            quality,
+            quality: shown,
         };
         if let Err(rejection) = self.presentation.present(key, admit) {
             self.rejected_presentations += 1;
             return Ok(Err(ComposeOutcome::Rejected(rejection)));
         }
         self.shown_quality = Some(quality);
+        self.shown_film_draft = film_drafted;
         self.report = Some(report);
         if self.first_frame_after.is_none() {
             self.first_frame_after = Some(self.opened_at.elapsed());

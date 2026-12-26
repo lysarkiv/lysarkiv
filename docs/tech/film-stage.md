@@ -74,24 +74,77 @@ the pan. That is read back and
 rendered with film-gpu on the compositor's own device, or film-model on
 the CPU when the GPU refuses (`GpuError::Device`, or a window too big for
 the device). The second pass is the normal final pass with the film's
-output in place of the display step. The last film output is kept: a
-slider after the film (LUT, Tone Curve, Colour Grading, vignette, grain)
-reuses it and skips the film. The CPU compositor (`compose_on_cpu`) does
-the same two steps with film-model, without keeping the output.
+output in place of the display step. The CPU compositor
+(`compose_on_cpu`) does the same two steps with film-model, without
+keeping the output. The crop tool shows the photo without the film.
+
+**Keeping the last output.** The last film output is kept with what it
+was made from: the film's settings and window, the pass before the film
+and the planes it drew. A plane's texture is never written after it is
+made, so the same planes with the same view give the same input, and the
+film is skipped without reading anything back. A slider after the film
+(LUT, Tone Curve, Colour Grading, vignette, grain) reuses it. A slider
+before the film (Exposure, the tone and colour controls) changes the
+film's input, so the film runs again, but on the same plan: plans are
+kept per look, and only a Film setting makes a new look.
+
+**Drafts while dragging (#336).** A slider before the film, or a Film
+slider, runs the film again on every move. At Fit on a 5K display that is
+a 13-megapixel window and about 210 ms a move. So while a control is
+being dragged, the film renders as a draft: its pixels are 2, 3 or 4
+screen pixels wide, the fewest that keep the window within 1.2 megapixels
+(`viewport_renderer::film::draft_factor`, `DRAFT_PIXELS`), and the
+compositor stretches it to the screen. The pixel pitch grows with the
+pixels, so halation, diffusion and the other blurs reach as far across the
+photo, and the plan is the same one the full frame uses. The draft looks
+the same apart from fine detail.
+
+- The app says when the edits are live input (`Change::Preview`: a drag,
+  a preset or LUT hover) with `DevelopView::set_edit_drag`. The film
+  drafts while such input keeps changing the edits. On release (a
+  committed step) the frame settles at once; if the pointer rests, it
+  settles `SETTLE_DELAY` (150 ms) after the last change. Pan, zoom and
+  white balance drags draft the film too, as they already draft the
+  frame. A frame with a draft film is reported as a draft, so the
+  presentation gate and the control channel wait for the settled frame.
+- A draft that only moves a slider after the film keeps the full-quality
+  output rather than drafting.
+- Grain stays in the draft. It is drawn at film-pixel positions in the
+  frame with the photo's seed, and the draft's grid does not move while a
+  slider moves, so it does not flicker or swim; it is the full grain as it
+  looks shrunk (`Plan::match_preview_grain`), stretched. Hiding it would
+  make the photo jump between grainy and clean on every press and release.
+- The settled frame is the same as a frame that never drafted, to the
+  byte. Exports never draft.
+- Moves are not queued: the app composes on its next pump, with the newest
+  edits, so a move that arrives while a frame renders replaces any older
+  one.
+
+The film's input is read back and its output uploaded in row bands on
+several threads, straight from the mapped buffer.
 
 Measured on an M2 Ultra (`preview_timing`, Portra 400, a 6000-pixel
-photo), median per slider change, two runs:
+photo, Fit), median of 7 moves, on screen without reading the frame back.
+The last two sizes are Fit on a 5K-class display at 2×: a 3:2 photo in the
+viewport of a 2560 × 1440 and a 3008 × 1692 window.
 
-| Preview | Before the film | Film slider | After the film |
-|---|---|---|---|
-| 1920 × 1080 | 36–37 ms | 39 ms | 9.5 ms |
-| 2560 × 1600 | 65 ms | 67–68 ms | 18 ms |
+| Frame on screen | Exposure, before | Exposure, dragged | Film slider, before | Film slider, dragged | Colour Grading, before | Colour Grading, now | Settled on release |
+|---|---|---|---|---|---|---|---|
+| 1920 × 1080 | 35–37 ms | 11–12 ms | 38–40 ms | 14–16 ms | 9.3 ms | 0.8 ms | 31 ms |
+| 2560 × 1600 | 65–67 ms | 18–20 ms | 68–71 ms | 21–23 ms | 18 ms | 1.1 ms | 56 ms |
+| 3720 × 2480 | 167–173 ms | 19–21 ms | 171–178 ms | 22–24 ms | 40 ms | 1.7 ms | 148 ms |
+| 4476 × 2984 | 245–251 ms | 18–19 ms | 246–256 ms | 21–22 ms | 64–67 ms | 2.1 ms | 213 ms |
 
-Most of a Film slider is film-gpu itself (28 ms and 50 ms); planning the
-new look takes 2–3 ms. Reading the film's input back and uploading its
-output costs a few milliseconds more; keeping it all on the GPU would need
-a film-gpu entry point that takes and returns GPU buffers. The crop tool
-shows the photo without the film.
+"Before" is main before #336's drafts. A drag's frames now cost about
+20 ms at any size. At 4476 × 2984 the settled frame splits into the pass
+before the film and its readback (20 ms, was 43), film-gpu (155 ms: 18 ms
+copying the input in, 131 ms on the GPU, 3 ms reading it out, the rest
+setting up), uploading the film's output (26 ms) and the pass after it
+(under 1 ms). Planning a new look takes 2–3 ms. Most of what is left is
+film-gpu itself; keeping the film's input and output on the GPU would
+save about 50 ms more, but needs a film-gpu entry point that takes and
+returns GPU buffers. Nothing ran on the CPU fallback, and the window was
+always the visible frame plus the margin.
 
 **Exports.** `render_core` gathers the whole output's film input (12 bytes
 a pixel: 720 MB at 60 MP) and renders the film once, on its own headless
@@ -124,4 +177,13 @@ and CPU compositors against each other with a stand-in film, and
 `a_zoomed_film_reads_its_margin_from_tiles_at_every_pan` zooms to 100 %
 with a stand-in film that reaches past a tile: nothing is uncovered, and
 each visible pixel is the same at three pan positions.
+`viewport-renderer`'s `a_film_draft_is_cheaper_and_the_settled_frame_is_unchanged`
+checks that a draft renders a quarter of the window and looks close to
+the full frame, that the settled frame after it is byte for byte what a
+compositor that never drafted composes, and that a draft of a slider
+after the film keeps the full output. `preview-service`'s
+`a_dragged_slider_drafts_the_film_and_settles_at_full_quality` drags
+Exposure at a 5K-class Fit: every frame is a draft within the draft's
+budget, the view settles on its own after the settle delay or at once on
+release, and the settled frame equals the one before the drag.
 `look-drift`'s `film` recipe renders the film when `FILM_PACKS` is set.

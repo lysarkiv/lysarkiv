@@ -56,7 +56,7 @@ use crate::unroll;
 use crate::{OUTPUT_FORMAT, RenderError};
 
 mod film;
-pub use film::film_reach;
+pub use film::{FilmStats, film_reach};
 mod spots;
 
 pub use spots::{SpotContext, SpotPatchPlane};
@@ -2725,6 +2725,24 @@ impl TiledCompositor {
         texture: &wgpu::Texture,
         bytes_per_pixel: u32,
     ) -> Result<Vec<u8>, RenderError> {
+        let unpadded = (texture.width() * bytes_per_pixel) as usize;
+        self.with_mapped_texture(texture, bytes_per_pixel, |mapped, padded| {
+            let mut bytes = Vec::with_capacity(unpadded * texture.height() as usize);
+            for row in mapped.chunks_exact(padded).take(texture.height() as usize) {
+                bytes.extend_from_slice(&row[..unpadded]);
+            }
+            bytes
+        })
+    }
+
+    /// Copies `texture` back and hands its mapped bytes, rows `padded`
+    /// bytes apart, to `read`.
+    fn with_mapped_texture<T>(
+        &self,
+        texture: &wgpu::Texture,
+        bytes_per_pixel: u32,
+        read: impl FnOnce(&[u8], usize) -> T,
+    ) -> Result<T, RenderError> {
         let (width, height) = (texture.width(), texture.height());
         let unpadded = width * bytes_per_pixel;
         self.readbacks.fetch_add(1, Ordering::Relaxed);
@@ -2777,13 +2795,10 @@ impl TiledCompositor {
                 return Err(RenderError::Poll(error.to_string()));
             }
         };
-        let mut bytes = Vec::with_capacity(unpadded as usize * height as usize);
-        for row in mapped.chunks_exact(padded as usize).take(height as usize) {
-            bytes.extend_from_slice(&row[..unpadded as usize]);
-        }
+        let value = read(&mapped, padded as usize);
         drop(mapped);
         buffer.unmap();
-        Ok(bytes)
+        Ok(value)
     }
 
     /// Times every spatial pass from now on with GPU timestamps (#152),

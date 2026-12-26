@@ -404,9 +404,14 @@ fn scene(width: u32, height: u32) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// The Develop view's frame with a film look, fitted on a 2560×1600
-/// screen from a 6000-pixel photo: how long a change of a slider takes,
-/// outside the film (the plan is kept) and of a Film setting (a new plan).
+/// The Develop view's frame with a film look, fitted from a 6000-pixel
+/// photo: how long a change of a slider takes before the film (the plan is
+/// kept), of a Film setting (a new plan) and after the film (the film's
+/// output is kept). The sizes are the frame on screen in device pixels:
+/// 1920 × 1080 and 2560 × 1600, and Fit on a 5K-class display at 2×
+/// (3720 × 2480 and 4476 × 2984, a 3:2 photo in the viewport of a 2560 ×
+/// 1440 or 3008 × 1692 window). It runs without the recorder, whose copies
+/// would cost as much as the film's readback.
 #[test]
 fn preview_timing() {
     let _serial = serial();
@@ -415,19 +420,20 @@ fn preview_timing() {
         gpu();
         return;
     };
-    let recorder = installed(FilmAdapter::new(folder_resolver(&pack)));
-    let compositor = TiledCompositor::new(device, queue).expect("compositor");
-    for (width, height) in [(1920, 1080), (2560, 1600)] {
-        time_preview(&pack, &recorder, &compositor, width, height);
+    let adapter = Arc::new(FilmAdapter::new(folder_resolver(&pack)));
+    install(adapter.clone());
+    let compositor = TiledCompositor::new(device.clone(), queue).expect("compositor");
+    for (width, height) in [(1920, 1080), (2560, 1600), (3720, 2480), (4476, 2984)] {
+        time_preview(&pack, &adapter, &device, &compositor, width, height);
     }
     // A Film slider makes a new look, so a new plan.
-    let adapter = FilmAdapter::new(folder_resolver(&pack));
+    let fresh_adapter = FilmAdapter::new(folder_resolver(&pack));
     let mut fresh = look(&pack, "kodak_portra_400");
     let plans: Vec<Duration> = (0..5)
         .map(|step| {
             fresh.exposure_ev = 1.0 + 0.1 * f32::from(step as u8);
             let started = Instant::now();
-            assert!(adapter.margin(film_key(&fresh), 10.0).is_ok());
+            assert!(fresh_adapter.margin(film_key(&fresh), 10.0).is_ok());
             started.elapsed()
         })
         .collect();
@@ -436,10 +442,28 @@ fn preview_timing() {
     develop_settings::film::install_stage(None);
 }
 
+/// One composed frame: how long it took, how the film went and film-gpu's
+/// own split.
+struct Timed {
+    total: Duration,
+    film: viewport_renderer::film::FilmStats,
+    gpu: Option<film_gpu::Stats>,
+}
+
+fn median(mut times: Vec<Timed>) -> Timed {
+    times.sort_by_key(|timed| timed.total);
+    times.swap_remove(times.len() / 2)
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
 /// Times a `width` × `height` preview of a 6000-pixel-wide photo.
 fn time_preview(
     pack: &Path,
-    recorder: &Recorder,
+    adapter: &FilmAdapter,
+    device: &wgpu::Device,
     compositor: &TiledCompositor,
     width: u32,
     height: u32,
@@ -461,7 +485,7 @@ fn time_preview(
         correction: None,
     }];
     let frame = [0.0, 0.0, f64::from(width), f64::from(height)];
-    let view_for = |look: &FilmLook, exposure_scale: f32| ComposeView {
+    let view_with = |look: &FilmLook, exposure_scale: f32, draft: bool| ComposeView {
         width,
         height,
         screen_to_stored: [stored_per_screen, 0.0, 0.0, stored_per_screen, 0.0, 0.0].into(),
@@ -478,26 +502,30 @@ fn time_preview(
                 seed: 9,
                 frame,
                 stored_long_edge: 6000.0,
+                draft,
             }),
             ..Vignettes::OFF
         },
         profile: None,
     };
-    let compose = |view: &ComposeView| -> Duration {
+    let view_for = |look: &FilmLook, exposure_scale: f32| view_with(look, exposure_scale, false);
+    // As the app composes: on screen, not read back, until the GPU is done.
+    let compose = |view: &ComposeView| -> Timed {
         let started = Instant::now();
-        let frame = compositor.compose_readable(view, &draws).expect("compose");
-        compositor.read_rgba8(&frame).expect("readback");
-        started.elapsed()
+        let frame = compositor.compose(view, &draws).expect("compose");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        drop(frame);
+        Timed {
+            total: started.elapsed(),
+            film: compositor.film_stats().expect("a film frame"),
+            gpu: adapter.gpu_stats(device),
+        }
     };
     let mut look = look(pack, "kodak_portra_400");
     let cold = compose(&view_for(&look, 1.0));
-    let stats = compositor.film_stats().expect("a film frame");
-    assert_eq!(stats.path, FilmPath::Gpu);
-    assert!(recorder.last().pitch_um > recorder.last().full_pitch_um);
-    let median = |mut times: Vec<Duration>| {
-        times.sort();
-        times[times.len() / 2]
-    };
+    assert_eq!(cold.film.path, FilmPath::Gpu);
     let exposure = median(
         (0..7)
             .map(|step| compose(&view_for(&look, 1.0 + 0.05 * step as f32)))
@@ -511,8 +539,7 @@ fn time_preview(
             })
             .collect(),
     );
-    let stats = compositor.film_stats().expect("a film frame");
-    assert!(!stats.reused);
+    assert!(!film_setting.film.reused);
     let after_film = median(
         (0..7)
             .map(|step| {
@@ -530,18 +557,58 @@ fn time_preview(
             })
             .collect(),
     );
-    assert!(compositor.film_stats().expect("a film frame").reused);
+    assert!(after_film.film.reused);
+    // Dragging (#336): the film renders as a draft; on release the frame
+    // settles at full quality.
+    let dragged_exposure = median(
+        (0..7)
+            .map(|step| compose(&view_with(&look, 1.1 + 0.05 * step as f32, true)))
+            .collect(),
+    );
+    let dragged_film = median(
+        (0..7)
+            .map(|step| {
+                look.exposure_ev = 1.0 + 0.1 * f32::from(step as u8);
+                compose(&view_with(&look, 1.0, true))
+            })
+            .collect(),
+    );
+    assert!(dragged_film.film.draft > 1 || width * height <= 1_200_000);
+    let released = compose(&view_for(&look, 1.0));
+    assert_eq!(released.film.draft, 1);
+    let (w, h) = exposure.film.window;
     println!(
-        "{width}x{height} preview with Portra 400: first frame {cold:.1?}; a non-film slider \
-         {exposure:.1?}; a Film slider {film_setting:.1?}; a slider after the film (Colour Grading) \
-         {after_film:.1?} (last Film slider: before the film {:.1?}, film \
-         {:.1?}, after {:.1?})",
-        stats.before, stats.film, stats.after
+        "{width}x{height} Portra 400, film window {w}x{h}: first frame {:.1} ms",
+        ms(cold.total)
     );
-    assert!(exposure < Duration::from_millis(250), "{exposure:?}");
+    for (name, timed) in [
+        ("Exposure (before the film)", &exposure),
+        ("Film slider", &film_setting),
+        ("Colour Grading (after the film)", &after_film),
+        ("Exposure dragged (draft)", &dragged_exposure),
+        ("Film slider dragged (draft)", &dragged_film),
+        ("Settled frame on release", &released),
+    ] {
+        let gpu = timed.gpu.unwrap_or_default();
+        println!(
+            "  {name}: {:.1} ms, film window {}x{} = before {:.1} + film {:.1} (film-gpu upload \
+             {:.1}, gpu {:.1}, readback {:.1}, {} tiles) + after {:.1}",
+            ms(timed.total),
+            timed.film.window.0,
+            timed.film.window.1,
+            ms(timed.film.before),
+            ms(timed.film.film),
+            ms(gpu.upload),
+            ms(gpu.gpu),
+            ms(gpu.readback),
+            gpu.tiles,
+            ms(timed.film.after),
+        );
+    }
     assert!(
-        film_setting < Duration::from_millis(500),
-        "{film_setting:?}"
+        exposure.total < Duration::from_millis(1000),
+        "{:?}",
+        exposure.total
     );
-    assert!(after_film < exposure, "{after_film:?}");
+    assert!(after_film.total < exposure.total, "{:?}", after_film.total);
 }

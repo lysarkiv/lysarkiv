@@ -20,7 +20,7 @@ use image_domain::{
 };
 
 use crate::reference::{PixelAt, quantize};
-pub use crate::tiled::film_reach;
+pub use crate::tiled::{FilmStats, film_reach};
 
 /// One film render: a window of the film frame.
 #[derive(Clone, Copy, Debug)]
@@ -117,6 +117,20 @@ pub fn render_film(
     }
 }
 
+/// The film pixels a draft renders at most, where it can: about 1.2 MP
+/// takes some 20 ms on an M2 Ultra, so a drag stays interactive however
+/// big the window.
+pub const DRAFT_PIXELS: usize = 1_200_000;
+
+/// How many times coarser a draft renders a film window of `pixels` at
+/// full quality: the smallest factor within [`DRAFT_PIXELS`], from 1 (a
+/// small window drafts at full quality) to 4.
+pub fn draft_factor(pixels: usize) -> usize {
+    (1..4)
+        .find(|factor| pixels <= DRAFT_PIXELS * factor * factor)
+        .unwrap_or(4)
+}
+
 /// The film stage over one view: its frame, its grid and the window of
 /// the grid to render.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,8 +139,12 @@ pub struct FilmGeometry {
     /// The frame's top-left corner in drawn pixels.
     pub frame_origin: (f64, f64),
     /// Drawn pixels per film pixel (1, or more when zoomed past 1:1, so
-    /// the film never renders finer than the developed pixels).
+    /// the film never renders finer than the developed pixels, and `draft`
+    /// times that in a draft).
     pub scale: f64,
+    /// How many times coarser than full quality the film renders: 1, or
+    /// more in a draft ([`draft_factor`]).
+    pub draft: usize,
     /// The film frame's size in film pixels.
     pub size: (usize, usize),
     /// The window `[x, y, width, height]` in film pixels: what is drawn,
@@ -148,17 +166,48 @@ impl FilmGeometry {
         drawn: Option<[f64; 4]>,
         renderer: &dyn FilmRenderer,
     ) -> Option<Self> {
+        let full = Self::at(field, stored_per_drawn, drawn, renderer, 1)?;
+        if !field.draft {
+            return Some(full);
+        }
+        let draft = draft_factor(full.window[2] * full.window[3]);
+        if draft == 1 {
+            return Some(full);
+        }
+        Self::at(field, stored_per_drawn, drawn, renderer, draft).or(Some(full))
+    }
+
+    /// The same at full quality, whether or not `field` is a draft.
+    pub fn full_quality(
+        field: FilmField,
+        stored_per_drawn: f64,
+        drawn: Option<[f64; 4]>,
+        renderer: &dyn FilmRenderer,
+    ) -> Option<Self> {
+        Self::at(field, stored_per_drawn, drawn, renderer, 1)
+    }
+
+    fn at(
+        field: FilmField,
+        stored_per_drawn: f64,
+        drawn: Option<[f64; 4]>,
+        renderer: &dyn FilmRenderer,
+        draft: usize,
+    ) -> Option<Self> {
         let [fx0, fy0, x1, y1] = field.frame;
         // The film's grid starts on a whole screen pixel, so at 1:1 each
         // film pixel is one screen pixel. A frame that starts part way into
         // a pixel (most Fit views) would otherwise be resampled twice, into
         // the film's grid and back, which visibly softens the preview.
         let (x0, y0) = (fx0.round(), fy0.round());
-        let scale = if stored_per_drawn > 0.0 && stored_per_drawn < 1.0 {
+        let zoom = if stored_per_drawn > 0.0 && stored_per_drawn < 1.0 {
             1.0 / stored_per_drawn
         } else {
             1.0
         };
+        // A draft's film pixels are `draft` times as wide, with the pitch to
+        // match, so it looks the same apart from fine detail.
+        let scale = zoom * draft as f64;
         let size = (
             ((x1 - x0) / scale).round().max(0.0) as usize,
             ((y1 - y0) / scale).round().max(0.0) as usize,
@@ -178,6 +227,7 @@ impl FilmGeometry {
             field,
             frame_origin: (x0, y0),
             scale,
+            draft,
             size,
             window: [left, top, right - left, bottom - top],
             pitch_um,
@@ -367,6 +417,7 @@ mod tests {
             seed: 2,
             frame: [100.0, 50.0, 900.0, 650.0],
             stored_long_edge: 6000.0,
+            draft: false,
         }
     }
 

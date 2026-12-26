@@ -4708,6 +4708,7 @@ fn the_film_stage_matches_the_cpu_reference_in_every_view() {
                 seed: 3,
                 frame,
                 stored_long_edge: 64.0,
+                draft: false,
             };
             for (style, lut) in [
                 (VignetteStyle::Exposure, None),
@@ -4809,6 +4810,7 @@ fn the_film_reads_its_margin_and_reports_pixels_no_plane_covers() {
                 seed: 3,
                 frame: [-8.0, -4.0, 56.0, 44.0],
                 stored_long_edge: 64.0,
+                draft: false,
             }),
             ..one_to_one.vignettes
         },
@@ -4823,5 +4825,119 @@ fn the_film_reads_its_margin_and_reports_pixels_no_plane_covers() {
         .compose_readable(&view, &draws[..1])
         .expect("compose");
     assert!(compositor.film_stats().expect("a film frame").uncovered > 0);
+    install_film_renderer(None);
+}
+
+/// A film draft (#336) renders a smaller window with coarser pixels and
+/// looks like the full-quality frame apart from detail; the settled frame
+/// after it is exactly what a compositor that never drafted composes; and a
+/// draft that changes only a slider after the film reuses the full-quality
+/// output rather than drafting.
+#[test]
+fn a_film_draft_is_cheaper_and_the_settled_frame_is_unchanged() {
+    use std::sync::Arc;
+    use viewport_renderer::film::{DRAFT_PIXELS, install_film_renderer};
+    let _turn = film_turn();
+    let (Some(compositor), Some(fresh)) = (compositor(), compositor()) else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (1600_u32, 1000_u32);
+    let level: Vec<[f32; 3]> = (0..height)
+        .flat_map(|y| {
+            (0..width).map(move |x| {
+                let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+                let edge = if (x / 50 + y / 50) % 5 == 0 { 0.6 } else { 0.0 };
+                [0.05 + 0.6 * u + edge, 0.1 + 0.3 * v, 0.2 + 0.2 * u * v]
+            })
+        })
+        .collect();
+    let plane = |compositor: &TiledCompositor| {
+        compositor
+            .upload_plane(width, height, &pack_rgba16f(&level))
+            .expect("plane")
+    };
+    let (plane, fresh_plane) = (plane(&compositor), plane(&fresh));
+    let placement = DrawPlacement {
+        level_scale: 0.25,
+        level_origin: (0.0, 0.0),
+        texel_origin: (0, 0),
+        core: [0.0, 0.0, f64::from(width), f64::from(height)],
+    };
+    let frame = [0.0, 0.0, f64::from(width), f64::from(height)];
+    let view = |exposure_scale: f32, draft: bool, grading: Option<ColourGrading>| ComposeView {
+        width,
+        height,
+        screen_to_stored: [4.0, 0.0, 0.0, 4.0, 0.0, 0.0].into(),
+        exposure_scale,
+        tone_curve: None,
+        tone: ToneAdjustments::IDENTITY,
+        clip: Some(frame),
+        lut: None,
+        curves: None,
+        grading,
+        vignettes: Vignettes {
+            film: Some(image_domain::FilmField {
+                key: 7,
+                seed: 3,
+                frame,
+                stored_long_edge: 6400.0,
+                draft,
+            }),
+            ..Vignettes::OFF
+        },
+        profile: None,
+    };
+    install_film_renderer(Some(Arc::new(StandInFilm {
+        gpu_refuses: false,
+        margin: 4,
+    })));
+    let compose = |compositor: &TiledCompositor, plane: &TilePlane, view: &ComposeView| {
+        let draws = [TileDraw {
+            plane,
+            placement,
+            correction: None,
+        }];
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        let pixels = compositor.read_rgba8(&frame).expect("readback");
+        (pixels, compositor.film_stats().expect("a film frame"))
+    };
+    let (expected, full) = compose(&fresh, &fresh_plane, &view(1.0, false, None));
+    assert_eq!((full.draft, full.window), (1, (1600, 1000)));
+
+    let (_, moved) = compose(&compositor, &plane, &view(1.2, true, None));
+    assert_eq!(moved.draft, 2);
+    assert!(!moved.reused);
+    let (draft, back) = compose(&compositor, &plane, &view(1.0, true, None));
+    assert_eq!((back.draft, back.window), (2, (800, 500)));
+    assert!(back.window.0 * back.window.1 <= DRAFT_PIXELS);
+    // The same look, softer: the mean difference is small.
+    let difference = draft
+        .iter()
+        .zip(&expected)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum::<f64>()
+        / draft.len() as f64;
+    assert!(
+        difference < 3.0,
+        "the draft differs by {difference} on average"
+    );
+
+    let (settled, stats) = compose(&compositor, &plane, &view(1.0, false, None));
+    assert_eq!((stats.draft, stats.reused), (1, false));
+    assert_eq!(settled, expected, "the settled frame after a draft");
+
+    // Only Colour Grading moves: the full-quality film output is kept.
+    let grading = ColourGrading {
+        shadows: GradeRange {
+            hue: 210.0,
+            saturation: 30.0,
+            luminance: 0.0,
+        },
+        ..ColourGrading::NEUTRAL
+    };
+    let (_, graded) = compose(&compositor, &plane, &view(1.0, true, Some(grading)));
+    assert_eq!((graded.draft, graded.reused), (1, true));
+    assert_eq!(graded.before, std::time::Duration::ZERO);
     install_film_renderer(None);
 }

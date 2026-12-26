@@ -29,6 +29,10 @@ pub struct FilmField {
     /// The developed frame's long side in stored pixels, which sets the
     /// film's scale.
     pub stored_long_edge: f64,
+    /// A draft while something is being dragged: the film renders coarser
+    /// (within a pixel budget) and is stretched to the screen; the settled
+    /// frame renders it at full quality.
+    pub draft: bool,
 }
 
 impl FilmField {
@@ -50,6 +54,7 @@ mod tests {
             seed: 2,
             frame: [0.0, 0.0, 100.0, 50.0],
             stored_long_edge: 7000.0,
+            draft: false,
         };
         assert_eq!(field.pitch_um(1.0), 5.0);
         assert_eq!(field.pitch_um(4.0), 20.0);
