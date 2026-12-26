@@ -366,6 +366,18 @@ fn preview_timing() {
     for (width, height) in [(1920, 1080), (2560, 1600)] {
         time_preview(&pack, &recorder, &compositor, width, height);
     }
+    // A Film slider makes a new look, so a new plan.
+    let adapter = FilmAdapter::new(folder_resolver(&pack));
+    let mut fresh = look(&pack, "kodak_portra_400");
+    let plans: Vec<Duration> = (0..5)
+        .map(|step| {
+            fresh.exposure_ev = 1.0 + 0.1 * f32::from(step as u8);
+            let started = Instant::now();
+            assert!(adapter.margin(film_key(&fresh), 10.0).is_some());
+            started.elapsed()
+        })
+        .collect();
+    println!("planning a look: {plans:.1?}");
     install_film_renderer(None);
     develop_settings::film::install_stage(None);
 }
