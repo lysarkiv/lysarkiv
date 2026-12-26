@@ -2,7 +2,9 @@ use super::*;
 
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     let client = demo.client.as_mut().expect("connected demo");
-    let pack = if let Some(path) = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK").filter(|p| !p.is_empty()) {
+    let pack = if let Some(path) = std::env::var_os("LYSARKIV_FILM_PACK")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
+        .filter(|path| !path.is_empty()) {
         let path = path.to_str().ok_or("The film pack path is not UTF-8")?;
         client.execute("film.pack.install", json!({ "path": path }))?;
         let state = client.call("ui.inspect", json!({}))?;
