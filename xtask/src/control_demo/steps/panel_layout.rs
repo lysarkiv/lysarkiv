@@ -27,8 +27,13 @@ fn panel_layout(client: &mut Client) -> Result<(), Box<dyn Error>> {
     let defaults = sections(client)?;
     check(
         defaults.first().map(String::as_str) == Some("presets")
-            && defaults.last().map(String::as_str) == Some("profile"),
-        "the panel starts in its default order",
+            && defaults
+                .iter()
+                .rev()
+                .take(3)
+                .map(String::as_str)
+                .eq(["film", "profile", "calibration"]),
+        &format!("the panel starts in its default order: {defaults:?}"),
     )?;
     show_panel_row(client, "develop.section.presets")?;
     let top = |widget: &Value| widget["rect"]["y"].as_f64().unwrap_or(f64::NAN);
