@@ -25,5 +25,6 @@ simulation is not available in your build, the controls still save.
 
 Use **Add Film File…** for one `.json` profile or a spectral table (`.npy`
 with its matching `.toml` next to it). A stock needs an installed spectral
-table. Settings shows the pack and file credits. For files without a
+table. Settings and **About › Credits & Notices** show the pack and file
+credits. For files without a
 confirmed licence, keep them for your own use.

@@ -1,12 +1,14 @@
 use std::cell::RefCell;
+use std::rc::{Rc, Weak};
 
 use photo_workflow_desktop_ui::about::{AboutWindow, Appearance as AboutAppearance};
 use serde_json::{Value, json};
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle};
 
-use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
-use crate::{AppWindow, Appearance, Commands};
+use crate::commands::{CommandSpec, ParamKind, ParamSpec};
+use crate::film::store::FilmCredits;
+use crate::{AppWindow, Appearance, Commands, Editor};
 
 pub(crate) mod native_menu;
 
@@ -16,13 +18,32 @@ const ASSET_NOTICES: &[&str] = &[
     "Phosphor Icons — MIT",
     "SQLite (bundled engine) — public domain",
 ];
-const EXTRA_NOTICES: &[&str] = &[];
+const EXTRA_NOTICES: &[&str] =
+    &["film-model (film simulation) — based on spektrafilm by Andrea Volpato, GPL-3.0"];
 
 thread_local! {
     static WINDOW: RefCell<Option<slint::Weak<AboutWindow>>> = const { RefCell::new(None) };
 }
 
-fn notices() -> String {
+/// Installed film packs: added by the user, not bundled, so listed apart.
+fn film_notices(packs: &[FilmCredits]) -> String {
+    if packs.is_empty() {
+        return String::new();
+    }
+    let packs = packs
+        .iter()
+        .map(|pack| {
+            let mut lines = vec![format!("{} ({})", pack.name, pack.id)];
+            lines.extend(pack.credits.iter().cloned());
+            lines.extend(pack.files.iter().map(|file| format!("  {file}")));
+            lines.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    format!("Film packs you installed\n\n{packs}\n\n")
+}
+
+fn notices(packs: &[FilmCredits]) -> String {
     let bundled = ASSET_NOTICES
         .iter()
         .chain(EXTRA_NOTICES)
@@ -31,8 +52,9 @@ fn notices() -> String {
         .join("\n");
     format!(
         "Bundled assets and native code\n\n{bundled}\n\n\
-         Rust libraries (desktop app)\n\n{RUST_NOTICES}\n\n\
+         {}Rust libraries (desktop app)\n\n{RUST_NOTICES}\n\n\
          Inter licence\n\n{}\n\nPhosphor Icons licence\n\n{}",
+        film_notices(packs),
         include_str!("../../../assets/fonts/inter/OFL.txt").trim(),
         include_str!("../../../assets/icons/phosphor/LICENSE").trim(),
     )
@@ -50,8 +72,13 @@ pub(crate) fn close() -> Result<(), String> {
     Ok(())
 }
 
-fn show(app: &AppWindow, page: Option<bool>) -> Result<(), String> {
+fn show(app: &AppWindow, editor: &Weak<Editor>, page: Option<bool>) -> Result<(), String> {
+    let packs = editor
+        .upgrade()
+        .map(|editor| editor.films.borrow().film_credits())
+        .unwrap_or_default();
     if let Some(window) = window() {
+        window.set_notices(notices(&packs).into());
         if let Some(page) = page {
             window.set_showing_notices(page);
         }
@@ -69,7 +96,7 @@ fn show(app: &AppWindow, page: Option<bool>) -> Result<(), String> {
             .unwrap_or("development")
             .into(),
     );
-    window.set_notices(notices().into());
+    window.set_notices(notices(&packs).into());
     window.set_showing_notices(page.unwrap_or(false));
     let appearance = app.global::<Appearance>();
     let dialog_appearance = window.global::<AboutAppearance>();
@@ -103,8 +130,10 @@ fn show(app: &AppWindow, page: Option<bool>) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn install(app: &AppWindow, registry: &Registry) {
+pub(crate) fn install(app: &AppWindow, editor: &Rc<Editor>) {
+    let registry = &editor.commands;
     let weak = app.as_weak();
+    let editor = Rc::downgrade(editor);
     registry.register(
         CommandSpec::new(
             "app.about",
@@ -128,7 +157,7 @@ pub(crate) fn install(app: &AppWindow, registry: &Registry) {
                 return close();
             }
             let app = weak.upgrade().ok_or("The main window is closed")?;
-            show(&app, params.bool("notices"))
+            show(&app, &editor, params.bool("notices"))
         },
     );
 }
@@ -145,4 +174,25 @@ pub(crate) fn inspect() -> Value {
         "build": window.get_build().as_str(),
         "runtime_notices": RUST_NOTICES.lines().count(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_list_installed_film_packs() {
+        assert!(!notices(&[]).contains("Film packs you installed"));
+        let pack = FilmCredits {
+            id: "starter-1.0.0".to_owned(),
+            name: "Starter films".to_owned(),
+            credits: vec!["Profiles from spektrafilm.".to_owned()],
+            files: vec!["profiles/a.json — Licence not confirmed; for your own use.".to_owned()],
+        };
+        let text = notices(&[pack]);
+        assert!(text.contains("spektrafilm by Andrea Volpato, GPL-3.0"));
+        assert!(text.contains(
+            "Film packs you installed\n\nStarter films (starter-1.0.0)\nProfiles from spektrafilm.\n  profiles/a.json — Licence not confirmed"
+        ));
+    }
 }

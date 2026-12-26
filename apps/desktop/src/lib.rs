@@ -455,7 +455,7 @@ pub fn install_library(
     camera_profile::store::install(app, editor);
     migrate::install(app, editor, library);
     help::install(app, &editor.commands);
-    about::install(app, &editor.commands);
+    about::install(app, editor);
     let catalogs = catalogs::install(app, editor, library);
     Installed {
         export,

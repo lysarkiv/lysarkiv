@@ -38,6 +38,7 @@ fn about_opens_from_the_menu_and_shows_build_and_notices() {
         "slint v",
         "rawler v",
         "LGPL-2.1",
+        "spektrafilm by Andrea Volpato",
     ] {
         assert!(notices.contains(notice), "missing {notice}");
     }
