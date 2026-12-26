@@ -124,8 +124,9 @@ screenshots also wait for them while the panel is open.
 
 With `PHOTO_WORKFLOW_FILM_PACK` set to the starter pack ZIP, the demo's
 `film-panel` step installs a copy in the demo store, chooses Portra 400,
-changes exposure, captures the stock previews, removes the pack and
-captures the missing-data state.
+changes exposure, captures the stock previews (and checks they come back
+after a trip to the Library), logs resident memory before and after the
+previews, removes the pack and captures the missing-data state.
 Set `FILM_MODEL_REQUIRE_DATA=1` to fail instead of skipping if no ZIP is set.
 
 `cargo xtask control-demo [--folder PATH] [--keep-open] [--debug]` walks

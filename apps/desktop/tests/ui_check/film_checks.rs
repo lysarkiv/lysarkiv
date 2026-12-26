@@ -158,7 +158,9 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
 
 /// The Film panel's previews (#481): each stock on the open photo, from
 /// Develop's decoded mosaic once its preview has settled; new ones for new
-/// edits, a stale job stopped, none while the panel is closed. Runs the
+/// edits, a stale job stopped, the clicked stock's look as its preview
+/// showed it, back after a trip to the Library, new ones for new film
+/// data, none while the panel is closed. Runs the
 /// develop pool on a headless GPU adapter and passes without one.
 fn stock_previews_render_from_the_open_photo(starter: &Path) {
     use render_core::film_stage::FilmAdapter;
@@ -259,7 +261,10 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
         inspect(ui)["running"] == true
     });
     let cancelled = inspect(&ui)["cancelled"].as_u64().unwrap();
-    run("develop.film.set", json!({"exposure_ev": 1.0}));
+    run(
+        "develop.film.set",
+        json!({"exposure_ev": 1.0, "grain_amount": 0.0}),
+    );
     pump(&mut ui, "the edited previews", &all_ready);
     let previews = inspect(&ui);
     assert!(previews["cancelled"].as_u64().unwrap() > cancelled);
@@ -271,12 +276,107 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     assert!(!other.selected);
     assert_ne!(pixels(&other), other_before, "and in the other stocks'");
 
-    // Undoing both edits brings back the first previews from the cache.
-    let rendered = previews["rendered"].clone();
-    run("edit.undo", json!({}));
-    run("edit.undo", json!({}));
-    pump(&mut ui, "the cached previews", &all_ready);
+    // Clicking another stock's preview (which runs develop.film.stock with
+    // its id) applies the look that preview showed: the current settings
+    // and table on that stock. Without grain, it renders the same pixels.
+    let live = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .film
+            .clone()
+    };
+    let stock = ui
+        .editor
+        .films
+        .borrow()
+        .choices(film::store::Choice::Stock)
+        .into_iter()
+        .find(|stock| *stock.sha256 == *other.id)
+        .expect("the other stock");
+    let shown = film::previews::preview_look(&ui.editor.films.borrow(), live(&ui).as_ref(), &stock)
+        .expect("the other stock's preview look");
+    let rendered = inspect(&ui)["rendered"].as_u64().unwrap();
+    run(
+        "develop.film.stock",
+        json!({"sha256": other.id.to_string()}),
+    );
+    let look = live(&ui).expect("the clicked stock's look");
+    assert_eq!(look, shown);
+    assert_eq!((look.exposure_ev, look.grain_amount), (1.0, 0.0));
+    pump(&mut ui, "the previews on the clicked stock", &|ui| {
+        inspect(ui)["rendered"].as_u64().unwrap() > rendered && all_ready(ui)
+    });
+    let clicked = film.get_previews().row_data(1).unwrap();
+    assert!(clicked.selected && clicked.id == other.id);
+    assert_eq!(pixels(&clicked), pixels(&other), "as its preview showed");
+
+    // Undoing the three edits brings back the first previews from the cache.
+    let rendered = inspect(&ui)["rendered"].clone();
+    for _ in 0..3 {
+        run("edit.undo", json!({}));
+    }
+    let none_selected = |ui: &Harness| {
+        let previews = inspect(ui);
+        let stocks = previews["stocks"].as_array().unwrap();
+        stocks.iter().all(|stock| stock["selected"] == false)
+    };
+    pump(&mut ui, "the cached previews", &|ui| {
+        none_selected(ui) && all_ready(ui)
+    });
     assert_eq!(inspect(&ui)["rendered"], rendered, "from the cache");
+    assert_eq!(pixels(&film.get_previews().row_data(0).unwrap()), before);
+
+    // New film data: what a stock renders with depends on what is
+    // installed, so the previews are made again.
+    run("film.pack.remove", json!({"id": "starter-1.0.0"}));
+    pump(&mut ui, "no film data", &|ui| {
+        inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
+    });
+    run("film.pack.install", json!({"path": zip}));
+    pump(&mut ui, "the previews with the new data", &|ui| {
+        inspect(ui)["rendered"] != rendered && all_ready(ui)
+    });
+    assert_eq!(
+        inspect(&ui)["rendered"].as_u64().unwrap(),
+        rendered.as_u64().unwrap() + 5,
+        "none from before the change"
+    );
+
+    // To the Library and back to the same photo: the previews return, still
+    // from the cache.
+    let library = |ui: &Harness| ui.app.global::<LibraryState>().get_active();
+    let controller = super::test_library(
+        &ui,
+        crate::library::LibraryPaths {
+            catalog: root.join("catalog.sqlite3"),
+            cache_dir: root.join("cache"),
+        },
+    );
+    crate::browse::show_grid(&ui.app, &controller);
+    // The next check in the Library (a running job's, or a later sync's)
+    // empties the panel.
+    ui.editor.film_previews.kick();
+    pump(&mut ui, "the Library", &|ui| {
+        library(ui) && inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
+    });
+    crate::browse::develop(
+        &ui.app,
+        &controller,
+        &ui.editor,
+        &source,
+        develop::Surroundings::default(),
+    );
+    assert!(!library(&ui));
+    pump(&mut ui, "the previews back in Develop", &all_ready);
+    assert_eq!(
+        inspect(&ui)["rendered"].as_u64().unwrap(),
+        rendered.as_u64().unwrap() + 5,
+        "still from the cache"
+    );
 
     film.set_expanded(false);
     film.invoke_expanded_changed();

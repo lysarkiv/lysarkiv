@@ -9,6 +9,7 @@ or scan it. Film files aren't bundled with the app.
    Hidden files that Finder or Windows add (such as `.DS_Store` or
    `__MACOSX`) are skipped.
 2. Choose a **Stock** in Develop. It starts with its usual paper if installed.
+   Changing to another stock keeps your film settings and table.
    Slide film starts in **Scan**. For a negative, choose another compatible
    paper or **Scan** under **Output**. The **Table** sets how the app turns
    the photo's colours into spectra.

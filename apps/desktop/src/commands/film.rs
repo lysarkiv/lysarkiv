@@ -32,6 +32,7 @@ fn change(editor: &Editor, look: Option<FilmLook>, label: &str) -> Result<(), St
 }
 
 fn refresh(editor: &Editor, app: &AppWindow) {
+    editor.film_previews.store_changed();
     film::publish(app, editor);
     if editing(app) {
         editor.render(app);
@@ -129,7 +130,7 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         }),
     );
     registry.register(
-        CommandSpec::new("develop.film.stock", "Choose Film Stock", "Chooses a stock, its normal spectral table and its usual paper if installed. Positive slide film starts in Scan.")
+        CommandSpec::new("develop.film.stock", "Choose Film Stock", "Chooses a stock at its usual paper if installed (positive slide film starts in Scan), keeping the current film settings and table, as its preview in the Film panel shows.")
             .param(ParamSpec::required("sha256", ParamKind::Text, "Stock SHA-256 from ui.inspect film.stocks.")),
         when(app, editing),
         on_editor(editor, |editor, params| {
@@ -138,7 +139,14 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
             if old.as_ref().is_some_and(|look| look.stock.sha256 == hash) {
                 return Ok(());
             }
-            let look = editor.films.borrow().new_look(hash).map_err(|error| error.to_string())?;
+            let store = editor.films.borrow();
+            let stock = store.choices(film::store::Choice::Stock).into_iter().find(|stock| stock.sha256 == hash);
+            let look = match stock {
+                // As its preview shows it: the current settings and table.
+                Some(stock) => film::previews::preview_look(&store, old.as_ref(), &stock),
+                None => store.new_look(hash).map_err(|error| error.to_string()),
+            }?;
+            drop(store);
             change(editor, Some(look), "Choose film stock")
         }),
     );

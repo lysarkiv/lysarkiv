@@ -12,7 +12,8 @@
 //! - one thread renders them one at a time with one strip worker at a low
 //!   priority, and stops before its next stock once the photo or the edits
 //!   change;
-//! - each is cached by the photo, its settings' render key and the stock.
+//! - each is cached by the photo, its settings' render key, the installed
+//!   film data and the stock.
 //!
 //! Each stock's preview shows the photo with the current film settings on
 //! that stock (the current look itself for the current stock), at its usual
@@ -52,6 +53,9 @@ const CACHE: usize = 48;
 struct Subject {
     photo: String,
     settings: RenderKey,
+    /// Counts film store changes: papers, tables and what renders at all
+    /// depend on what is installed.
+    store: u64,
 }
 
 /// A stock's rendered preview, or `None` when it could not render.
@@ -91,11 +95,12 @@ pub struct Previews {
     /// Renders finished, and jobs stopped early, since the app started.
     rendered: Cell<usize>,
     cancelled: Cell<usize>,
+    store: Cell<u64>,
 }
 
 impl Previews {
     /// Starts checking on the previews, if it is not already.
-    pub(crate) fn kick(&self) {
+    pub fn kick(&self) {
         if !self.timer.running() {
             self.timer.restart();
         }
@@ -104,6 +109,14 @@ impl Previews {
     /// Whether previews are rendering or about to.
     pub(crate) fn busy(&self) -> bool {
         self.job.borrow().is_some() || self.pending.get()
+    }
+
+    /// Forgets every preview after packs or files were added or removed;
+    /// a job still rendering for the old data stops on the next check.
+    pub(crate) fn store_changed(&self) {
+        self.store.set(self.store.get() + 1);
+        self.cache.borrow_mut().clear();
+        self.kick();
     }
 
     fn stop(&self) {
@@ -178,6 +191,7 @@ fn tick(editor: &Editor) {
     let subject = Subject {
         photo,
         settings: settings.render_key(),
+        store: previews.store.get(),
     };
     let since = {
         let mut newest = previews.subject.borrow_mut();
@@ -298,10 +312,11 @@ fn take_results(previews: &Previews) {
     }
 }
 
-/// The look a stock's preview shows: the current look on its own stock;
-/// otherwise the stock at its usual paper, with the current look's table
-/// (when it is installed) and settings.
-pub(super) fn preview_look(
+/// The look a stock's preview shows, and so the look choosing that stock
+/// applies: the current look on its own stock; otherwise the stock at its
+/// usual paper, with the current look's table (when it is installed) and
+/// settings.
+pub fn preview_look(
     store: &FilmStore,
     current: Option<&FilmLook>,
     stock: &FilmData,

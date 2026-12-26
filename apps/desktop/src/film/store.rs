@@ -29,7 +29,7 @@ pub struct FilmCredits {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Choice {
+pub enum Choice {
     Stock,
     Paper,
     Table,
@@ -268,7 +268,7 @@ impl FilmStore {
             .collect()
     }
 
-    pub(super) fn choices(&self, choice: Choice) -> Vec<FilmData> {
+    pub fn choices(&self, choice: Choice) -> Vec<FilmData> {
         let packs = self.read();
         let mut entries = packs
             .values()
