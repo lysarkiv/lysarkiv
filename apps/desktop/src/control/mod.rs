@@ -472,6 +472,29 @@ impl Host {
                     "unlabelled": widgets::unlabelled(app),
                 })))
             }
+            "ui.modifier" => {
+                use slint::platform::{Key, WindowEvent};
+
+                let key = match text("key") {
+                    Some("shift") => Key::Shift,
+                    _ => return Err("ui.modifier needs `key: shift`".into()),
+                };
+                let pressed = params
+                    .get("pressed")
+                    .and_then(Value::as_bool)
+                    .ok_or("ui.modifier needs a boolean `pressed`")?;
+                let text = key.into();
+                let event = if pressed {
+                    WindowEvent::KeyPressed { text }
+                } else {
+                    WindowEvent::KeyReleased { text }
+                };
+                Ok(Answer::Later(JobKind::Gesture {
+                    events: [(Duration::ZERO, event)].into(),
+                    next_at: Instant::now(),
+                    result: json!({ "key": "shift", "pressed": pressed }),
+                }))
+            }
             "ui.click" | "ui.hover" | "ui.drag" | "ui.scroll" | "ui.release" => {
                 let id = text("id").ok_or_else(|| format!("{method} needs an `id`"))?;
                 let widget = widgets::find(app, id)?;

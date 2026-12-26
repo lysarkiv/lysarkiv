@@ -1362,8 +1362,62 @@ pub(super) fn control_widgets_name_and_drag_the_exposure_slider() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+pub(super) fn shift_drag_changes_exposure_speed_without_a_jump() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let source = workspace.path().join("photo.pef");
+    std::fs::write(&source, b"raw").expect("source");
+    let ui = Harness::new(&workspace.path().join("catalog.sqlite3"), &source);
+    let (x, y) = ui.slider_row();
+    let move_to = |offset| {
+        ui.wait(16);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x + offset, y),
+        });
+        ui.live_exposure()
+    };
+    let shift = |held| {
+        let text = Key::Shift.into();
+        ui.dispatch(if held {
+            WindowEvent::KeyPressed { text }
+        } else {
+            WindowEvent::KeyReleased { text }
+        });
+    };
+
+    // Starting with Shift down works even before the slider has focus.
+    shift(true);
+    ui.press(x, y);
+    let fine = move_to(20.0);
+    assert!(fine > 0.0);
+    shift(false);
+    assert_eq!(ui.live_exposure(), fine, "releasing Shift must not jump");
+    let normal = move_to(40.0);
+    assert!(
+        (normal - fine - 10.0 * fine).abs() < 0.06,
+        "{fine} -> {normal}"
+    );
+    shift(true);
+    assert_eq!(ui.live_exposure(), normal, "pressing Shift must not jump");
+    let end = move_to(60.0);
+    assert!((end - normal - fine).abs() < 0.015, "{normal} -> {end}");
+
+    assert_eq!(ui.steps(), (0, 0));
+    ui.release(x + 60.0, y);
+    assert_eq!(ui.steps(), (1, 1), "the whole drag is one step");
+    assert_eq!(ui.exposure(), end);
+    ui.press_key(Key::RightArrow);
+    shift(false);
+    assert_eq!(ui.steps(), (2, 2));
+    assert!(
+        (ui.exposure() - end - 0.1).abs() < 0.001,
+        "Shift does not scale arrow keys"
+    );
+    ui.editor.develop.shutdown();
+}
+
 legacy_checks!(develop_panel_checks;
     develop_panel_drag_reset_and_undo_redo_end_to_end,
+    shift_drag_changes_exposure_speed_without_a_jump,
     white_balance_menu_eyedropper_key_and_escape,
     presence_detail_disclosure_shows_threshold_and_size_beneath_their_controls,
     mask_presence_rows_need_process_six,

@@ -34,9 +34,11 @@ and applies to previews and exports. Turning off **Colour** also turns
 off its **Mixer**; **Transform** does not remove your crop.
 
 **Sliders.** Drag a slider and release it: the photo updates while you
-drag, and the release is one undo step. Double-click a slider or its label
-to reset it. The knob grows under the pointer and follows it exactly; a
-light fill runs from the default's tick to the knob, and the value turns
+drag, and the release is one undo step. Hold **Shift** to move the value
+about ten times more slowly. You can press or release Shift mid-drag
+without the value jumping. Double-click a slider or its label to reset
+it. The knob grows under the pointer; a light fill runs from the
+default's tick to the knob, and the value turns
 brighter once it differs from the default. Temp, Tint and the
 hue sliders show their colours on the track instead. **Cmd-Z** and **Shift-Cmd-Z** (or **Edit ▸ Undo** and
 **Redo**) undo and redo; each photo keeps its own history, saved in the
@@ -115,8 +117,9 @@ around mid grey, the Luminance sliders what is smoothed (white is smoothed
 most), Vignetting Correction its falloff and the Post-Crop Vignette its
 mask.
 The preview shows only while Option is held, so pressing or letting go of
-it mid-drag switches between the preview and the photo. Hovering such a
-slider for a moment says so. **View ▸ Show Sharpening Mask** keeps the
+it mid-drag switches between the preview and the photo. You can hold
+**Shift** and **Option** together for fine control with the preview.
+Hovering such a slider for a moment says so. **View ▸ Show Sharpening Mask** keeps the
 mask on. Previews are never exported.
 
 <a name="noise-reduction"></a>

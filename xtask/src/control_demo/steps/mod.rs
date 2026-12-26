@@ -176,6 +176,7 @@ registry! {
         import_copy: ("import copy", None, ["import"]);
         folder_sync: ("folder sync", None, ["folder-sync"]);
         develop_open: ("open", Develop, ["panels"]);
+        fine_slider_drag: ("fine slider drag", Develop, ["fine-slider-drag"]);
         panels: ("panels", Develop, ["panels"]);
         panes: ("panes", Develop, []);
         crop: ("crop", Develop, []);
