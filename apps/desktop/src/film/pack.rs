@@ -146,6 +146,17 @@ fn safe_path(path: &str) -> bool {
         })
 }
 
+/// Files Finder, macOS archiving or Windows Explorer add to folders and
+/// ZIPs. They are never pack data, so reading skips them and installing
+/// never copies them.
+pub(super) fn is_system_file(path: &str) -> bool {
+    path.split('/').any(|part| part == "__MACOSX")
+        || path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| matches!(name, ".DS_Store" | "Thumbs.db") || name.starts_with("._"))
+}
+
 fn windows_device(part: &str) -> bool {
     let base = part
         .split('.')
@@ -215,6 +226,9 @@ impl Input {
                 .into_string()
                 .map_err(|_| "Film pack paths must be UTF-8.")?;
             let path = format!("{prefix}{name}");
+            if is_system_file(&path) {
+                continue;
+            }
             let ty = entry.file_type()?;
             if !safe_path(&path) {
                 return Err(format!("Invalid film pack path: {path}").into());
@@ -257,6 +271,9 @@ pub(super) fn read(path: &Path) -> Result<(String, Files)> {
         for index in 0..zip.len() {
             let entry = zip.by_index(index)?;
             let name = std::str::from_utf8(entry.name_raw())?.trim_end_matches('/');
+            if is_system_file(name) {
+                continue;
+            }
             if !safe_path(name) || entry.is_symlink() {
                 return Err(format!("Invalid film pack ZIP path: {name}").into());
             }
@@ -434,4 +451,276 @@ pub(super) fn is_stock(info: &ProfileInfo) -> bool {
 
 pub(super) fn can_print(info: &ProfileInfo) -> bool {
     is_stock(info) && info.polarity == Polarity::Negative
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    //! Small made-up packs: a synthetic profile and a flat 4×4 table, no
+    //! spektrafilm data.
+
+    use std::io::Write;
+
+    use super::*;
+
+    const WAVELENGTHS: usize = 81;
+
+    fn norm_cdf(x: f64) -> f64 {
+        // Abramowitz and Stegun 7.1.26; close enough for test curves.
+        let z = x.abs() / std::f64::consts::SQRT_2;
+        let t = 1.0 / (1.0 + 0.3275911 * z);
+        let poly = t
+            * (0.254829592
+                + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+        let erf = 1.0 - poly * (-z * z).exp();
+        0.5 * (1.0 + x.signum() * erf)
+    }
+
+    pub(crate) fn profile_json(name: &str) -> Vec<u8> {
+        let wavelength = |i: usize| 380.0 + 5.0 * i as f64;
+        let bands = |f: &dyn Fn(f64, usize) -> f64| -> Vec<Vec<f64>> {
+            (0..WAVELENGTHS)
+                .map(|i| (0..3).map(|c| f(wavelength(i), c)).collect())
+                .collect()
+        };
+        let sensitivity = bands(&|w, c| {
+            -((w - [610.0, 540.0, 450.0][c]) / 40.0).powi(2) * 0.5 / std::f64::consts::LN_10
+        });
+        let density = bands(&|w, c| (-((w - [650.0, 550.0, 440.0][c]) / 50.0).powi(2)).exp());
+        let log_exposure: Vec<f64> = (0..64).map(|i| -3.0 + 7.0 * i as f64 / 63.0).collect();
+        let parts = [(-0.5, 0.8, 0.4), (0.4, 0.7, 0.5), (1.3, 0.6, 0.6)];
+        let curves: Vec<Vec<f64>> = log_exposure
+            .iter()
+            .map(|x| {
+                let d = parts
+                    .iter()
+                    .map(|(c, a, s)| a * norm_cdf((x - c) / s))
+                    .sum::<f64>();
+                vec![d; 3]
+            })
+            .collect();
+        let rows = |v: [f64; 3]| vec![v.to_vec(); 3];
+        serde_json::json!({
+            "info": {"stock": "synthetic", "name": name, "type": "negative", "support": "film",
+                     "stage": "filming", "use": "still", "antihalation": "weak",
+                     "channel_model": "color", "reference_illuminant": "D55",
+                     "viewing_illuminant": "D50"},
+            "data": {"wavelengths": (0..WAVELENGTHS).map(wavelength).collect::<Vec<_>>(),
+                     "log_sensitivity": sensitivity, "channel_density": density,
+                     "base_density": vec![0.05; WAVELENGTHS], "log_exposure": log_exposure,
+                     "density_curves": curves,
+                     "density_curves_model": {"model_type": "norm_cdfs",
+                       "centers": rows([-0.5, 0.4, 1.3]), "amplitudes": rows([0.8, 0.7, 0.6]),
+                       "sigmas": rows([0.4, 0.5, 0.6]), "alphas": null}}
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    pub(crate) fn table_toml(title: &str) -> Vec<u8> {
+        format!(
+            r#"identifier = "flat"
+file = "flat.npy"
+kind = "reflectance"
+title = "{title}"
+
+[array]
+lut_size = 4
+bands = 81
+spectral_shape = [380, 780, 5]
+dtype = "float32"
+
+[reflectance]
+scene_illuminant = "D65"
+"#
+        )
+        .into_bytes()
+    }
+
+    /// A valid pack `<id>-1.0.0`: one stock and one table titled `table`.
+    pub(crate) fn files(id: &str, table: &str) -> Files {
+        let mut files = Files::from([
+            (
+                "profiles/synthetic.json".to_owned(),
+                profile_json("Synthetic 100"),
+            ),
+            (
+                "luts/spectral_upsampling/flat.npy".to_owned(),
+                film_model::data::npy::write_f32(&[4, 4, 81], &[0.5; 4 * 4 * 81]),
+            ),
+            (
+                "luts/spectral_upsampling/flat.toml".to_owned(),
+                table_toml(table),
+            ),
+        ]);
+        let mut sources = String::from("format = 1\n");
+        for (path, bytes) in &files {
+            sources += &format!(
+                "\n[[file]]\npath = \"{path}\"\nsha256 = \"{}\"\nauthors = [\"Test\"]\nlicence = \"NOASSERTION\"\n",
+                hash(bytes)
+            );
+        }
+        files.insert(
+            "pack.toml".to_owned(),
+            format!(
+                "format = 1\nid = \"{id}\"\nversion = \"1.0.0\"\nname = \"Synthetic {id}\"\nmodel = \"spektrafilm-{}\"\ncredits = [\"Made-up test data.\"]\n\n[tables]\ndefault = \"flat\"\n",
+                FilmModel::CURRENT_SPEKTRAFILM
+            )
+            .into_bytes(),
+        );
+        files.insert("SOURCES.toml".to_owned(), sources.into_bytes());
+        files
+    }
+
+    /// Writes `files` as the folder `parent/name` and returns its path.
+    pub(crate) fn folder(parent: &Path, name: &str, files: &Files) -> PathBuf {
+        let dir = parent.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        write(&dir, files).unwrap();
+        dir
+    }
+
+    fn zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn zip_of(files: &Files, root: &str) -> Vec<(String, Vec<u8>)> {
+        files
+            .iter()
+            .map(|(path, bytes)| (format!("{root}/{path}"), bytes.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_synthetic_pack_validates() {
+        let files = files("synthetic", "Flat");
+        let pack = validate("synthetic-1.0.0", &files).unwrap();
+        assert_eq!(pack.entries.len(), 2);
+        assert!(
+            pack.sources
+                .files
+                .iter()
+                .all(|source| source.credit().contains("Licence not confirmed"))
+        );
+    }
+
+    #[test]
+    fn finder_and_explorer_files_are_skipped_in_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = folder(temp.path(), "synthetic-1.0.0", &files("synthetic", "Flat"));
+        for junk in [
+            ".DS_Store",
+            "profiles/.DS_Store",
+            "profiles/._synthetic.json",
+            "Thumbs.db",
+        ] {
+            fs::write(dir.join(junk), b"junk").unwrap();
+        }
+        fs::create_dir_all(dir.join("__MACOSX/profiles")).unwrap();
+        fs::write(dir.join("__MACOSX/profiles/._synthetic.json"), b"junk").unwrap();
+        let (name, read) = read(&dir).unwrap();
+        assert_eq!(read, files("synthetic", "Flat"));
+        validate(&name, &read).unwrap();
+    }
+
+    #[test]
+    fn a_finder_compressed_zip_installs() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut entries = zip_of(&files("synthetic", "Flat"), "synthetic-1.0.0");
+        for junk in [
+            "synthetic-1.0.0/.DS_Store",
+            "__MACOSX/synthetic-1.0.0/._pack.toml",
+            "__MACOSX/._synthetic-1.0.0",
+            ".DS_Store",
+        ] {
+            entries.push((junk.to_owned(), b"junk".to_vec()));
+        }
+        let path = temp.path().join("pack.zip");
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        zip(&path, &entries);
+        let (name, read) = read(&path).unwrap();
+        assert_eq!(name, "synthetic-1.0.0");
+        assert_eq!(read, files("synthetic", "Flat"));
+    }
+
+    #[test]
+    fn escaping_and_odd_paths_are_refused() {
+        for path in [
+            "../evil", "a/../b", "/abs", "a//b", "a\\b", "C:x", "nul.txt", "a/.",
+        ] {
+            assert!(!safe_path(path), "{path}");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("escape.zip");
+        zip(&path, &[("synthetic-1.0.0/../evil.txt", b"x")]);
+        assert!(read(&path).is_err());
+        zip(&path, &[("a/pack.toml", b"x"), ("b/pack.toml", b"x")]);
+        let err = read(&path).unwrap_err().to_string();
+        assert!(err.contains("exactly one folder"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_entries_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let outside = temp.path().join("secret.txt");
+        fs::write(&outside, b"secret").unwrap();
+        let dir = folder(temp.path(), "synthetic-1.0.0", &files("synthetic", "Flat"));
+        std::os::unix::fs::symlink(&outside, dir.join("notes.txt")).unwrap();
+        assert!(
+            read(&dir)
+                .unwrap_err()
+                .to_string()
+                .contains("Not a regular")
+        );
+
+        let path = temp.path().join("link.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        zip.add_symlink(
+            "synthetic-1.0.0/notes.txt",
+            "../../secret.txt",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        assert!(read(&path).is_err());
+
+        let linked = temp.path().join("linked-1.0.0");
+        std::os::unix::fs::symlink(&dir, &linked).unwrap();
+        assert!(read(&linked).is_err());
+    }
+
+    #[test]
+    fn size_caps_hold() {
+        assert!(read_bounded(&[0u8; 10][..], 10).is_ok());
+        assert!(read_bounded(&[0u8; 11][..], 10).is_err());
+        let temp = tempfile::tempdir().unwrap();
+        let dir = folder(temp.path(), "synthetic-1.0.0", &files("synthetic", "Flat"));
+        let big = fs::File::create(dir.join("big.txt")).unwrap();
+        big.set_len(FILE_LIMIT as u64 + 1).unwrap();
+        assert!(read(&dir).unwrap_err().to_string().contains("limit"));
+    }
+
+    #[test]
+    fn every_file_must_be_listed_and_match() {
+        let mut extra = files("synthetic", "Flat");
+        extra.insert("notes.txt".to_owned(), b"hello".to_vec());
+        assert!(validate("synthetic-1.0.0", &extra).is_err());
+        let mut changed = files("synthetic", "Flat");
+        changed.insert(
+            "luts/spectral_upsampling/flat.toml".to_owned(),
+            table_toml("Other"),
+        );
+        assert!(validate("synthetic-1.0.0", &changed).is_err());
+        assert!(validate("other-1.0.0", &files("synthetic", "Flat")).is_err());
+    }
 }

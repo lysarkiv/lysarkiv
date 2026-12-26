@@ -63,7 +63,10 @@ fn film_pack_selection_edits_and_missing_data() {
     );
     let portra = stock_id("Kodak Portra 400");
     run("develop.film.stock", json!({"sha256": portra}));
-    run("develop.film.set", json!({"exposure_ev": 0.75}));
+    run(
+        "develop.film.set",
+        json!({"exposure_ev": 0.75, "diffusion": 30}),
+    );
     let settings = committed();
     let look = settings.adjustments.film.as_ref().expect("Film recipe");
     assert_eq!(look.stock.sha256, portra);
@@ -76,6 +79,12 @@ fn film_pack_selection_edits_and_missing_data() {
     );
     assert_ne!(look.neutral_filters, Some([0.0, 50.0, 50.0]));
     assert_eq!(look.exposure_ev, 0.75);
+    assert_eq!(look.diffusion, 30.0);
+    assert!(
+        film.get_controls()
+            .iter()
+            .any(|row| row.id == "diffusion" && row.adjustable && row.value == 30.0)
+    );
     assert!(film.get_status().contains("not available"));
     assert!(film.get_look_credit().contains("Licence not confirmed"));
 

@@ -26,7 +26,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         .and_then(|stocks| stocks.iter().find(|stock| stock["name"] == "Kodak Portra 400"))
         .ok_or("The starter pack did not install Portra 400.")?;
     client.execute("develop.film.stock", json!({"sha256": stock["sha256"]}))?;
-    client.execute("develop.film.set", json!({"exposure_ev": 0.5}))?;
+    client.execute("develop.film.set", json!({"exposure_ev": 0.5, "diffusion": 25}))?;
     // Film is the last section. Scroll from its heading so the controls
     // and status fit in the shot, even without other slider labels in view.
     show_panel_row(client, panel)?;
@@ -36,11 +36,13 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     check(
         look["stock"]["name"] == "Kodak Portra 400"
             && look["paper"]["name"].as_str().is_some_and(|name| name.contains("Endura"))
-            && look["exposure_ev"] == 0.5,
-        "Film selects the usual paper and edits camera exposure",
+            && look["exposure_ev"] == 0.5
+            && look["diffusion"] == 25.0,
+        "Film selects the usual paper and edits camera exposure and diffusion",
     )?;
     client.execute("film.pack.remove", json!({"id": "starter-1.0.0"}))?;
-    show_panel_row(client, "develop.film.status")?;
+    show_panel_row(client, panel)?;
+    client.call("ui.scroll", json!({"id": panel, "dx": 0, "dy": -2000}))?;
     let missing = client.screenshot("03-film-panel-missing")?;
     check(
         missing["inspect"]["film"]["status"] == "missing" && &missing["inspect"]["film"]["look"] == look,

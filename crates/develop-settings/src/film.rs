@@ -172,8 +172,8 @@ pub struct FilmLook {
     #[serde(default = "hundred", skip_serializing_if = "is_hundred")]
     pub halation: f32,
     /// Diffusion filter strength, `0` (none) to `100`. The model has no
-    /// diffusion filter yet (see the film-model README), so the Film
-    /// panel keeps it at 0 until it does.
+    /// diffusion filter yet (see the film-model README): the Film panel
+    /// saves the value, and the film stage applies it once the model does.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub diffusion: f32,
     /// Grain, percent of the stock's own; 0 is no grain.

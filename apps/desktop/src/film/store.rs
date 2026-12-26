@@ -90,7 +90,8 @@ impl FilmStore {
         dirs.sort_by_key(fs::DirEntry::file_name);
         let mut packs = self.write();
         for dir in dirs {
-            if dir.file_name().to_string_lossy().starts_with('.') {
+            let name = dir.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || pack::is_system_file(&name) {
                 continue;
             }
             let loaded = (|| -> Result<_> {
@@ -495,4 +496,143 @@ fn check_table_conflicts(packs: &BTreeMap<String, Pack>, new_pack: &Pack) -> Res
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pack::tests::{files, folder};
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, FilmStore) {
+        let temp = tempfile::tempdir().unwrap();
+        let store = FilmStore::in_dir(&temp.path().join("data"));
+        (temp, store)
+    }
+
+    fn film_dir(temp: &tempfile::TempDir) -> PathBuf {
+        temp.path().join("data/Film")
+    }
+
+    fn listing(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .map(|dirs| {
+                dirs.map(|dir| dir.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn install_resolve_and_remove() {
+        let (temp, store) = store();
+        let pack = folder(temp.path(), "synthetic-1.0.0", &files("synthetic", "Flat"));
+        store.install(&pack).unwrap();
+        let stock = store.choices(Choice::Stock).pop().expect("a stock");
+        let table = store.choices(Choice::Table).pop().expect("a table");
+        let file = store.resolve(&stock.sha256).expect("installed stock");
+        assert!(file.starts_with(film_dir(&temp)));
+        let table_file = store.resolve(&table.sha256).expect("installed table");
+        assert!(table_file.with_extension("toml").is_file());
+        assert!(store.install(&pack).is_err(), "installing twice");
+
+        store.remove("synthetic-1.0.0").unwrap();
+        assert!(store.resolve(&stock.sha256).is_none());
+        assert!(store.resolve(&table.sha256).is_none());
+        assert!(store.choices(Choice::Stock).is_empty());
+        assert!(listing(&film_dir(&temp)).is_empty());
+        assert!(pack.join("pack.toml").is_file(), "the source is kept");
+    }
+
+    #[test]
+    fn a_failed_install_leaves_nothing() {
+        let (temp, store) = store();
+        let mut bad = files("synthetic", "Flat");
+        bad.insert(
+            "profiles/synthetic.json".to_owned(),
+            b"{\"not\": \"a profile\"}".to_vec(),
+        );
+        let pack = folder(temp.path(), "synthetic-1.0.0", &bad);
+        assert!(store.install(&pack).is_err());
+        assert!(listing(&film_dir(&temp)).is_empty());
+        assert!(store.film_credits().is_empty());
+
+        // A pack whose folder name does not match its id and version.
+        let pack = folder(temp.path(), "renamed", &files("synthetic", "Flat"));
+        assert!(store.install(&pack).is_err());
+        assert!(listing(&film_dir(&temp)).is_empty());
+    }
+
+    #[test]
+    fn remove_stays_inside_the_store() {
+        let (temp, store) = store();
+        let pack = folder(temp.path(), "synthetic-1.0.0", &files("synthetic", "Flat"));
+        store.install(&pack).unwrap();
+        let outside = temp.path().join("data/Keep");
+        fs::create_dir_all(&outside).unwrap();
+        for id in [
+            "../Keep",
+            "..",
+            ".",
+            "",
+            "/",
+            "synthetic-1.0.0/../../Keep",
+            "Keep",
+        ] {
+            assert!(store.remove(id).is_err(), "{id:?}");
+        }
+        assert!(outside.is_dir());
+        assert!(film_dir(&temp).join("synthetic-1.0.0/pack.toml").is_file());
+    }
+
+    #[test]
+    fn duplicate_table_descriptors_must_agree() {
+        let (temp, store) = store();
+        store
+            .install(&folder(temp.path(), "one-1.0.0", &files("one", "Flat")))
+            .unwrap();
+        // The same table bytes with the same descriptor are fine.
+        store
+            .install(&folder(temp.path(), "two-1.0.0", &files("two", "Flat")))
+            .unwrap();
+        assert_eq!(store.choices(Choice::Table).len(), 1);
+        // The same table bytes described differently are refused.
+        let err = store
+            .install(&folder(
+                temp.path(),
+                "three-1.0.0",
+                &files("three", "Other"),
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("conflicting descriptors"), "{err}");
+        assert_eq!(listing(&film_dir(&temp)), ["one-1.0.0", "two-1.0.0"]);
+    }
+
+    #[test]
+    fn finder_files_do_not_drop_installed_packs_at_startup() {
+        let (temp, store) = store();
+        store
+            .install(&folder(
+                temp.path(),
+                "synthetic-1.0.0",
+                &files("synthetic", "Flat"),
+            ))
+            .unwrap();
+        let stock = store.choices(Choice::Stock).pop().unwrap();
+        let film = film_dir(&temp);
+        for junk in [
+            ".DS_Store",
+            "Thumbs.db",
+            "._synthetic-1.0.0",
+            "synthetic-1.0.0/.DS_Store",
+            "synthetic-1.0.0/profiles/._synthetic.json",
+        ] {
+            fs::write(film.join(junk), b"junk").unwrap();
+        }
+        let reloaded = FilmStore::in_dir(&temp.path().join("data"));
+        assert!(reloaded.resolve(&stock.sha256).is_some());
+        assert_eq!(reloaded.film_credits().len(), 1);
+    }
 }

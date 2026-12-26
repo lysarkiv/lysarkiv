@@ -184,7 +184,7 @@ export component FilmPanel inherits VerticalLayout {
                 control: row;
                 enabled: root.enabled && FilmState.enabled && row.adjustable;
             }
-            OptionNote { text: "Diffusion is not available in this model."; }
+            OptionNote { text: "Diffusion is saved with the photo. It shows once the film model has a diffusion filter."; }
             if FilmState.status != "": Text {
                 text: FilmState.status;
                 color: Palette.muted;

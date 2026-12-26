@@ -79,6 +79,14 @@ pub(crate) const CONTROLS: &[Control] = &[
         print: false,
         value: |look| &mut look.halation,
     },
+    Control {
+        range: 6,
+        label: "Diffusion",
+        unit: "%",
+        default: 0.0,
+        print: false,
+        value: |look| &mut look.diffusion,
+    },
 ];
 
 fn model<T: Clone + 'static>(values: impl IntoIterator<Item = T>) -> ModelRc<T> {
