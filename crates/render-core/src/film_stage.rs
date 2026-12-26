@@ -52,7 +52,9 @@ pub struct FilmAdapter {
     resolver: Box<Resolver>,
     plans: Mutex<Vec<(PlanKey, Arc<Plan>)>>,
     /// film-gpu on each device that asked, with the plan it holds.
-    gpus: Mutex<Vec<(wgpu::Device, Arc<Mutex<GpuSlot>>)>>,
+    /// film-gpu per device; the compositor's number tells devices apart
+    /// for renders that stay on the GPU (`FilmGpuRequest::device_id`).
+    gpus: Mutex<Vec<GpuEntry>>,
     /// The device exports use, made on first use (`None`: no GPU).
     own_device: OnceLock<Option<(wgpu::Device, wgpu::Queue)>>,
     /// film-gpu's scratch budget, bytes (`None`: its default).
@@ -76,6 +78,10 @@ struct PlanKey {
     /// The full-size pitch a coarser render matches its grain to.
     preview_of: Option<u64>,
 }
+
+/// A device, the compositor's number for renders that stay on the GPU,
+/// and film-gpu on it.
+type GpuEntry = (wgpu::Device, Option<u64>, Arc<Mutex<GpuSlot>>);
 
 struct GpuSlot {
     film: Option<FilmGpu>,
@@ -273,7 +279,7 @@ impl FilmAdapter {
     /// Where the time of the last film-gpu render on `device` went (timing).
     pub fn gpu_stats(&self, device: &wgpu::Device) -> Option<film_gpu::Stats> {
         let gpus = self.gpus.lock().unwrap_or_else(PoisonError::into_inner);
-        let (_, slot) = gpus.iter().find(|(d, _)| d == device)?;
+        let (_, _, slot) = gpus.iter().find(|(d, _, _)| d == device)?;
         let slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
         slot.film.as_ref().map(FilmGpu::stats)
     }
@@ -281,6 +287,7 @@ impl FilmAdapter {
     fn gpu_slot(
         &self,
         gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
+        device_id: Option<u64>,
     ) -> Result<Arc<Mutex<GpuSlot>>, FilmError> {
         let (device, queue) = match gpu {
             Some((device, queue)) => (device.clone(), queue.clone()),
@@ -291,7 +298,10 @@ impl FilmAdapter {
                 .ok_or_else(|| FilmError::Refused("no GPU adapter".to_owned()))?,
         };
         let mut gpus = self.gpus.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, slot)) = gpus.iter().find(|(d, _)| *d == device) {
+        if let Some((_, _, slot)) = gpus
+            .iter()
+            .find(|(d, id, _)| *d == device && *id == device_id)
+        {
             return Ok(slot.clone());
         }
         let film = FilmGpu::new(device.clone(), queue).map_err(refused)?;
@@ -299,7 +309,7 @@ impl FilmAdapter {
             film: Some(film),
             plan: None,
         }));
-        gpus.push((device, slot.clone()));
+        gpus.push((device, device_id, slot.clone()));
         Ok(slot)
     }
 }
@@ -396,6 +406,7 @@ impl FilmRenderer for FilmAdapter {
     ) -> Result<Vec<f32>, FilmError> {
         self.with_film(
             gpu,
+            None,
             request.key,
             request.pitch_um,
             request.full_pitch_um,
@@ -424,6 +435,7 @@ impl FilmRenderer for FilmAdapter {
         };
         self.with_film(
             Some((device, queue)),
+            Some(request.device_id),
             request.key,
             request.pitch_um,
             request.full_pitch_um,
@@ -447,6 +459,7 @@ impl FilmAdapter {
     fn with_film<T>(
         &self,
         gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
+        device_id: Option<u64>,
         key: u64,
         pitch_um: f64,
         full_pitch_um: f64,
@@ -455,7 +468,7 @@ impl FilmAdapter {
         let plan = self
             .plan(key, pitch_um, full_pitch_um)
             .map_err(FilmError::Failed)?;
-        let slot = self.gpu_slot(gpu)?;
+        let slot = self.gpu_slot(gpu, device_id)?;
         let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
         let plan_key = PlanKey {
             look: key,

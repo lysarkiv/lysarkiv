@@ -48,6 +48,10 @@ pub struct FilmRequest<'a> {
 /// pixels, row by row; the input's alpha is not read, the output's is 1.
 #[derive(Clone, Copy, Debug)]
 pub struct FilmGpuRequest<'a> {
+    /// The compositor's own number, unique in the process: wgpu tells two
+    /// devices of different instances apart only by an id that can be the
+    /// same, and the buffers must stay on their own device.
+    pub device_id: u64,
     pub key: u64,
     pub seed: u32,
     /// The window's scene-linear Rec. 709 RGB, non-negative.
@@ -315,12 +319,14 @@ impl FilmGeometry {
     /// [`FilmGpuRequest`]).
     pub fn gpu_request<'a>(
         &self,
+        device_id: u64,
         input: &'a wgpu::Buffer,
         input_row: usize,
         output: &'a wgpu::Buffer,
         output_row: usize,
     ) -> FilmGpuRequest<'a> {
         FilmGpuRequest {
+            device_id,
             key: self.field.key,
             seed: self.field.seed,
             input,

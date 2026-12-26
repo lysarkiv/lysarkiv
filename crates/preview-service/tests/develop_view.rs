@@ -2913,6 +2913,11 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
         let frame = harness.compose().expect("a draft frame");
         assert_eq!(frame.report.quality, Quality::Draft);
         let draft = compositor.film_stats().expect("a film frame");
+        if stops == 0.0 {
+            // Back where it started: the full-quality output is kept.
+            assert_eq!((draft.draft, draft.reused), (1, true), "{draft:?}");
+            continue;
+        }
         assert!(draft.draft > 1, "{draft:?}");
         assert!(draft.window.0 * draft.window.1 <= DRAFT_PIXELS);
         assert!(draft.window.0 * draft.window.1 * 3 < full.window.0 * full.window.1);

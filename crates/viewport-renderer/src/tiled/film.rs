@@ -629,8 +629,13 @@ impl TiledCompositor {
             encoder.copy_buffer_to_buffer(counter, 0, count, 0, 4);
             self.submit(&mut pending);
         }
-        let request =
-            geometry.gpu_request(input, width as usize * 4, output, output_row as usize / 4);
+        let request = geometry.gpu_request(
+            self.id,
+            input,
+            width as usize * 4,
+            output,
+            output_row as usize / 4,
+        );
         match renderer.render_on_gpu(&self.device, &self.queue, &request) {
             Ok(()) => {}
             Err(FilmError::Refused(_)) => return Ok(None),

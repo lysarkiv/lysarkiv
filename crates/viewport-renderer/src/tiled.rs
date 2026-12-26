@@ -611,6 +611,9 @@ pub struct TiledCompositor {
     film_cache: Mutex<film::FilmCache>,
     /// The film's GPU path, made on first use (`None`: the device cannot).
     film_gpu: std::sync::OnceLock<Option<Mutex<film::FilmGpuPath>>>,
+    /// This compositor's number, unique in the process
+    /// ([`crate::film::FilmGpuRequest::device_id`]).
+    id: u64,
     /// The camera profiles' tables uploaded (#254), most recent last, by
     /// the address of their interned profile.
     profiles: Mutex<Vec<(usize, wgpu::TextureView)>>,
@@ -1117,6 +1120,10 @@ impl TiledCompositor {
             film_stats: Mutex::new(None),
             film_cache: Mutex::new(film::FilmCache::default()),
             film_gpu: std::sync::OnceLock::new(),
+            id: {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
         })
     }
 
