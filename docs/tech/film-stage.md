@@ -100,12 +100,12 @@ Matching the grid keeps grain in the same place. Otherwise it renders
 the new window and keeps it once the source tiles are ready.
 
 The cache is shared across the compositor's visible panes. It keeps at
-most the smaller of 300 MiB and 1/32 of physical RAM (128 MiB if RAM size
+most the smaller of 512 MiB and 1/32 of physical RAM (128 MiB if RAM size
 is unknown). Textures use 8 bytes per pixel, including the Fit base.
-300 MiB holds the Fit base and one 1:1 window on a 5K display (about
-266 MiB), so going back and forth between Fit and 1:1 never renders
-again. On smaller displays it also holds several 1:1 windows. On a 5K
-display, panning back to an earlier 1:1 area renders it again.
+On a 5K display the Fit base and one 1:1 window take about 266 MiB, so
+going back and forth between Fit and 1:1 never renders again, and there
+is room for a second 1:1 window, so panning back to the last 1:1 area
+does not render either.
 It drops least recently used windows first and protects the Fit base
 where it fits. This budget counts only retained film outputs, not the
 renderer and its working buffers. A photo switch, an edit the film

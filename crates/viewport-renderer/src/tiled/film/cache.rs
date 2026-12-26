@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use super::{FilmLook, FilmOutput};
 
 const MIB: u64 = 1024 * 1024;
-const MAX_BYTES: u64 = 300 * MIB;
+const MAX_BYTES: u64 = 512 * MIB;
 const UNKNOWN_RAM_BYTES: u64 = 128 * MIB;
 
 #[derive(Default)]
