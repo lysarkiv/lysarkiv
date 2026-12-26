@@ -34,7 +34,10 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         "the window title names the new archive",
     )?;
     #[cfg(target_os = "macos")]
-    if std::env::var_os("LYSARKIV_CATALOG_NATIVE_SHOTS").or_else(|| std::env::var_os("PHOTO_WORKFLOW_CATALOG_NATIVE_SHOTS")).is_some() {
+    if std::env::var_os("LYSARKIV_CATALOG_NATIVE_SHOTS")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_CATALOG_NATIVE_SHOTS"))
+        .is_some()
+    {
         native_shots(demo, &shot["inspect"]["catalog"])?;
     }
     check(

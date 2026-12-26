@@ -306,7 +306,7 @@ impl fmt::Display for PresetError {
         match self {
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Malformed(reason) => write!(formatter, "not a valid preset: {reason}"),
-            Self::NotAPreset => write!(formatter, "not a Photo Workflow Lab preset"),
+            Self::NotAPreset => write!(formatter, "not a Lysarkiv preset"),
             Self::NewerFormat { found, supported } => write!(
                 formatter,
                 "preset format {found} is newer than this version reads ({supported})"

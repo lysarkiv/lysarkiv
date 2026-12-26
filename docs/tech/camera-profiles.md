@@ -14,7 +14,7 @@ and Lightroom Classic's own,
 `…/Adobe Lightroom Classic.app/Contents/Resources/CameraProfiles`) are
 read in place only when **Settings › Profiles › Also read Adobe's
 profile folders in place** is on (`profiles.adobe_folders`, off by
-default); `PWL_CAMERA_PROFILE_DIRS` (colon-separated) replaces them (the
+default); `LYSARKIV_CAMERA_PROFILE_DIRS` (colon-separated) replaces them (the
 control demo and tests point it at synthetic profiles). Everything follows Adobe's
 public DNG specification 1.7.1.0 (chapter 6, "Mapping Camera Color Space
 to CIE XYZ Space", and the profile tags), clean room: no other raw

@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::dcp::{self, DcpError, MAX_DCP_BYTES};
 
 /// Folders to search instead of the default ones, separated by `:`.
-pub const ENV_DIRS: &str = "PWL_CAMERA_PROFILE_DIRS";
+pub const ENV_DIRS: &str = "LYSARKIV_CAMERA_PROFILE_DIRS";
 /// How long a choice found missing stays missing before it is looked for
 /// again.
 pub const MISSING_RECHECK: Duration = Duration::from_secs(2);
@@ -142,7 +142,9 @@ pub fn camera_model(make: &str, model: &str) -> String {
 /// The default folders: [`ENV_DIRS`] when set, else Adobe's
 /// ([`adobe_dirs`]) while reading them in place is on, else none.
 pub fn default_dirs() -> Vec<PathBuf> {
-    if let Some(value) = std::env::var_os(ENV_DIRS) {
+    if let Some(value) =
+        std::env::var_os(ENV_DIRS).or_else(|| std::env::var_os("PWL_CAMERA_PROFILE_DIRS"))
+    {
         return std::env::split_paths(&value)
             .filter(|path| !path.as_os_str().is_empty())
             .collect();

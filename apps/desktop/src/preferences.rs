@@ -1016,7 +1016,7 @@ pub fn install(
             "Read Adobe's Profile Folders",
             "Whether Adobe's camera profile folders (Camera Raw's and Lightroom Classic's) are \
              also read in place (#368), remembered app-wide; off by default, so only profiles \
-             imported into the app's profile store are used. PWL_CAMERA_PROFILE_DIRS, when \
+             imported into the app's profile store are used. LYSARKIV_CAMERA_PROFILE_DIRS, when \
              set, still replaces them.",
         )
         .param(ParamSpec::optional(

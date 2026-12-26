@@ -147,6 +147,8 @@ data root. This also bypasses the macOS rename migration. The desktop
 and developer tools prefer `LYSARKIV_*` variables and still accept the
 matching `PHOTO_WORKFLOW_*` names for existing scripts.
 
+The bundle identifier is `io.github.lysarkiv.lysarkiv`.
+
 The bundle holds, besides the app:
 
 - `Contents/Resources/AppIcon.icns`, the Finder and Dock icon. The packager

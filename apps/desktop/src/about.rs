@@ -210,7 +210,8 @@ fn show(app: &AppWindow, editor: &Weak<Editor>, page: Option<AboutPage>) -> Resu
     let window = AboutWindow::new().map_err(|error| error.to_string())?;
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_build(
-        option_env!("PWL_BUILD_GIT_HASH")
+        option_env!("LYSARKIV_BUILD_GIT_HASH")
+            .or(option_env!("PWL_BUILD_GIT_HASH"))
             .filter(|hash| !hash.is_empty() && *hash != "unknown")
             .unwrap_or("development")
             .into(),

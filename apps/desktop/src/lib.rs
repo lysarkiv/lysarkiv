@@ -279,13 +279,13 @@ Every menu item and key runs a command with a stable id and JSON
 parameters (develop.set, cull.flag, view.zoom, ...); --commands prints them
 all, with their parameters, menus and keys, as JSON.
 
---control DIR (or PHOTO_WORKFLOW_CONTROL=DIR) opens a control channel for
+--control DIR (or LYSARKIV_CONTROL=DIR) opens a control channel for
 scripts and agents: JSON lines on a loopback port, written with a token to
 DIR/control.json. It runs commands, lists widgets and clicks or drags them
 by id, reports render status and timings, and saves settled screenshots
 rendered in-process to DIR. It is off unless asked for, and the app bundle
 never opens it. `cargo xtask control-demo` shows it in use. With it,
-PHOTO_WORKFLOW_TRASH_DIR=DIR makes Move to Trash move files into DIR
+LYSARKIV_TRASH_DIR=DIR makes Move to Trash move files into DIR
 instead of the Trash.";
 
 #[derive(Debug, PartialEq, Eq)]

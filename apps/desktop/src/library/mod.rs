@@ -3942,6 +3942,9 @@ fn count_label(count: usize, noun: &str) -> String {
 /// The thumbnail cache directory for the default catalog: the platform's
 /// cache location, never next to originals.
 pub fn default_cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = develop_settings::presets::user_data_dir_override() {
+        return Some(dir.join("Cache"));
+    }
     let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     if cfg!(target_os = "macos") {
         env("HOME").map(|home| PathBuf::from(home).join("Library/Caches/Lysarkiv"))
@@ -4017,7 +4020,10 @@ mod tests {
             explicit.cache_dir,
             Path::new("/tmp/test/catalog.sqlite3.cache")
         );
-        if cfg!(target_os = "macos") && std::env::var_os("HOME").is_some() {
+        if let Some(root) = develop_settings::presets::user_data_dir_override() {
+            let default = library_paths(None, Some(PathBuf::from("/c.sqlite3"))).expect("default");
+            assert_eq!(default.cache_dir, root.join("Cache"));
+        } else if cfg!(target_os = "macos") && std::env::var_os("HOME").is_some() {
             let default = library_paths(None, Some(PathBuf::from("/c.sqlite3"))).expect("default");
             assert!(default.cache_dir.ends_with("Library/Caches/Lysarkiv"));
         }
