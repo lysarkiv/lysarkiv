@@ -521,7 +521,7 @@ pub const PROFILE_HEADING: &str = "profile";
 
 /// The Develop panel's headings, in order: the histogram (#144) and the
 /// presets (#188), which have no controls, then the controls' sections and
-/// groups, then the camera profile (#254), whose menu is no control.
+/// groups, then Profile and Film, followed by the nested disclosures.
 pub fn panel_headings() -> Vec<PanelHeading> {
     let mut headings = vec![
         PanelHeading {
@@ -545,12 +545,12 @@ pub fn panel_headings() -> Vec<PanelHeading> {
     }
     headings.extend([
         PanelHeading {
-            id: FILM_HEADING.to_owned(),
-            label: "Film",
-        },
-        PanelHeading {
             id: PROFILE_HEADING.to_owned(),
             label: "Profile",
+        },
+        PanelHeading {
+            id: FILM_HEADING.to_owned(),
+            label: "Film",
         },
         PanelHeading {
             id: FILM_PREVIEWS.to_owned(),
@@ -1998,7 +1998,9 @@ mod tests {
                 ("color_grading", "Colour Grading"),
                 ("calibration", "Calibration"),
                 ("profile", "Profile"),
+                ("film", "Film"),
                 // The disclosures (#172, #189): no heading rows.
+                ("film_previews", "Film previews"),
                 ("presence_detail", "Presence Detail"),
                 ("lens_vignetting", "Lens Vignetting"),
                 ("lens_defringe", "Lens Defringe"),

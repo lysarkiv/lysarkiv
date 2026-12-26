@@ -325,8 +325,7 @@ const LAYOUT_VERSION: u32 = 2;
 /// (#249) too, whose headings name the bands and primaries changed while
 /// collapsed, and Colour Grading (#267), whose heading names its tinted
 /// ranges. And the camera Profile
-/// (#254), last in the panel, whose heading names the photo's profile
-/// while collapsed.
+/// (#254), whose heading names the photo's profile while collapsed.
 pub const COLLAPSED_BY_DEFAULT: [&str; 17] = [
     crate::edits::LUTS_HEADING,
     FILM_HEADING,

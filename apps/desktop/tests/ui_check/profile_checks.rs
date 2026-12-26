@@ -35,8 +35,7 @@ fn the_profile_section_chooses_a_camera_profile_and_names_it_while_collapsed() {
     };
     ui.render();
 
-    // Collapsed at first, the last heading, and without a profile nothing
-    // is said.
+    // Collapsed at first, and without a profile nothing is said.
     let heading = scroll_panel_to(&mut ui, "develop.section.profile").to_json();
     assert_eq!(heading["expanded"], false, "{heading}");
     let headings = crate::edits::panel_headings();

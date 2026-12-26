@@ -11,9 +11,7 @@ use std::rc::Rc;
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, Model, VecModel};
 
-use crate::edits::{
-    FILM_HEADING, LUTS_HEADING, PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings,
-};
+use crate::edits::{FILM_HEADING, LUTS_HEADING, PRESETS_HEADING, PanelHeading, panel_headings};
 use crate::{AppWindow, FilmState, PanelLayoutState, PanelSection};
 
 pub const HISTOGRAM: &str = "histogram";
@@ -21,7 +19,7 @@ pub const HISTOGRAM: &str = "histogram";
 pub(crate) const OLD_LUT: &str = "lut";
 
 /// The sections the panel lists, in their default order: Presets, each
-/// control section, then Profile (the headings from Presets to Profile).
+/// control section, then Profile and Film. Nested disclosures aren't sections.
 pub fn sections() -> Vec<PanelHeading> {
     let headings = panel_headings();
     let first = headings
@@ -30,7 +28,7 @@ pub fn sections() -> Vec<PanelHeading> {
         .unwrap_or_default();
     let last = headings
         .iter()
-        .position(|heading| heading.id == PROFILE_HEADING)
+        .position(|heading| heading.id == FILM_HEADING)
         .unwrap_or(headings.len().saturating_sub(1));
     headings[first..=last].to_vec()
 }
@@ -292,35 +290,41 @@ pub fn inspect(app: &AppWindow) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::edits::PROFILE_HEADING;
 
     fn ids() -> Vec<String> {
         sections().into_iter().map(|section| section.id).collect()
     }
 
     #[test]
-    fn sections_run_from_presets_to_profile_without_the_histogram_or_disclosures() {
+    fn sections_run_from_presets_to_film_without_the_histogram_or_disclosures() {
         let ids = ids();
         assert_eq!(ids.first().map(String::as_str), Some(PRESETS_HEADING));
-        assert_eq!(ids.last().map(String::as_str), Some(PROFILE_HEADING));
+        assert!(ids.ends_with(&[
+            "calibration".to_owned(),
+            PROFILE_HEADING.to_owned(),
+            FILM_HEADING.to_owned(),
+        ]));
         assert!(ids.contains(&"light".to_owned()));
         assert!(!ids.contains(&"histogram".to_owned()));
         assert!(!ids.contains(&crate::edits::PRESENCE_DETAIL.to_owned()));
+        assert!(!ids.contains(&crate::edits::FILM_PREVIEWS.to_owned()));
     }
 
     #[test]
     fn moving_and_hiding_round_trip_and_the_default_writes_nothing() {
         let mut layout = PanelLayout::default();
         assert_eq!(layout.arranged(), ids());
-        assert!(layout.move_to(PROFILE_HEADING, 0));
+        assert!(layout.move_to(FILM_HEADING, 0));
         assert!(layout.set_shown("effects", false));
-        assert_eq!(layout.arranged()[0], PROFILE_HEADING);
+        assert_eq!(layout.arranged()[0], FILM_HEADING);
         assert!(!layout.shown_sections().contains(&"effects".to_owned()));
         let read = PanelLayout::parse(&layout.order_text(), &layout.hidden_text());
         assert_eq!(read, layout);
         assert_eq!(read.hidden_text(), "effects");
 
         // Moving it back is the default order again: nothing to keep.
-        assert!(layout.move_to(PROFILE_HEADING, usize::MAX));
+        assert!(layout.move_to(FILM_HEADING, usize::MAX));
         assert!(layout.set_shown("effects", true));
         assert!(layout.is_default());
         assert_eq!(layout.order_text(), "");
@@ -407,10 +411,11 @@ mod tests {
         let arranged = layout.arranged();
         assert_eq!(arranged.len(), all.len());
         assert!(!arranged.contains(&"gone".to_owned()));
-        // Profile follows Calibration, the section before it by default.
-        let before = &all[all.len() - 2];
-        let at = arranged.iter().position(|id| id == before).unwrap();
-        assert_eq!(&arranged[at + 1], all.last().unwrap());
+        let at = arranged
+            .iter()
+            .position(|id| id == PROFILE_HEADING)
+            .unwrap();
+        assert_eq!(arranged[at + 1], FILM_HEADING);
         assert_eq!(layout.hidden_text(), "light");
     }
 }
