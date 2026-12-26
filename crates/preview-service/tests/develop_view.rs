@@ -2737,6 +2737,13 @@ fn a_spot_moved_mid_glide_lands_like_the_jump_and_reruns_only_its_tiles() {
     eased.view.shutdown();
 }
 
+/// The film renderer is one per process: the film tests take turns.
+fn film_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// A stand-in film (#479) that reads its whole margin: each pixel mixes
 /// the input `reach` pixels away on each side (clamped to the window), and
 /// "grain" hashed from frame positions.
@@ -2796,6 +2803,7 @@ impl viewport_renderer::film::FilmRenderer for ReachingFilm {
 #[test]
 fn a_zoomed_film_reads_its_margin_from_tiles_at_every_pan() {
     use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
     let Some(compositor) = compositor() else {
         eprintln!("skipping: no GPU adapter");
         return;
@@ -2872,6 +2880,7 @@ fn a_zoomed_film_reads_its_margin_from_tiles_at_every_pan() {
 fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     use preview_service::develop::SETTLE_DELAY;
     use viewport_renderer::film::{DRAFT_PIXELS, install_film_renderer};
+    let _turn = film_turn();
     let Some(compositor) = compositor() else {
         eprintln!("skipping: no GPU adapter");
         return;

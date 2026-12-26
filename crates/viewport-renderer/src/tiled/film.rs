@@ -8,8 +8,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wgpu::util::DeviceExt;
-
 use super::{
     ComposeView, DrawPlacement, LETTERBOX, ReferencePlane, TileDraw, TiledCompositor,
     reference_linear,
@@ -231,7 +229,101 @@ fn after_film_view(view: &ComposeView) -> ComposeView {
     }
 }
 
+/// Threads for the film's CPU-side copies: a 13-megapixel window has
+/// 200 MB to convert each way.
+fn copy_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
 impl TiledCompositor {
+    /// Reads back the pass before the film (RGBA32F) as the film's RGB
+    /// input, with the number of pixels no plane covered (alpha 0), in row
+    /// bands on several threads straight from the mapped buffer.
+    fn read_film_input(&self, pass: &wgpu::Texture) -> Result<(Vec<f32>, usize), RenderError> {
+        let (width, height) = (pass.width() as usize, pass.height() as usize);
+        self.with_mapped_texture(pass, 16, |mapped, padded| {
+            let mut rgb = vec![0.0_f32; width * height * 3];
+            let band = height.div_ceil(copy_threads()).max(1);
+            let uncovered = std::thread::scope(|scope| {
+                let workers: Vec<_> = rgb
+                    .chunks_mut(band * width * 3)
+                    .enumerate()
+                    .map(|(index, out)| {
+                        scope.spawn(move || {
+                            let mut uncovered = 0;
+                            for (y, out) in (index * band..).zip(out.chunks_exact_mut(width * 3)) {
+                                let row = &mapped[y * padded..y * padded + width * 16];
+                                let texels = bytemuck::cast_slice::<u8, f32>(row).chunks_exact(4);
+                                for (texel, out) in texels.zip(out.chunks_exact_mut(3)) {
+                                    out.copy_from_slice(&texel[..3]);
+                                    // The pass writes alpha 1 wherever a
+                                    // plane covers the pixel.
+                                    uncovered += usize::from(texel[3] == 0.0);
+                                }
+                            }
+                            uncovered
+                        })
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .map(|worker| worker.join().expect("film input band"))
+                    .sum()
+            });
+            (rgb, uncovered)
+        })
+    }
+
+    /// Uploads the film's RGB output as an RGBA32F plane, each row band
+    /// converted and written on its own thread.
+    fn upload_film_output(&self, rgb: &[f32], width: usize, height: usize) -> wgpu::TextureView {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("film output"),
+            size: wgpu::Extent3d {
+                width: width as u32,
+                height: height as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        in_bands(height, copy_threads(), |rows| {
+            let texels: Vec<f32> = rgb[rows.start * width * 3..rows.end * width * 3]
+                .chunks_exact(3)
+                .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 1.0])
+                .collect();
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: rows.start as u32,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(&texels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width as u32 * 16),
+                    rows_per_image: Some(rows.len() as u32),
+                },
+                wgpu::Extent3d {
+                    width: width as u32,
+                    height: rows.len() as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+            Vec::<()>::new()
+        });
+        texture.create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
     /// How the last frame with a film look went.
     pub fn film_stats(&self) -> Option<FilmStats> {
         *self
@@ -274,15 +366,8 @@ impl TiledCompositor {
                 false,
                 Some(FilmPass::Before),
             )?;
-            let rgba = self.read_texture(&pass, 16)?;
+            let (rgb, uncovered) = self.read_film_input(&pass)?;
             drop(pass);
-            let texels = bytemuck::cast_slice::<u8, f32>(&rgba).chunks_exact(4);
-            // The pass writes alpha 1 wherever a plane covers the pixel.
-            let uncovered = texels.clone().filter(|texel| texel[3] == 0.0).count();
-            let rgb: Vec<f32> = texels
-                .flat_map(|texel| [texel[0], texel[1], texel[2]])
-                .collect();
-            drop(rgba);
             let read = Instant::now();
             before = read - started;
             let (output, path) = match render_film(
@@ -298,33 +383,8 @@ impl TiledCompositor {
                 }
             };
             drop(rgb);
-            let texels: Vec<f32> = output
-                .chunks_exact(3)
-                .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 1.0])
-                .collect();
+            let plane = self.upload_film_output(&output, geometry.window[2], geometry.window[3]);
             drop(output);
-            let plane = self
-                .device
-                .create_texture_with_data(
-                    &self.queue,
-                    &wgpu::TextureDescriptor {
-                        label: Some("film output"),
-                        size: wgpu::Extent3d {
-                            width: geometry.window[2] as u32,
-                            height: geometry.window[3] as u32,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba32Float,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
-                    },
-                    wgpu::util::TextureDataOrder::LayerMajor,
-                    bytemuck::cast_slice(&texels),
-                )
-                .create_view(&wgpu::TextureViewDescriptor::default());
             film = read.elapsed();
             *cache = Some(FilmCache {
                 input,
