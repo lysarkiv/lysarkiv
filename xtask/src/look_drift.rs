@@ -159,7 +159,7 @@ fn install_film_stage() {
 /// Endura through Arctic 2026, from the starter pack, at the stock's own
 /// settings with a little more exposure. Without its data (`FILM_PACKS`)
 /// it renders as the typical recipe, and the row says why.
-fn film_look() -> FilmLook {
+pub(crate) fn film_look() -> FilmLook {
     FilmLook {
         exposure_ev: 0.3,
         ..FilmLook::new(

@@ -2,7 +2,8 @@ use super::*;
 
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     let client = demo.client.as_mut().expect("connected demo");
-    film_look(client)
+    film_look(client)?;
+    film_render(client, &demo.dir.join("film"), demo.only)
 }
 
 /// A film look (#478) is a group of its own: Copy Settings and Save
@@ -39,4 +40,110 @@ fn film_look(client: &mut Client) -> Result<(), Box<dyn Error>> {
         "Cancel closes the Save Preset dialog",
     )?;
     Ok(())
+}
+
+/// The film stage (#479): a preset carrying the starter pack's Portra 400
+/// look (the look-drift film recipe's) is imported and applied, as the
+/// Film panel (#481) will do. With the pack in `FILM_PACKS` the preview and
+/// the export show the film; without it the export is unchanged (the look
+/// says its data is missing) and undo returns to the photo without it.
+fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<dyn Error>> {
+    const NAME: &str = "Film Demo Portra 400";
+    const EDGE: &str = "1024";
+    let packs = std::env::var_os("FILM_PACKS").is_some_and(|packs| !packs.is_empty());
+    // Run alone (`--only film-look`), the app starts in the grid.
+    if alone {
+        client.execute("library.open", json!({}))?;
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
+    }
+    std::fs::create_dir_all(dir)?;
+    let file = dir.join("film-demo.json");
+    let adjustments = develop_settings::Adjustments {
+        film: Some(crate::look_drift::film_look()),
+        ..develop_settings::Adjustments::default()
+    };
+    std::fs::write(
+        &file,
+        develop_settings::presets::Preset::from_parts(
+            NAME,
+            &[],
+            &[develop_settings::Section::Film],
+            &adjustments,
+        )
+        .encode(),
+    )?;
+    client.execute("view.zoom", json!({ "preset": "fit" }))?;
+    // After the export, so both screenshots show its notice.
+    let plain = export_once(client, &dir.join("before"), EDGE)?;
+    let before = client.screenshot("03-film-before")?;
+    client.execute("develop.preset.import", json!({ "path": file }))?;
+    client.execute("develop.preset.apply", json!({ "name": NAME }))?;
+    let after = client.screenshot(if packs {
+        "03-film-after"
+    } else {
+        "03-film-missing"
+    })?;
+    let preview = changed_share(&before, &after)?;
+    let filmed = export_once(client, &dir.join("after"), EDGE)?;
+    let (top, bottom) = band_changed(&plain, &filmed)?;
+    let (darker_top, darker_bottom) = band_difference(&plain, &filmed)?;
+    eprintln!(
+        "film: export pixels changed {:.0} % (top) {:.0} % (bottom), {darker_top:.1} and \
+         {darker_bottom:.1} darker; preview pixels changed {:.0} %",
+        top * 100.0,
+        bottom * 100.0,
+        preview * 100.0
+    );
+    if packs {
+        check(
+            top > 0.5 && bottom > 0.5,
+            "the export shows the film look",
+        )?;
+        check(
+            preview > 0.3,
+            "the preview shows the film look",
+        )?;
+    } else {
+        check(
+            plain == filmed,
+            "without its data the film look leaves the export alone",
+        )?;
+        check(
+            preview < 0.3,
+            "without its data the film look leaves the preview alone",
+        )?;
+    }
+    client.execute("edit.undo", json!({}))?;
+    let undone = export_once(client, &dir.join("undone"), EDGE)?;
+    check(undone == plain, "undo returns to the export without the film")?;
+    Ok(())
+}
+
+/// The share of pixels that differ between two screenshots.
+fn changed_share(before: &Value, after: &Value) -> Result<f64, Box<dyn Error>> {
+    let load = |shot: &Value| -> Result<(png::OutputInfo, Vec<u8>), Box<dyn Error>> {
+        let path = shot["path"].as_str().ok_or("the screenshot has no path")?;
+        let mut reader = png::Decoder::new(BufReader::new(File::open(path)?)).read_info()?;
+        let mut pixels = vec![
+            0;
+            reader
+                .output_buffer_size()
+                .ok_or("the screenshot is too large")?
+        ];
+        let info = reader.next_frame(&mut pixels)?;
+        pixels.truncate(info.buffer_size());
+        Ok((info, pixels))
+    };
+    let ((info, before), (other, after)) = (load(before)?, load(after)?);
+    check(
+        (info.width, info.height, info.color_type) == (other.width, other.height, other.color_type),
+        "the screenshots have the same size",
+    )?;
+    let channels = info.color_type.samples();
+    let changed = before
+        .chunks_exact(channels)
+        .zip(after.chunks_exact(channels))
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2))
+        .count();
+    Ok(changed as f64 / (f64::from(info.width) * f64::from(info.height)).max(1.0))
 }

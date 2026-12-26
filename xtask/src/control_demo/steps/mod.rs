@@ -64,6 +64,16 @@ pub(super) struct LaunchContext<'a> {
     pub(super) reference: Option<&'a (PathBuf, PathBuf)>,
 }
 
+/// The film packs the app sees: the folder `FILM_PACKS` names, or an
+/// empty one in the demo's folder (so a film look says its data is
+/// missing).
+fn film_packs(dir: &Path) -> PathBuf {
+    std::env::var_os("FILM_PACKS")
+        .filter(|packs| !packs.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.join("film-packs"))
+}
+
 impl LaunchContext<'_> {
     fn primary(&self) -> Result<App, Box<dyn Error>> {
         self.launch(
@@ -103,6 +113,8 @@ impl LaunchContext<'_> {
             .env("PHOTO_WORKFLOW_PREFERENCES", self.dir.join("preferences"))
             // Move to Trash moves into the demo's folder, never the user's Trash (#316).
             .env("PHOTO_WORKFLOW_TRASH_DIR", self.dir.join("trash"))
+            // Film packs from `FILM_PACKS`, never the user's (#479).
+            .env("PHOTO_WORKFLOW_FILM_PACKS", film_packs(self.dir))
             .stdout(Stdio::null())
             .stderr(File::create(&log)?)
             .spawn()?;
