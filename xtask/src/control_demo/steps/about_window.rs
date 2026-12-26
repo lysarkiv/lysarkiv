@@ -4,6 +4,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     let client = demo.client.as_mut().expect("connected demo");
     let pack = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK");
     if let Some(path) = &pack {
+        let path = path.to_str().ok_or("The film pack path is not UTF-8")?;
         client.execute("film.pack.install", json!({ "path": path }))?;
     }
     for theme in ["graphite", "warm"] {
