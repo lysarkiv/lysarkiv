@@ -609,6 +609,9 @@ pub fn develop(
             .flatten();
     }
     app.global::<LibraryState>().set_active(false);
+    // Back in Develop on the same photo, nothing else restarts the Film
+    // panel's previews.
+    editor.film_previews.kick();
     // An open photo whose original went offline or came back opens again
     // (#227 step 3).
     if editor.photo().as_deref() != Some(path)

@@ -765,6 +765,9 @@ impl Host {
         if crate::presets::import_busy(&self.editor) {
             waiting.push("Import Presets… (reading or writing presets)".to_string());
         }
+        if self.editor.film_previews.busy() {
+            waiting.push("the Film panel's stock previews".to_string());
+        }
         // A closing section's rows still show until it is shut (#264).
         if crate::motion::sections_moving(app) {
             waiting.push("the Develop panel's sections to finish moving".to_string());
