@@ -71,3 +71,4 @@ their menus and keys, as JSON.
   - <a name="command-line"></a>[Command line](guide/help-and-the-command-line.md#command-line)
 - <a name="keyboard-shortcuts"></a>[Keyboard shortcuts](guide/keyboard-shortcuts.md#keyboard-shortcuts)
 - <a name="menus"></a>[Menus](guide/menus.md#menus)
+- <a name="about-lysarkiv"></a>[About Lysarkiv](guide/about.md#about-lysarkiv)

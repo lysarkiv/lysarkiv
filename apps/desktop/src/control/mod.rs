@@ -549,8 +549,28 @@ impl Host {
                 Ok(Answer::Now(crate::layout::inspect(app)))
             }
             "ui.settings_shortcut" => Ok(Answer::Now(json!({
-                "handled": crate::preferences::native_menu::shortcut()?,
+                "handled": crate::about::native_menu::settings_shortcut()?,
             }))),
+            "ui.about_menu" => {
+                crate::about::native_menu::open_about()?;
+                Ok(Answer::Now(json!({})))
+            }
+            "ui.about_screenshot" => {
+                let name = file_name(text("name").ok_or("ui.about_screenshot needs a `name`")?)?;
+                let path = self.dir.join(name);
+                let about = crate::about::window().ok_or("About is not open")?;
+                let frame = about
+                    .window()
+                    .take_snapshot()
+                    .map_err(|error| format!("About snapshot failed: {error}"))?;
+                write_png(&path, &frame).map_err(|error| format!("{}: {error}", path.display()))?;
+                Ok(Answer::Now(json!({
+                    "path": path,
+                    "width": frame.width(),
+                    "height": frame.height(),
+                    "about": crate::about::inspect(),
+                })))
+            }
             "ui.theme" => {
                 crate::appearance::set(&self.editor.commands, text("name"), text("accent"))?;
                 Ok(Answer::Now(self.appearance(app)))
@@ -839,6 +859,7 @@ impl Host {
                 &app.get_status_label(),
             ),
             "message": self.editor.message(),
+            "about": crate::about::inspect(),
         });
         inspect::diagnostics::add(&mut inspected, self, app);
         inspect::develop::add(&mut inspected, self, app, in_develop);

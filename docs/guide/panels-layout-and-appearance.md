@@ -11,7 +11,7 @@ panel and the filmstrip.
 - Drag the edge of the side panel or the filmstrip to resize it.
 - The Library, Compare, the Loupe and Develop each remember their own
   panels and sizes, next to the archive.
-- **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) shows Settings in the
+- **Lysarkiv ▸ Settings…** (**Cmd-,**) shows Settings in the
   main window, over the view you were in. **Esc**, **Done** or **Cmd-,**
   again goes back to exactly where you were. The list on the left goes to
   each section, and each option's explanation sits under it. Its

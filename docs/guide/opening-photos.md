@@ -40,7 +40,7 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   - Develop and the Loupe remember the zoom and where you were in the
     photo. A different photo, or one whose shape changed through
     cropping or rotation, opens at Fit.
-  - **Photo Workflow Lab ▸ Settings…** (**Cmd-,**) has an **At Launch**
+  - **Lysarkiv ▸ Settings…** (**Cmd-,**) has an **At Launch**
     section. **Show the import screen** opens **File ▸ Import Photos…**
     at launch instead; **Reopen where I left off** is the default.
     The choice applies to every archive.

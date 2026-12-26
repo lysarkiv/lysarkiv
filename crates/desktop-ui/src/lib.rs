@@ -5,6 +5,11 @@
 #[cfg(not(test))]
 slint::include_modules!();
 
+#[cfg(not(test))]
+pub mod about {
+    include!(concat!(env!("OUT_DIR"), "/about.rs"));
+}
+
 /// The generated icon manifest, for checking that only used icons are embedded.
 pub const ICONS_SOURCE: &str = include_str!(concat!(env!("OUT_DIR"), "/icons/icons.slint"));
 

@@ -124,7 +124,7 @@ fn settings_is_a_view_in_the_main_window_and_goes_back_to_where_you_were() {
 
     // Settings… opens it in the main window, over the view; it isn't a
     // view of its own in the switcher.
-    let (at, _) = menu_item(&mut ui, "Photo Workflow Lab", "Settings…");
+    let (at, _) = menu_item(&mut ui, "Lysarkiv", "Settings…");
     ui.click(at.x, at.y);
     ui.render();
     assert_eq!(preferences::inspect()["visible"], true);

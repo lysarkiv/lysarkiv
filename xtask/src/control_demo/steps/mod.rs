@@ -156,6 +156,7 @@ macro_rules! registry {
 registry! {
     primary {
         library: ("", Library, ["panels"]);
+        about_window: ("about_window", Library, ["about"]);
         catalogs: ("catalogs", None, ["catalogs"]);
         info: ("info", Library, []);
         metadata_fresh: ("metadata fresh", Library, ["metadata-fresh"]);

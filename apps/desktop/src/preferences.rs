@@ -26,7 +26,6 @@ const METADATA_BROWSER: &str = "library.metadata";
 const ADOBE_PROFILE_FOLDERS: &str = "profiles.adobe_folders";
 
 pub mod accent_picker;
-pub(crate) mod native_menu;
 
 thread_local! {
     /// The window Settings shows in (#423), for [`inspect`] and
@@ -787,7 +786,7 @@ pub fn install(
             "Show app-wide preferences in the main window, over the view, or go back to the \
              view as it was (#423).",
         )
-        .menu("Photo Workflow Lab")
+        .menu("Lysarkiv")
         .param(ParamSpec::optional(
             "shown",
             ParamKind::Bool,
@@ -1060,7 +1059,6 @@ pub fn install(
             Ok(())
         },
     );
-    native_menu::install(app);
     can_save_layout
 }
 

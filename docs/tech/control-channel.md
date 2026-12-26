@@ -283,6 +283,8 @@ See [Inspecting app state](control-inspect.md) for field details.
 | `ui.settle` | {timeout_ms?}: waits until the Library is idle, no export runs, the Develop panel's sections have finished opening or closing and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect. |
 | `ui.screenshot` | {name?, settle?, timeout_ms?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png. |
 | `ui.settings_shortcut` | Sends Cmd-, through the macOS native menu; returns whether its key equivalent was handled. |
+| `ui.about_menu` | Selects About Lysarkiv from the macOS native application menu. |
+| `ui.about_screenshot` | {name}: captures the open About window in-process and saves DIR/name.png. |
 | `ui.theme` | {name?, accent?}: shows the app in a colour theme, graphite or warm, and an accent (theme, a swatch or #rrggbb), as Settings › Appearance does (the commands `appearance.theme` and `appearance.accent`); returns the active theme, accent and surround. |
 | `ui.layout` | {pane?, size?}: sets the view's side panel width or filmstrip height in logical px, as dragging its splitter does (the command `view.pane_size`; without size, its default); returns ui.inspect's layout, whose panes have each size and its bounds (#160). |
 | `window.resize` | {width, height}: asks for this window size in logical px; the window system applies it (and may shrink it) shortly after, as `ui.inspect`'s `window` shows. |

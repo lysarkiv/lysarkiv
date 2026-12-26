@@ -476,6 +476,7 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
 /// introspection, and checked against the menu by a test.
 const MENU_KEYS: &[KeyBinding] = &[
     key("menu", "Control + \",\"", "app.settings", ""),
+    key("menu", "Control + \"q\"", "app.quit", ""),
     key("menu", "Control + Shift + I", "library.import.open", ""),
     key("menu", "Control + N", "library.collection.new", ""),
     key("menu", "Control + K", "library.keyword.assign", ""),

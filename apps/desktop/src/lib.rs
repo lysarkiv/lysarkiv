@@ -1,3 +1,4 @@
+pub mod about;
 pub mod appearance;
 pub mod browse;
 pub mod camera_profile;
@@ -81,7 +82,7 @@ ProRAW; cameras outside the reviewed fixtures open with a
 X3F, film-scanner NEFs, Canon sRAW) say why. When no path is given, the app
 reopens where the last session left off (the view, the source and its
 filter, the selection and the grid's scroll, kept in ARCHIVE_PATH.session);
-Photo Workflow Lab > Settings… > At Launch > Show the import screen opens File > Import Photos…
+Lysarkiv > Settings… > At Launch > Show the import screen opens File > Import Photos…
 instead. A source that is gone or offline gives way to All Photos. Without a
 session, a source-checkout run on the default archive, without --catalog,
 opens the reviewed Pentax K10D PEF fixture;
@@ -201,7 +202,7 @@ or hide the Info panel, the photo's read-only metadata: beside the grid
 (hidden at first), or the Loupe's side panel. In the Loupe and Develop, I
 (View > Info Overlay) cycles a few lines of it over the photo: Off, Info 1,
 Info 2, chosen in Settings > Info Overlay. The Library, Compare, the Loupe and Develop each remember their own
-panels, in ARCHIVE_PATH.layout. Photo Workflow Lab > Settings… (Cmd-,) keeps
+panels, in ARCHIVE_PATH.layout. Lysarkiv > Settings… (Cmd-,) keeps
 Appearance, Larger Text, At Launch and the Info Overlay app-wide in Application Support's
 Photo Workflow Lab/preferences file.
 
@@ -453,6 +454,7 @@ pub fn install_library(
     camera_profile::store::install(app, editor);
     migrate::install(app, editor, library);
     help::install(app, &editor.commands);
+    about::install(app, &editor.commands);
     let catalogs = catalogs::install(app, editor, library);
     Installed {
         export,

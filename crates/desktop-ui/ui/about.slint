@@ -1,0 +1,148 @@
+import { ScrollView, VerticalBox } from "std-widgets.slint";
+import { Button } from "button.slint";
+import { Appearance, Metrics, Palette, Theme } from "theme.slint";
+
+component AboutText inherits Text {
+    color: Palette.text;
+    font-size: Metrics.font-body;
+    horizontal-alignment: center;
+    wrap: word-wrap;
+}
+
+export component AboutWindow inherits Window {
+    title: "About Lysarkiv";
+    preferred-width: 520px;
+    min-width: 440px;
+    preferred-height: 520px;
+    min-height: 440px;
+    background: Palette.background;
+    default-font-family: "Inter";
+    forward-focus: keys;
+
+    in property <string> version;
+    in property <string> build;
+    in property <string> notices;
+    in-out property <bool> showing-notices;
+    property <image> stack: @image-url("../../../docs/img/lysarkiv-stack.svg");
+    out property <bool> logo-visible: !showing-notices && stack.width > 0;
+    callback dismiss();
+    callback app-action(string);
+
+    // Slint installs an app menu for the focused window on macOS. Keep
+    // these roles here as well so its default menu can't bypass app.quit.
+    MenuBar {
+        Menu {
+            title: "Lysarkiv";
+            MenuItem {
+                title: "About Lysarkiv";
+                role: about;
+                activated => { root.app-action("app.about"); }
+            }
+            MenuItem {
+                title: "Settings…";
+                role: preferences;
+                shortcut: @keys(Control + ",");
+                activated => { root.app-action("app.settings"); }
+            }
+            MenuItem {
+                title: "Quit Lysarkiv";
+                role: quit;
+                shortcut: @keys(Control + "q");
+                activated => { root.app-action("app.quit"); }
+            }
+        }
+    }
+
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if event.modifiers.control && event.text == "w" {
+                root.dismiss();
+                return accept;
+            }
+            if event.text == Key.Escape && root.showing-notices {
+                root.showing-notices = false;
+                return accept;
+            }
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+
+            if !root.showing-notices: VerticalLayout {
+                spacing: 8px;
+                Image {
+                    source: root.stack;
+                    image-fit: contain;
+                    vertical-stretch: 1;
+                    preferred-height: 220px;
+                    min-height: 140px;
+                    max-height: 250px;
+                    accessible-role: image;
+                    accessible-label: "Lysarkiv slide stack";
+                }
+                AboutText {
+                    text: "Lysarkiv";
+                    font-size: Metrics.font-title * 2;
+                    font-weight: 650;
+                }
+                AboutText { text: "Sort, keep and develop your photos"; }
+                AboutText {
+                    text: "Version " + root.version + "  ·  Build: " + root.build;
+                    color: Palette.muted;
+                }
+                AboutText {
+                    text: "Copyright © Lysarkiv contributors";
+                    color: Palette.muted;
+                }
+                AboutText {
+                    text: "The project is GPL-3.0-or-later. This app build is GPL-3.0-only because it uses Slint under that licence.";
+                }
+            }
+            if root.showing-notices: VerticalLayout {
+                spacing: 12px;
+                AboutText {
+                    text: "Credits & Notices";
+                    font-size: Metrics.font-title;
+                    font-weight: 650;
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    VerticalBox {
+                        width: parent.width;
+                        padding: 12px;
+                        Text {
+                            text: root.notices;
+                            color: Palette.text;
+                            font-size: Metrics.font-body;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Button {
+                    text: root.showing-notices ? "Back to About" : "Credits & Notices";
+                    focusable: true;
+                    clicked => { root.showing-notices = !root.showing-notices; }
+                }
+                Button {
+                    text: "Close";
+                    focusable: true;
+                    clicked => { root.dismiss(); }
+                }
+            }
+        }
+    }
+}
+
+export { Appearance, Theme }

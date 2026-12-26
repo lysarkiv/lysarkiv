@@ -75,6 +75,14 @@ pub const METHODS: &[(&str, &str)] = &[
         "Sends Cmd-, through the macOS native menu; returns whether its key equivalent was handled.",
     ),
     (
+        "ui.about_menu",
+        "Selects About Lysarkiv from the macOS native application menu.",
+    ),
+    (
+        "ui.about_screenshot",
+        "{name}: captures the open About window in-process and saves DIR/name.png.",
+    ),
+    (
         "ui.theme",
         "{name?, accent?}: shows the app in a colour theme, graphite or warm, and an accent (theme, a swatch or #rrggbb), as Settings › Appearance does (the commands `appearance.theme` and `appearance.accent`); returns the active theme, accent and surround.",
     ),

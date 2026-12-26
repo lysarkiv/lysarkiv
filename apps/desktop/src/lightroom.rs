@@ -2367,6 +2367,9 @@ fn register_quit(
         } else if lightroom.borrow_mut().ask_cancel(Pending::Quit) {
             slint::CloseRequestResponse::KeepWindowShown
         } else {
+            if let Err(error) = crate::about::close() {
+                eprintln!("close About: {error}");
+            }
             slint::CloseRequestResponse::HideWindow
         }
     });
