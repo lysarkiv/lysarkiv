@@ -607,6 +607,7 @@ pub struct TiledCompositor {
     no_film: wgpu::TextureView,
     /// The last film render's timings (#479).
     film_stats: Mutex<Option<film::FilmStats>>,
+    film_cache: Mutex<Option<film::FilmCache>>,
     /// The camera profiles' tables uploaded (#254), most recent last, by
     /// the address of their interned profile.
     profiles: Mutex<Vec<(usize, wgpu::TextureView)>>,
@@ -1111,6 +1112,7 @@ impl TiledCompositor {
             film_pipeline,
             no_film,
             film_stats: Mutex::new(None),
+            film_cache: Mutex::new(None),
         })
     }
 

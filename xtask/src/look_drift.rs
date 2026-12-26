@@ -66,6 +66,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
         let names = REFERENCE.map(|(name, _)| name).join(", ");
         return Err(format!("unknown reference case `{camera}`; use one of: {names}").into());
     }
+    install_film_stage();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
     let control = RenderControl {
         workers: NonZeroUsize::new(4),
@@ -140,9 +141,23 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+/// Installs the film stage (#479) over the film packs in the folder
+/// `FILM_PACKS` names (for example the starter pack, downloaded with `gh
+/// release download starter-1.0.0 -R tkjaer/film-profiles`). Without it
+/// the film recipe's rows say why the film did not render.
+fn install_film_stage() {
+    let Some(root) = std::env::var_os("FILM_PACKS").filter(|root| !root.is_empty()) else {
+        return;
+    };
+    let resolver = render_core::film_stage::folder_resolver(Path::new(&root));
+    render_core::film_stage::install(std::sync::Arc::new(
+        render_core::film_stage::FilmAdapter::new(resolver),
+    ));
+}
+
 /// The film recipe's look (#478): Kodak Portra 400 on Kodak Portra
 /// Endura through Arctic 2026, from the starter pack, at the stock's own
-/// settings with a little more exposure. Without a film stage or its data
+/// settings with a little more exposure. Without its data (`FILM_PACKS`)
 /// it renders as the typical recipe, and the row says why.
 fn film_look() -> FilmLook {
     FilmLook {

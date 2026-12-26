@@ -10,4 +10,5 @@ publish.workspace = true
 # already in the graph, for the window-attributes hook that keeps windows
 # opaque (#70).
 slint = { workspace = true, features = ["unstable-winit-030"] }
+pollster.workspace = true
 wgpu.workspace = true

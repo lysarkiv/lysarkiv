@@ -16,6 +16,7 @@ mod diagnostics;
 pub mod edits;
 pub mod export;
 pub mod film;
+mod film_stage;
 pub mod guides;
 pub mod help;
 mod import_profiles;
@@ -329,6 +330,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{HELP}");
         return Ok(());
     };
+    film_stage::install();
     if options.list_commands {
         return print_commands();
     }

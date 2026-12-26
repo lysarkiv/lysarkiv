@@ -2,8 +2,9 @@
 
 Part of film simulation (#336); the design is
 [Film simulation](../design/film-simulation.md), section 7. This step adds
-only what an edit stores. Rendering is #479, the GPU stage #480 and the
-Film panel and film store #481.
+only what an edit stores. Rendering is
+[Film stage](film-stage.md#film-stage-rendering-a-film-look-479) (#479),
+the GPU stage #480 and the Film panel and film store #481.
 
 **What an edit stores.** `adjustments.film` (`develop_settings::FilmLook`,
 settings schema 29) holds one film look, or nothing:
@@ -63,9 +64,10 @@ look:
 Each message ends with "The photo shows without its film look; the film
 settings are kept." In every case but Ready the photo renders without the
 film stage and its settings stay untouched. The build's film stage is
-installed with `develop_settings::film::install_stage`. Nothing installs
-one yet, so an enabled look is "not available" until #479. The Film panel
-can already tell whether its pinned data is missing from the local store.
+installed with `develop_settings::film::install_stage`; the app installs
+render-core's (#479) over the film store when built with the `film`
+feature. The Film panel can also tell whether its pinned data is missing
+from the local store.
 
 The render key adds `film_skipped` (`not_available`, `other_model` or
 `missing`) while a film look does not render. A build that renders it
@@ -93,4 +95,4 @@ curve. `look-drift` has a `film` recipe for this (see
 **Lightroom and XMP.** Lightroom has no film simulation. Today nothing
 writes develop settings to Lightroom or to XMP (sidecars carry metadata
 only). When something does, it leaves the film look out and says so.
-Image exports bake the look in once #479 renders it.
+Image exports bake the look in (#479).

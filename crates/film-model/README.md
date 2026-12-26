@@ -111,6 +111,9 @@ recursive Gaussian never quite ends; its reach is counted to 4 sigma. So:
 
 - a band or region matches the whole frame to about 1e-5, with grain too
   (its draws have soft steps).
+- `Plan::render_window` renders a window cut from a bigger frame (#479):
+  its grain is drawn at frame positions (`origin` plus the pixel), so it
+  matches the same crop of the whole frame away from the window's edges.
 
 At 60 MP the margin is about 760 px (mostly the couplers' 200 µm tail).
 

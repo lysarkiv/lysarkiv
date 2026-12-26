@@ -29,6 +29,30 @@ pub(super) enum FilmPass<'a> {
     },
 }
 
+/// The last film output, reused while the film's input and settings stay
+/// the same (a slider after the film: LUT, curves, grading, grain).
+pub(super) struct FilmCache {
+    key: u64,
+    seed: u32,
+    origin: (usize, usize),
+    size: (usize, usize),
+    pitch: (u64, u64),
+    input: Vec<f32>,
+    path: FilmPath,
+    plane: wgpu::TextureView,
+}
+
+impl FilmCache {
+    fn matches(&self, request: &crate::film::FilmRequest<'_>) -> bool {
+        self.key == request.key
+            && self.seed == request.seed
+            && self.origin == request.origin
+            && self.size == (request.width, request.height)
+            && self.pitch == (request.pitch_um.to_bits(), request.full_pitch_um.to_bits())
+            && self.input == request.input
+    }
+}
+
 /// How the last film frame went.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilmStats {
@@ -37,8 +61,10 @@ pub struct FilmStats {
     pub window: (usize, usize),
     /// Composing and reading back the film's input.
     pub before: Duration,
-    /// The film itself.
+    /// The film itself (zero when its last output was reused).
     pub film: Duration,
+    /// The last output was reused: nothing before the film changed.
+    pub reused: bool,
     /// Uploading its output and composing the frame from it.
     pub after: Duration,
 }
@@ -116,46 +142,69 @@ impl TiledCompositor {
             .collect();
         let read = Instant::now();
         let request = geometry.request(&rgb);
-        let (film, path) = match render_film(renderer, Some((&self.device, &self.queue)), &request)
-        {
-            Ok(film) => film,
-            // A look that cannot render shows without its film.
-            Err(_) => return self.compose_pass(view, draws, readable, None),
-        };
-        let filmed = Instant::now();
-        let texels: Vec<f32> = film
-            .chunks_exact(3)
-            .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 1.0])
-            .collect();
-        let plane = self
-            .device
-            .create_texture_with_data(
-                &self.queue,
-                &wgpu::TextureDescriptor {
-                    label: Some("film output"),
-                    size: wgpu::Extent3d {
-                        width: geometry.window[2] as u32,
-                        height: geometry.window[3] as u32,
-                        depth_or_array_layers: 1,
+        let mut cache = self
+            .film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reused = cache.as_ref().is_some_and(|c| c.matches(&request));
+        if !reused {
+            *cache = None;
+            let (film, path) =
+                match render_film(renderer, Some((&self.device, &self.queue)), &request) {
+                    Ok(film) => film,
+                    // A look that cannot render shows without its film.
+                    Err(_) => {
+                        drop(cache);
+                        return self.compose_pass(view, draws, readable, None);
+                    }
+                };
+            let texels: Vec<f32> = film
+                .chunks_exact(3)
+                .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 1.0])
+                .collect();
+            let plane = self
+                .device
+                .create_texture_with_data(
+                    &self.queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("film output"),
+                        size: wgpu::Extent3d {
+                            width: geometry.window[2] as u32,
+                            height: geometry.window[3] as u32,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba32Float,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
                     },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba32Float,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                },
-                wgpu::util::TextureDataOrder::LayerMajor,
-                bytemuck::cast_slice(&texels),
-            )
-            .create_view(&wgpu::TextureViewDescriptor::default());
+                    wgpu::util::TextureDataOrder::LayerMajor,
+                    bytemuck::cast_slice(&texels),
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            *cache = Some(FilmCache {
+                key: request.key,
+                seed: request.seed,
+                origin: request.origin,
+                size: (request.width, request.height),
+                pitch: (request.pitch_um.to_bits(), request.full_pitch_um.to_bits()),
+                input: rgb,
+                path,
+                plane,
+            });
+        }
+        let cached = cache.as_ref().expect("a film output");
+        let (path, plane) = (cached.path, &cached.plane);
+        let filmed = Instant::now();
         let frame = self.compose_pass(
             &after_film_view(view),
             draws,
             readable,
             Some(FilmPass::After {
                 uniform: geometry.uniform(),
-                plane: &plane,
+                plane,
             }),
         )?;
         *self
@@ -166,6 +215,7 @@ impl TiledCompositor {
             window: (geometry.window[2], geometry.window[3]),
             before: read - started,
             film: filmed - read,
+            reused,
             after: filmed.elapsed(),
         });
         Ok(frame)

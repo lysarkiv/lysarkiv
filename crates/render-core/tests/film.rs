@@ -1,0 +1,481 @@
+//! The film stage (#479) in renders, with real film data: the starter film
+//! pack (`tkjaer/film-profiles`, `starter-1.0.0`) unpacked in the folder
+//! `FILM_PACKS` names (or that folder itself). Without it the tests print a
+//! note and pass, unless `FILM_MODEL_REQUIRE_DATA=1`; without a GPU adapter
+//! they do too, unless `FILM_GPU_REQUIRE_ADAPTER=1`.
+
+#![cfg(feature = "film")]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use develop_settings::{DevelopSettings, FilmData, FilmLook, film_key};
+use film_model::colour::delta_e2000_srgb;
+use image_domain::{ColourGrading, FilmField, GradeRange, ToneAdjustments, Vignettes};
+use render_core::film_stage::{FilmAdapter, folder_resolver, install, presets_pin};
+use render_core::{RenderControl, RenderRequest, render_with};
+use sha2::{Digest, Sha256};
+use viewport_renderer::film::{
+    FilmError, FilmPath, FilmRenderer, FilmRequest, install_film_renderer, render_film,
+};
+use viewport_renderer::{ComposeView, DrawPlacement, TileDraw, TiledCompositor, pack_rgba16f};
+
+/// The issue's limit: ΔE00 under 0.5 against film-model's whole frame.
+const LIMIT: f64 = 0.5;
+/// The #336 stocks, printed on Portra Endura.
+const STOCKS: [&str; 3] = ["kodak_portra_400", "kodak_gold_200", "kodak_ektar_100"];
+const RAWS: [&str; 3] = [
+    "pentax-k10d-iso100.pef",
+    "fujifilm-x-pro2-iso500-compressed.raf",
+    "fujifilm-gfx-50r-iso100-compressed.raf",
+];
+
+/// The film stage is one per process: the tests take turns.
+fn serial() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn required(variable: &str) -> bool {
+    std::env::var(variable).is_ok_and(|value| value == "1")
+}
+
+/// The starter pack's folder.
+fn starter() -> Option<PathBuf> {
+    let Some(packs) = std::env::var_os("FILM_PACKS").map(PathBuf::from) else {
+        assert!(
+            !required("FILM_MODEL_REQUIRE_DATA"),
+            "FILM_MODEL_REQUIRE_DATA=1 but FILM_PACKS is not set"
+        );
+        eprintln!("note: FILM_PACKS is not set; skipping the film stage's renders");
+        return None;
+    };
+    let pack = [packs.clone(), packs.join("starter-1.0.0")]
+        .into_iter()
+        .find(|dir| dir.join("pack.toml").is_file());
+    assert!(pack.is_some(), "no starter pack in {}", packs.display());
+    pack
+}
+
+fn gpu() -> bool {
+    let found = film_gpu::headless_device().is_some();
+    assert!(
+        found || !required("FILM_GPU_REQUIRE_ADAPTER"),
+        "FILM_GPU_REQUIRE_ADAPTER=1 but there is no GPU adapter"
+    );
+    if !found {
+        eprintln!("note: no GPU adapter; skipping the GPU's renders");
+    }
+    found
+}
+
+fn sha(path: &Path) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(std::fs::read(path).expect("film file"))
+    )
+}
+
+/// `stock` printed on Portra Endura through Arctic 2026, with the pack's
+/// presets.
+fn look(pack: &Path, stock: &str) -> FilmLook {
+    let profile =
+        |name: &str| FilmData::new(sha(&pack.join(format!("profiles/{name}.json"))), name);
+    FilmLook {
+        presets: Some(FilmData::new(
+            presets_pin(pack).expect("pack pin"),
+            "Starter presets",
+        )),
+        ..FilmLook::new(
+            profile(stock),
+            Some(profile("kodak_portra_endura")),
+            FilmData::new(
+                sha(&pack.join("luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc.npy")),
+                "Arctic 2026",
+            ),
+        )
+    }
+}
+
+fn raw(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/raw")
+        .join(name)
+}
+
+/// One film render as the pipeline asked for it.
+#[derive(Clone)]
+struct Recorded {
+    input: Vec<f32>,
+    width: usize,
+    height: usize,
+    origin: (usize, usize),
+    pitch_um: f64,
+    full_pitch_um: f64,
+    key: u64,
+    seed: u32,
+    output: Vec<f32>,
+    path: FilmPath,
+}
+
+impl Recorded {
+    fn request(&self) -> FilmRequest<'_> {
+        FilmRequest {
+            key: self.key,
+            seed: self.seed,
+            input: &self.input,
+            width: self.width,
+            height: self.height,
+            origin: self.origin,
+            pitch_um: self.pitch_um,
+            full_pitch_um: self.full_pitch_um,
+        }
+    }
+}
+
+/// The adapter, keeping what it rendered.
+struct Recorder {
+    inner: Arc<FilmAdapter>,
+    last: Mutex<Option<Recorded>>,
+}
+
+impl Recorder {
+    fn keep(&self, request: &FilmRequest<'_>, output: &[f32], path: FilmPath) {
+        *self.last.lock().unwrap() = Some(Recorded {
+            input: request.input.to_vec(),
+            width: request.width,
+            height: request.height,
+            origin: request.origin,
+            pitch_um: request.pitch_um,
+            full_pitch_um: request.full_pitch_um,
+            key: request.key,
+            seed: request.seed,
+            output: output.to_vec(),
+            path,
+        });
+    }
+
+    fn last(&self) -> Recorded {
+        self.last.lock().unwrap().clone().expect("a film render")
+    }
+}
+
+impl FilmRenderer for Recorder {
+    fn margin(&self, key: u64, pitch_um: f64) -> Option<usize> {
+        self.inner.margin(key, pitch_um)
+    }
+
+    fn render_cpu(&self, request: &FilmRequest<'_>) -> Result<Vec<f32>, FilmError> {
+        let output = self.inner.render_cpu(request)?;
+        self.keep(request, &output, FilmPath::Cpu);
+        Ok(output)
+    }
+
+    fn render_gpu(
+        &self,
+        gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
+        request: &FilmRequest<'_>,
+    ) -> Result<Vec<f32>, FilmError> {
+        let output = self.inner.render_gpu(gpu, request)?;
+        self.keep(request, &output, FilmPath::Gpu);
+        Ok(output)
+    }
+}
+
+/// Installs `adapter` as the film stage, recorded.
+fn installed(adapter: FilmAdapter) -> Arc<Recorder> {
+    let adapter = Arc::new(adapter);
+    install(adapter.clone());
+    let recorder = Arc::new(Recorder {
+        inner: adapter,
+        last: Mutex::new(None),
+    });
+    install_film_renderer(Some(recorder.clone()));
+    recorder
+}
+
+fn export(raw: &Path, look: &FilmLook, long_edge: Option<u32>) -> Vec<u8> {
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.film = Some(look.clone());
+    assert!(
+        settings
+            .film_status()
+            .is_some_and(|status| status.renders())
+    );
+    let request = RenderRequest {
+        long_edge,
+        ..RenderRequest::for_settings(&settings).expect("settings")
+    };
+    render_with(raw, &request, &RenderControl::default())
+        .expect("render")
+        .rgb
+}
+
+/// ΔE00 between two sRGB-encoded images: max, mean and 99.9th percentile.
+fn delta_e(a: &[f32], b: &[f32]) -> (f64, f64, f64) {
+    assert_eq!(a.len(), b.len());
+    let mut d: Vec<f64> = a
+        .chunks_exact(3)
+        .zip(b.chunks_exact(3))
+        .map(|(x, y)| {
+            delta_e2000_srgb(
+                [x[0], x[1], x[2]].map(f64::from),
+                [y[0], y[1], y[2]].map(f64::from),
+            )
+        })
+        .collect();
+    assert!(d.iter().all(|v| v.is_finite()), "non-finite ΔE00");
+    let mean = d.iter().sum::<f64>() / d.len() as f64;
+    d.sort_by(f64::total_cmp);
+    let p999 = d[((d.len() - 1) as f64 * 0.999) as usize];
+    (*d.last().unwrap(), mean, p999)
+}
+
+/// The three #336 stocks on three fixture RAWs: the film the export
+/// pipeline renders on the GPU against film-model's whole frame on the
+/// CPU from the same input.
+#[test]
+fn the_stocks_render_on_the_gpu_as_film_model_renders_the_whole_frame() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    if !gpu() {
+        return;
+    }
+    let recorder = installed(FilmAdapter::new(folder_resolver(&pack)));
+    let mut worst = 0.0_f64;
+    for raw_name in RAWS {
+        for stock in STOCKS {
+            let look = look(&pack, stock);
+            let started = Instant::now();
+            let rgb = export(&raw(raw_name), &look, Some(2000));
+            let took = started.elapsed();
+            let filmed = recorder.last();
+            assert_eq!(filmed.path, FilmPath::Gpu);
+            assert_eq!(filmed.origin, (0, 0));
+            assert_eq!(rgb.len(), filmed.width * filmed.height * 3);
+            let whole = recorder
+                .inner
+                .render_cpu(&filmed.request())
+                .expect("film-model");
+            let (max, mean, p999) = delta_e(&filmed.output, &whole);
+            println!(
+                "{raw_name}, {stock}: {}x{}, GPU vs film-model whole frame ΔE00 max {max:.3}, \
+                 mean {mean:.4}, 99.9% {p999:.3}; export {took:.2?}",
+                filmed.width, filmed.height
+            );
+            worst = worst.max(max);
+        }
+    }
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+    assert!(worst < LIMIT, "worst ΔE00 {worst}");
+}
+
+/// A full-size export whose film runs in many GPU tiles gives the film of
+/// one that runs whole.
+#[test]
+fn tiles_render_the_whole_frame_in_the_pipeline() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    if !gpu() {
+        return;
+    }
+    let look = look(&pack, "kodak_portra_400");
+    let whole = installed(FilmAdapter::new(folder_resolver(&pack)));
+    export(&raw(RAWS[0]), &look, None);
+    let whole = whole.last();
+    let tiled = installed(FilmAdapter::new(folder_resolver(&pack)).with_scratch_budget(256 << 20));
+    export(&raw(RAWS[0]), &look, None);
+    let tiled = tiled.last();
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+    assert_eq!(tiled.path, FilmPath::Gpu);
+    assert_eq!(tiled.input, whole.input);
+    let (max, mean, _) = delta_e(&tiled.output, &whole.output);
+    println!(
+        "{}: {}x{}, tiles (256 MB budget) vs whole ΔE00 max {max:.1e}, mean {mean:.1e}",
+        RAWS[0], whole.width, whole.height
+    );
+    assert!(max < LIMIT, "ΔE00 {max}");
+}
+
+/// When film-gpu refuses (here: no tile fits a 1-byte budget) the film
+/// renders on the CPU, in an export too.
+#[test]
+fn a_refused_gpu_falls_back_to_the_cpu() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let look = look(&pack, "kodak_gold_200");
+    let recorder = installed(FilmAdapter::new(folder_resolver(&pack)).with_scratch_budget(1));
+    let request = FilmRequest {
+        key: film_key(&look),
+        seed: 1,
+        input: &[0.18; 64 * 48 * 3],
+        width: 64,
+        height: 48,
+        origin: (0, 0),
+        pitch_um: 20.0,
+        full_pitch_um: 20.0,
+    };
+    if gpu() {
+        assert!(matches!(
+            recorder.inner.render_gpu(None, &request),
+            Err(FilmError::Refused(_))
+        ));
+    }
+    let (_, path) = render_film(recorder.inner.as_ref(), None, &request).expect("film");
+    assert_eq!(path, FilmPath::Cpu);
+    let rgb = export(&raw(RAWS[0]), &look, Some(600));
+    let filmed = recorder.last();
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+    assert_eq!(filmed.path, FilmPath::Cpu);
+    assert_eq!(rgb.len(), filmed.width * filmed.height * 3);
+}
+
+/// A smooth scene-linear image with highlights.
+fn scene(width: u32, height: u32) -> Vec<[f32; 3]> {
+    (0..height)
+        .flat_map(|y| {
+            (0..width).map(move |x| {
+                let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+                [
+                    0.02 + 0.5 * u * u + if (x / 40 + y / 40) % 7 == 0 { 2.0 } else { 0.0 },
+                    0.03 + 0.4 * v,
+                    0.05 + 0.3 * (1.0 - u) * v,
+                ]
+            })
+        })
+        .collect()
+}
+
+/// The Develop view's frame with a film look, fitted on a 2560×1600
+/// screen from a 6000-pixel photo: how long a change of a slider takes,
+/// outside the film (the plan is kept) and of a Film setting (a new plan).
+#[test]
+fn preview_timing() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let Some((device, queue)) = film_gpu::headless_device() else {
+        gpu();
+        return;
+    };
+    let recorder = installed(FilmAdapter::new(folder_resolver(&pack)));
+    let compositor = TiledCompositor::new(device, queue).expect("compositor");
+    for (width, height) in [(1920, 1080), (2560, 1600)] {
+        time_preview(&pack, &recorder, &compositor, width, height);
+    }
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+}
+
+/// Times a `width` × `height` preview of a 6000-pixel-wide photo.
+fn time_preview(
+    pack: &Path,
+    recorder: &Recorder,
+    compositor: &TiledCompositor,
+    width: u32,
+    height: u32,
+) {
+    let level = scene(width, height);
+    let plane = compositor
+        .upload_plane(width, height, &pack_rgba16f(&level))
+        .expect("plane");
+    let stored_per_screen = 6000.0 / f64::from(width);
+    let placement = DrawPlacement {
+        level_scale: 1.0 / stored_per_screen,
+        level_origin: (0.0, 0.0),
+        texel_origin: (0, 0),
+        core: [0.0, 0.0, f64::from(width), f64::from(height)],
+    };
+    let draws = [TileDraw {
+        plane: &plane,
+        placement,
+        correction: None,
+    }];
+    let frame = [0.0, 0.0, f64::from(width), f64::from(height)];
+    let view_for = |look: &FilmLook, exposure_scale: f32| ComposeView {
+        width,
+        height,
+        screen_to_stored: [stored_per_screen, 0.0, 0.0, stored_per_screen, 0.0, 0.0].into(),
+        exposure_scale,
+        tone_curve: None,
+        tone: ToneAdjustments::IDENTITY,
+        clip: Some(frame),
+        lut: None,
+        curves: None,
+        grading: None,
+        vignettes: Vignettes {
+            film: Some(FilmField {
+                key: film_key(look),
+                seed: 9,
+                frame,
+                stored_long_edge: 6000.0,
+            }),
+            ..Vignettes::OFF
+        },
+        profile: None,
+    };
+    let compose = |view: &ComposeView| -> Duration {
+        let started = Instant::now();
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        compositor.read_rgba8(&frame).expect("readback");
+        started.elapsed()
+    };
+    let mut look = look(pack, "kodak_portra_400");
+    let cold = compose(&view_for(&look, 1.0));
+    let stats = compositor.film_stats().expect("a film frame");
+    assert_eq!(stats.path, FilmPath::Gpu);
+    assert!(recorder.last().pitch_um > recorder.last().full_pitch_um);
+    let median = |mut times: Vec<Duration>| {
+        times.sort();
+        times[times.len() / 2]
+    };
+    let exposure = median(
+        (0..7)
+            .map(|step| compose(&view_for(&look, 1.0 + 0.05 * step as f32)))
+            .collect(),
+    );
+    let film_setting = median(
+        (0..7)
+            .map(|step| {
+                look.exposure_ev = 0.1 * f32::from(step as u8 + 1);
+                compose(&view_for(&look, 1.0))
+            })
+            .collect(),
+    );
+    let stats = compositor.film_stats().expect("a film frame");
+    assert!(!stats.reused);
+    let after_film = median(
+        (0..7)
+            .map(|step| {
+                compose(&ComposeView {
+                    grading: Some(ColourGrading {
+                        shadows: GradeRange {
+                            hue: 210.0,
+                            saturation: 5.0 * step as f32 + 5.0,
+                            luminance: 0.0,
+                        },
+                        ..ColourGrading::NEUTRAL
+                    }),
+                    ..view_for(&look, 1.0)
+                })
+            })
+            .collect(),
+    );
+    assert!(compositor.film_stats().expect("a film frame").reused);
+    println!(
+        "{width}x{height} preview with Portra 400: first frame {cold:.1?}; a non-film slider \
+         {exposure:.1?}; a Film slider {film_setting:.1?}; a slider after the film (Colour Grading) \
+         {after_film:.1?} (last Film slider: before the film {:.1?}, film \
+         {:.1?}, after {:.1?})",
+        stats.before, stats.film, stats.after
+    );
+    assert!(exposure < Duration::from_millis(250), "{exposure:?}");
+    assert!(
+        film_setting < Duration::from_millis(500),
+        "{film_setting:?}"
+    );
+    assert!(after_film < exposure, "{after_film:?}");
+}

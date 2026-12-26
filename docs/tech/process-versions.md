@@ -153,8 +153,11 @@ A third recipe, `film`, is the typical edits plus a film look (#478):
 the starter pack's Portra 400 on Portra Endura through Arctic 2026,
 pinned by hash. Its row's `film_not_rendered` says why the film stage
 did not run (no film stage in the build, or the data not installed), or
-is `null` when it did. Until #479 renders film, it always says so and the
-row renders like `typical`.
+is `null` when it did. The report finds the film data in the folder that
+`FILM_PACKS` names (#479), for example the starter pack downloaded with
+`gh release download starter-1.0.0 -R tkjaer/film-profiles -D
+packs/starter-1.0.0`. Without it the row renders like `typical` and says
+so.
 
 The set covers Bayer and X-Trans RAWs and these three edit recipes. It
 does not cover every process change or setting: for example, it has no

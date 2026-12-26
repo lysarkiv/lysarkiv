@@ -11,7 +11,10 @@ path = "src/main.rs"
 test = false
 
 [features]
-default = []
+default = ["film"]
+# The film stage (#479): film-gpu on the app's GPU, film-model on the CPU.
+# Without it, photos with a film look open and say it is not available.
+film = ["render-core/film"]
 diagnostics-overlay = [
     "preview-service/diagnostics",
 ]
