@@ -78,17 +78,18 @@ reuses it and skips the film. The CPU compositor (`compose_on_cpu`) does
 the same two steps with film-model, without keeping the output.
 
 Measured on an M2 Ultra (`preview_timing`, Portra 400, a 6000-pixel
-photo), median per slider change:
+photo), median per slider change, two runs:
 
 | Preview | Before the film | Film slider | After the film |
 |---|---|---|---|
-| 1920 × 1080 | 44 ms | 55 ms | 9 ms |
-| 2560 × 1600 | 83 ms | 94 ms | 18 ms |
+| 1920 × 1080 | 36–37 ms | 39 ms | 9.5 ms |
+| 2560 × 1600 | 65 ms | 67–68 ms | 18 ms |
 
-Most of it is film-gpu itself (36 ms and 69 ms); a Film slider also plans
-the new look (10 ms). Reading the film's input back and uploading its
+Most of a Film slider is film-gpu itself (28 ms and 50 ms); planning the
+new look takes 2–3 ms. Reading the film's input back and uploading its
 output costs a few milliseconds more; keeping it all on the GPU would need
-a film-gpu entry point that takes and returns GPU buffers. The crop tool shows the photo without the film.
+a film-gpu entry point that takes and returns GPU buffers. The crop tool
+shows the photo without the film.
 
 **Exports.** `render_core` gathers the whole output's film input (12 bytes
 a pixel: 720 MB at 60 MP) and renders the film once, on its own headless
