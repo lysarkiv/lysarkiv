@@ -307,8 +307,8 @@ See [Inspecting app state](control-inspect.md) for field details.
 | `ui.release` | {id, dx?, dy?, button?, x?, y?}: lets go of the button at a widget point, offset by dx, dy logical px, ending a held ui.drag. |
 | `ui.modifier` | {key: "shift", pressed}: presses or releases Shift for subsequent gestures. |
 | `ui.scroll` | {id, dx, dy, x?, y?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does. |
-| `ui.inspect` | Mode, photo, controls, Film look and installed data, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state. |
-| `ui.settle` | {timeout_ms?}: waits until the Library is idle, no export runs, the Develop panel's sections have finished opening or closing and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect. |
+| `ui.inspect` | Mode, photo, controls, Film look and installed data, archive and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state. |
+| `ui.settle` | {timeout_ms?}: waits until scanning and thumbnails are idle, no export runs, the Develop panel's sections have finished opening or closing and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect. |
 | `ui.screenshot` | {name?, settle?, timeout_ms?}: settles (unless settle is false), renders the window in-process and saves DIR/name.png. |
 | `ui.settings_shortcut` | Sends Cmd-, through the macOS native menu; returns whether its key equivalent was handled. |
 | `ui.about_menu` | Selects About Lysarkiv from the macOS native application menu. |
