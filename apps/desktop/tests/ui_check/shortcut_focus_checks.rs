@@ -7,6 +7,14 @@ use serde_json::json;
 
 /// The three fixtures in a Library, the first open in Develop.
 fn develop_from_library(name: &str) -> (PathBuf, Harness, Rc<RefCell<LibraryController>>) {
+    let (workspace, mut ui, library) = library_of_three(name);
+    ui.key('d');
+    in_develop(&mut ui);
+    (workspace, ui, library)
+}
+
+/// The three fixtures in the Library's grid.
+fn library_of_three(name: &str) -> (PathBuf, Harness, Rc<RefCell<LibraryController>>) {
     crate::assert_test_mode();
     let workspace = std::env::temp_dir().join(format!("desktop-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -27,8 +35,6 @@ fn develop_from_library(name: &str) -> (PathBuf, Harness, Rc<RefCell<LibraryCont
         .expect("open");
     browse::show_grid(&ui.app, &library);
     wait_for_grid(&mut ui, &library, 3);
-    ui.key('d');
-    in_develop(&mut ui);
     (workspace, ui, library)
 }
 
@@ -264,4 +270,66 @@ fn widget_expanded(ui: &Harness, id: &str) -> bool {
         .expect(id)
         .to_json()["expanded"]
         == true
+}
+
+/// A dialog keeps its keys when the field that had them goes: naming an
+/// Export profile ends with the field gone, and the next keys still reach
+/// the dialog, not the grid under it.
+#[test]
+fn export_dialog_keeps_its_keys_after_naming_a_profile() {
+    let (workspace, mut ui, library) = library_of_three("shortcut-focus-dialog");
+    ui.editor
+        .presets
+        .borrow_mut()
+        .set_root(Some(&workspace.join("data")));
+    let _export = export::install(&ui.app, &library, &ui.editor);
+    let app = ui.app.clone_strong();
+    let state = app.global::<ExportState>();
+    ui.press_key(Key::Home);
+    ui.render();
+    let current = selected_tile(&ui.app);
+    assert!(current.is_some());
+
+    let name_a_profile = |ui: &mut Harness, name: &str, end: Key| {
+        ui.shortcut(&[Key::Control, Key::Shift], 'E');
+        ui.render();
+        assert!(state.get_dialog_open());
+        press_widget(ui, "export.profile.save");
+        assert_eq!(state.get_naming_profile(), 1);
+        type_text(ui, name);
+        ui.press_key(end);
+        ui.render();
+        assert_eq!(state.get_naming_profile(), 0, "{name}");
+        assert!(state.get_dialog_open(), "{name}");
+        // Neither the view's shortcuts nor the grid's arrows act under
+        // the dialog.
+        ui.key('e');
+        ui.press_key(Key::RightArrow);
+        ui.render();
+        assert_eq!(layout::View::of(&ui.app), layout::View::Library, "{name}");
+        assert_eq!(selected_tile(&ui.app), current, "{name}");
+        assert!(state.get_dialog_open(), "{name}");
+    };
+
+    // Return saves the profile; Escape then closes the dialog.
+    name_a_profile(&mut ui, "Web", Key::Return);
+    assert_eq!(state.get_profile_index(), 1);
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert!(!state.get_dialog_open(), "Escape after Return");
+
+    // Escape leaves the name; Escape again closes the dialog.
+    name_a_profile(&mut ui, "Print", Key::Escape);
+    ui.press_key(Key::Escape);
+    ui.render();
+    assert!(!state.get_dialog_open(), "Escape after Escape");
+
+    // With the dialog gone, the keys reach the view again.
+    ui.key('e');
+    ui.render();
+    assert_eq!(layout::View::of(&ui.app), layout::View::Loupe);
+
+    drop(ui);
+    drop(library);
+    let _ = std::fs::remove_dir_all(&workspace);
 }

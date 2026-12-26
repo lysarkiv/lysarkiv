@@ -177,6 +177,15 @@ export component AppWindow inherits Window {
         settings.focus-settings();
     }
 
+    // A dialog or sheet shows over the view: one of the `if` layers after
+    // `settings` below. Keep this list in step with them (#500).
+    out property <bool> modal-open: ExportState.dialog-open || LightroomState.dialog-open
+        || PresetState.dialog != "" || LutPanelState.dialog != "" || PresetImportState.open
+        || MigrateState.open || CollectionState.dialog != "" || VersionsState.action != ""
+        || KeywordState.dialog != "" || SmartState.open || OfflinePreviewsState.open
+        || VolumeQuestionState.open || RemovePhotosState.open || LightroomState.confirm != ""
+        || ImportState.open || RelinkState.open || HelpState.cli-open || CatalogState.info-open;
+
     public function focus-current() {
         // Settings shows over the view: a dialog closing over it gives the
         // keys back to Settings, not to the hidden view (#423).
@@ -1266,6 +1275,7 @@ export component AppWindow inherits Window {
         visible: PreferencesState.open;
     }
 
+    // The dialogs and sheets, each listed in `modal-open` above.
     if ExportState.dialog-open: ExportDialog {
         width: root.width;
         height: root.height;
