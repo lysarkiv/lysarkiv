@@ -100,24 +100,47 @@ pub const DEFAULT_GROUP: &str = "My Looks";
 /// The Amount at which a preset applies exactly, in percent.
 pub const FULL_AMOUNT: f32 = 100.0;
 
-/// The per-user data folder the default catalog, the presets folder and
-/// the LUT shelf live in: on macOS `~/Library/Application Support/Photo
-/// Workflow Lab`, on Windows `%APPDATA%\Photo Workflow Lab`, elsewhere
-/// `$XDG_DATA_HOME/photo-workflow-lab` (or `~/.local/share/…`). `None`
-/// without a home folder.
+/// The per-user data folder shared by the desktop app and CLI. Prefer the
+/// new location, but keep using the old one until the desktop app moves it.
 pub fn user_data_dir() -> Option<PathBuf> {
+    if let Some(dir) = user_data_dir_override() {
+        return Some(dir);
+    }
+    let (current, legacy) = user_data_dirs()?;
+    let missing = |path: &Path| {
+        std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    Some(if missing(&current) && !missing(&legacy) {
+        legacy
+    } else {
+        current
+    })
+}
+
+pub fn user_data_dir_override() -> Option<PathBuf> {
+    std::env::var_os("LYSARKIV_DATA_DIR")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The current and pre-rename data locations, without creating either.
+pub fn user_data_dirs() -> Option<(PathBuf, PathBuf)> {
     let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if cfg!(target_os = "macos") {
-        env("HOME")
-            .map(|home| PathBuf::from(home).join("Library/Application Support/Photo Workflow Lab"))
+    let parent = if cfg!(target_os = "macos") {
+        PathBuf::from(env("HOME")?).join("Library/Application Support")
     } else if cfg!(windows) {
-        env("APPDATA").map(|data| PathBuf::from(data).join("Photo Workflow Lab"))
+        PathBuf::from(env("APPDATA")?)
     } else {
         env("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-            .map(|data| data.join("photo-workflow-lab"))
-    }
+            .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".local/share")))?
+    };
+    let (current, legacy) = if cfg!(any(target_os = "macos", windows)) {
+        ("Lysarkiv", "Photo Workflow Lab")
+    } else {
+        ("lysarkiv", "photo-workflow-lab")
+    };
+    Some((parent.join(current), parent.join(legacy)))
 }
 
 /// The longest file stem a preset or group name becomes.

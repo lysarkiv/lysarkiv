@@ -101,7 +101,7 @@ pub fn startup(
     default: Option<PathBuf>,
 ) -> Result<(PathBuf, Option<String>), String> {
     if let Some(path) = explicit {
-        return Ok((path, None));
+        return Ok((crate::data_migration::archive_path(path), None));
     }
     let prefs = match Preferences::load() {
         Ok(prefs) => prefs,

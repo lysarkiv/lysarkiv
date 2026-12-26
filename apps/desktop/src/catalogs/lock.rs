@@ -12,6 +12,11 @@ pub struct CatalogLock {
 
 const INHERITED: &str = "PHOTO_WORKFLOW_CATALOG_LOCK";
 
+#[cfg(unix)]
+pub(crate) fn inherited_value() -> Option<std::ffi::OsString> {
+    std::env::var_os(INHERITED)
+}
+
 impl CatalogLock {
     pub fn acquire(path: &Path) -> Result<Self, String> {
         let path = path
@@ -79,7 +84,7 @@ fn inherited(path: &Path, lock_path: &Path) -> Result<Option<File>, String> {
     if CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return Ok(None);
     }
-    let Some(value) = std::env::var_os(INHERITED) else {
+    let Some(value) = inherited_value() else {
         return Ok(None);
     };
     let Ok((pid, fd, expected)) =

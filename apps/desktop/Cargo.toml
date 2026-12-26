@@ -74,7 +74,7 @@ libc.workspace = true
 objc2.workspace = true
 block2 = "=0.6.2"
 objc2-app-kit = { workspace = true, features = ["NSMenu", "NSMenuItem", "NSGraphics", "NSGraphicsContext", "NSScreen", "block2"] }
-objc2-foundation = { workspace = true, features = ["NSPathUtilities"] }
+objc2-foundation = { workspace = true, features = ["NSPathUtilities", "NSUserDefaults"] }
 
 [dev-dependencies]
 # This crate with its check hooks, for the UI checks only.

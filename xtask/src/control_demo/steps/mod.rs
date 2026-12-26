@@ -95,6 +95,7 @@ impl LaunchContext<'_> {
             .arg("--presets-root")
             .arg(self.dir.join("presets"))
             .args(folder)
+            .env("LYSARKIV_DATA_DIR", self.dir.join("data"))
             .env_remove("PHOTO_WORKFLOW_CONTROL")
             // Never the machine's Adobe or VSCO profiles (#254).
             .env(camera_profiles::ENV_DIRS, self.profile_dir)

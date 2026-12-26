@@ -10,6 +10,7 @@ pub mod commands;
 pub mod compare;
 pub mod control;
 pub mod crop;
+mod data_migration;
 pub mod develop;
 #[cfg(feature = "diagnostics-overlay")]
 mod diagnostics;
@@ -335,6 +336,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     if options.list_commands {
         return print_commands();
     }
+    #[cfg(target_os = "macos")]
+    data_migration::migrate(launch::running_from_app_bundle())?;
     let default_catalog = edits::default_catalog_path();
     let (catalog_path, launch_note) =
         catalogs::startup(options.catalog_path.clone(), default_catalog.clone())?;
