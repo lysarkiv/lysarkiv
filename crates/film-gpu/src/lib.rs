@@ -177,6 +177,10 @@ pub struct FilmGpu {
     /// The most scratch memory a render may hold, bytes; bigger frames are
     /// split into tiles.
     pub scratch_budget: u64,
+    /// Time each dispatch on its own (slow: one submission per dispatch),
+    /// into [`FilmGpu::profile`].
+    pub profiling: bool,
+    profile: Vec<(Entry, Duration)>,
     stats: Stats,
 }
 
@@ -262,7 +266,12 @@ impl FilmGpu {
                 layout: Some(&pipeline_layout),
                 module: &module,
                 entry_point: Some(entry.name()),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                // Every entry point writes its workgroup memory before it
+                // reads it, and zeroing it first is slow on Metal.
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    zero_initialize_workgroup_memory: false,
+                    ..Default::default()
+                },
                 cache: None,
             });
             pipelines.insert(entry, Pipeline { pipeline, layout });
@@ -286,6 +295,8 @@ impl FilmGpu {
             look: None,
             scratch: Scratch::default(),
             scratch_budget: DEFAULT_SCRATCH_BUDGET,
+            profiling: false,
+            profile: Vec::new(),
             stats: Stats::default(),
         })
     }
@@ -333,6 +344,12 @@ impl FilmGpu {
     /// The device this stage runs on.
     pub fn device(&self) -> &wgpu::Device {
         &self.device
+    }
+
+    /// With [`FilmGpu::profiling`], each dispatch of the last render and
+    /// how long it took.
+    pub fn profile(&self) -> &[(Entry, Duration)] {
+        &self.profile
     }
 
     /// Timings and sizes of the last render.
@@ -422,7 +439,7 @@ impl FilmGpu {
             width,
             height,
         };
-        let programs = tiles(plan, width, height, region, width, rows.max(1), opts)?;
+        let programs = tiles(plan, width, height, region, width, rows.max(1), opts, false)?;
         let limit = max_binding(&self.device.limits());
         if let Some(p) = programs.iter().find(|p| needs(p).0 > limit) {
             return Err(GpuError::TooLarge(format!(
@@ -456,9 +473,14 @@ impl FilmGpu {
         loop {
             let mut tile_h = region.height;
             loop {
-                let programs = tiles(plan, width, height, region, tile_w, tile_h, opts)?;
-                if fits(&programs) {
-                    return Ok(programs);
+                // Lean programs blur lane by lane, which is slower but
+                // needs fewer planes: better than more tiles, each with
+                // its margins.
+                for lean in [false, true] {
+                    let programs = tiles(plan, width, height, region, tile_w, tile_h, opts, lean)?;
+                    if fits(&programs) {
+                        return Ok(programs);
+                    }
                 }
                 if tile_h <= 64 {
                     break;
@@ -485,6 +507,7 @@ impl FilmGpu {
         programs: &[Program],
     ) -> Result<Vec<f32>> {
         let mut out = vec![0.0f32; region.width * region.height * 3];
+        self.profile.clear();
         let mut stats = Stats {
             tiles: programs.len(),
             ..Stats::default()
@@ -620,7 +643,28 @@ impl FilmGpu {
                 label: Some("film stage"),
                 timestamp_writes: None,
             });
-            for (d, group) in p.dispatches.iter().zip(&groups) {
+            if self.profiling {
+                drop(pass);
+                let mut started = Instant::now();
+                for (d, group) in p.dispatches.iter().zip(&groups) {
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(&self.pipelines[&d.entry].pipeline);
+                        pass.set_bind_group(0, group, &[]);
+                        let [x, y, z] = d.workgroups;
+                        pass.dispatch_workgroups(x, y, z);
+                    }
+                    self.queue.submit([encoder.finish()]);
+                    device
+                        .poll(wgpu::PollType::wait_indefinitely())
+                        .map_err(|e| GpuError::Device(e.to_string()))?;
+                    self.profile.push((d.entry, started.elapsed()));
+                    started = Instant::now();
+                }
+                pass = encoder.begin_compute_pass(&Default::default());
+            }
+            for (d, group) in p.dispatches.iter().zip(&groups).filter(|_| !self.profiling) {
                 pass.set_pipeline(&self.pipelines[&d.entry].pipeline);
                 pass.set_bind_group(0, group, &[]);
                 let [x, y, z] = d.workgroups;
@@ -675,7 +719,8 @@ fn check_input(input: &[f32], width: usize, height: usize) -> Result<()> {
 }
 
 /// The programs of `region` cut into tiles of at most `tile_w` ×
-/// `tile_h`.
+/// `tile_h` (`lean`: see [`Plan::gpu_program_with`]).
+#[allow(clippy::too_many_arguments)]
 fn tiles(
     plan: &Plan,
     width: usize,
@@ -684,6 +729,7 @@ fn tiles(
     tile_w: usize,
     tile_h: usize,
     opts: &RenderOptions,
+    lean: bool,
 ) -> Result<Vec<Program>> {
     let mut out = Vec::new();
     for y in (region.y..region.y + region.height).step_by(tile_h) {
@@ -694,7 +740,7 @@ fn tiles(
                 width: tile_w.min(region.x + region.width - x),
                 height: tile_h.min(region.y + region.height - y),
             };
-            out.push(plan.gpu_program(width, height, tile, opts)?);
+            out.push(plan.gpu_program_with(width, height, tile, opts, lean)?);
         }
     }
     Ok(out)

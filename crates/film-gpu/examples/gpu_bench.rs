@@ -40,6 +40,8 @@ fn ms(d: Duration) -> f64 {
 
 fn main() {
     let cpu = std::env::args().any(|a| a == "--cpu");
+    // Time each dispatch of the full look on a 5K-class preview.
+    let profile = std::env::args().any(|a| a == "--profile");
     // Isolate the cost of diffusion at the two standard preview/export sizes.
     let diffusion = std::env::args().any(|a| a == "--diffusion");
     let root =
@@ -99,9 +101,51 @@ fn main() {
         plans.push((*name, plan));
     }
 
+    if profile {
+        let (w, h) = (4476, 2984);
+        let img = image(w, h);
+        let opts = RenderOptions {
+            pixel_pitch_um: pixel_pitch_um(w, h, 35.0),
+            seed: 1,
+        };
+        let (name, plan) = plans.last().unwrap();
+        gpu.set_plan(plan).expect("look");
+        gpu.render(&img, w, h, &opts).unwrap();
+        gpu.profiling = true;
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            gpu.render(&img, w, h, &opts).unwrap();
+            runs.push(gpu.profile().to_vec());
+        }
+        gpu.profiling = false;
+        println!("{w}x{h} {name}, per dispatch (best of 3):");
+        let mut total = Duration::ZERO;
+        let mut by_entry: Vec<(film_model::gpu::Entry, Duration, usize)> = Vec::new();
+        for i in 0..runs[0].len() {
+            let entry = runs[0][i].0;
+            let best = runs.iter().map(|r| r[i].1).min().unwrap();
+            total += best;
+            println!("  {i:3} {entry:?}: {:.2} ms", ms(best));
+            match by_entry.iter_mut().find(|e| e.0 == entry) {
+                Some(e) => {
+                    e.1 += best;
+                    e.2 += 1;
+                }
+                None => by_entry.push((entry, best, 1)),
+            }
+        }
+        by_entry.sort_by_key(|e| std::cmp::Reverse(e.1));
+        for (entry, t, n) in by_entry {
+            println!("  {entry:?} x{n}: {:.1} ms", ms(t));
+        }
+        println!("  total {:.1} ms", ms(total));
+        return;
+    }
+
     let frames = [
         ("preview 3 MP", 2121, 1414, None),
         ("preview 4 MP", 2560, 1600, None),
+        ("preview 13 MP (5K Fit)", 4476, 2984, None),
         ("24 MP", 6000, 4000, None),
         ("60 MP", 9504, 6336, None),
         (

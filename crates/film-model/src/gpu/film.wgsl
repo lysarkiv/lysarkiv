@@ -564,58 +564,106 @@ fn fir_h(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
-/// The FIR's tile: 16 × 16 outputs and up to 9 pixels around them.
-const FIR_SPAN_MAX: u32 = 34u;
+/// The FIR's tile: 32 × 32 outputs and up to 9 pixels around them; after
+/// the column sums, the same memory holds them (32 rows of the tile's
+/// width).
+const FIR_OUT: u32 = 32u;
+const FIR_SPAN_MAX: u32 = 50u;
 var<workgroup> fir_in: array<f32, FIR_SPAN_MAX * FIR_SPAN_MAX>;
-var<workgroup> fir_mid: array<f32, 16u * FIR_SPAN_MAX>;
-var<workgroup> fir_w: array<f32, FIR_TAPS>;
+/// The weights with 8 zeros either side, so a sum over a window of the
+/// tile can take every weight, in or out of the kernel.
+var<workgroup> fir_w: array<f32, 35>;
 
-/// Both FIR passes in one (r to w, combined): the workgroup loads its tile
-/// with the margins (reflected as `reflect_px`), sums each column of it,
-/// then each row of those sums, as `fir_v` then `fir_h` would.
+/// Both FIR passes in one (r to w, combined), lane `wg.z`: the workgroup
+/// loads its tile with the margins (reflected as `reflect_px`), sums each
+/// column of it, then each row of those sums, as `fir_v` then `fir_h`
+/// would. Each thread slides along 8 column sums or 4 row sums at once, so
+/// it reads each value of the tile once rather than once per tap.
 @compute @workgroup_size(16, 16)
 fn fir(
-    @builtin(global_invocation_id) id: vec3<u32>,
-    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
     @builtin(workgroup_id) wg: vec3<u32>,
 ) {
-    let p = px(id);
     let r = pass_.rect;
-    let li = lid.y * 16u + lid.x;
-    let x0 = i32(wg.x * 16u);
-    let y0 = i32(wg.y * 16u);
-    for (var l = 0u; l < lanes(); l++) {
-        let rad = i32(pu(l));
-        let span = 16u + 2u * u32(rad);
-        let taps = 2u * u32(rad) + 1u;
-        if li < taps {
-            fir_w[li] = pf(3u + l * FIR_TAPS + li);
+    let l = wg.z;
+    let x0 = i32(wg.x * FIR_OUT);
+    let y0 = i32(wg.y * FIR_OUT);
+    let rad = pu(l);
+    let span = FIR_OUT + 2u * rad;
+    if li < 35u {
+        var w = 0.0;
+        if li >= 8u && li <= 8u + 2u * rad {
+            w = pf(3u + l * FIR_TAPS + li - 8u);
         }
-        for (var ty = lid.y; ty < span; ty += 16u) {
-            let yy = u32(reflect_px(y0 + i32(ty) - rad, i32(r.w)));
-            let row = (r.y + yy) * stride() + r.x;
-            for (var tx = lid.x; tx < span; tx += 16u) {
-                let xx = u32(reflect_px(x0 + i32(tx) - rad, i32(r.z)));
-                fir_in[ty * span + tx] = rd(l, row + xx);
-            }
+        fir_w[li] = w;
+    }
+    for (var i = li; i < span * span; i += 256u) {
+        let ty = i / span;
+        let tx = i % span;
+        let yy = u32(reflect_px(y0 + i32(ty) - i32(rad), i32(r.w)));
+        let xx = u32(reflect_px(x0 + i32(tx) - i32(rad), i32(r.z)));
+        fir_in[i] = rd(l, (r.y + yy) * stride() + r.x + xx);
+    }
+    workgroupBarrier();
+    // Column sums: column `x`, rows `8 seg ..` of the output.
+    let x = li % span;
+    let seg = li / span;
+    let columns = li < span * 4u;
+    var c0 = 0.0;
+    var c1 = 0.0;
+    var c2 = 0.0;
+    var c3 = 0.0;
+    var c4 = 0.0;
+    var c5 = 0.0;
+    var c6 = 0.0;
+    var c7 = 0.0;
+    if columns {
+        for (var j = 0u; j < 8u + 2u * rad; j++) {
+            let v = fir_in[(seg * 8u + j) * span + x];
+            c0 += fir_w[j + 8u] * v;
+            c1 += fir_w[j + 7u] * v;
+            c2 += fir_w[j + 6u] * v;
+            c3 += fir_w[j + 5u] * v;
+            c4 += fir_w[j + 4u] * v;
+            c5 += fir_w[j + 3u] * v;
+            c6 += fir_w[j + 2u] * v;
+            c7 += fir_w[j + 1u] * v;
         }
-        workgroupBarrier();
-        for (var tx = lid.x; tx < span; tx += 16u) {
-            var s = 0.0;
-            for (var t = 0u; t < taps; t++) {
-                s += fir_w[t] * fir_in[(lid.y + t) * span + tx];
-            }
-            fir_mid[lid.y * span + tx] = s;
+    }
+    workgroupBarrier();
+    if columns {
+        let at = seg * 8u * span + x;
+        fir_in[at] = c0;
+        fir_in[at + span] = c1;
+        fir_in[at + 2u * span] = c2;
+        fir_in[at + 3u * span] = c3;
+        fir_in[at + 4u * span] = c4;
+        fir_in[at + 5u * span] = c5;
+        fir_in[at + 6u * span] = c6;
+        fir_in[at + 7u * span] = c7;
+    }
+    workgroupBarrier();
+    // Row sums: row `li / 8`, columns `4 (li % 8) ..`.
+    let row = li / 8u;
+    let left = (li % 8u) * 4u;
+    var s0 = 0.0;
+    var s1 = 0.0;
+    var s2 = 0.0;
+    var s3 = 0.0;
+    for (var j = 0u; j < 4u + 2u * rad; j++) {
+        let v = fir_in[row * span + left + j];
+        s0 += fir_w[j + 8u] * v;
+        s1 += fir_w[j + 7u] * v;
+        s2 += fir_w[j + 6u] * v;
+        s3 += fir_w[j + 5u] * v;
+    }
+    let sums = vec4<f32>(s0, s1, s2, s3);
+    let py = u32(y0) + row;
+    for (var o = 0u; o < 4u; o++) {
+        let px = u32(x0) + left + o;
+        if px < r.z && py < r.w {
+            combine(l, (r.y + py) * stride() + r.x + px, sums[o]);
         }
-        workgroupBarrier();
-        if p.ok {
-            var s = 0.0;
-            for (var t = 0u; t < taps; t++) {
-                s += fir_w[t] * fir_mid[lid.y * span + lid.x + t];
-            }
-            combine(l, p.i, s);
-        }
-        workgroupBarrier();
     }
 }
 
@@ -651,53 +699,6 @@ fn iir_step(s: ptr<function, Iir>, x: f32) -> f32 {
     (*s).v = (*s).v + cmul((*s).c2, vec2<f32>((*s).u, 0.0) - (*s).v);
     (*s).q = (*s).q + cmul((*s).c3, (*s).v - (*s).q);
     return (*s).q.x;
-}
-
-/// Horizontal pass (r to w): one thread per lane and row, forward then
-/// backward along the row.
-@compute @workgroup_size(64)
-fn iir_h(@builtin(global_invocation_id) id: vec3<u32>) {
-    let r = pass_.rect;
-    let t = id.x;
-    if t >= lanes() * r.w {
-        return;
-    }
-    let l = t / r.w;
-    let row = (r.y + t % r.w) * stride() + r.x;
-    let n = r.z;
-    var s = iir_start(l, rd(l, row));
-    for (var x = 0u; x < n; x++) {
-        wset(l, row + x, iir_step(&s, rd(l, row + x)));
-    }
-    s = iir_start(l, wget(l, row + n - 1u));
-    for (var x = n; x > 0u; x--) {
-        wset(l, row + x - 1u, iir_step(&s, wget(l, row + x - 1u)));
-    }
-}
-
-/// Vertical pass: forward in place on w0-w2, backward into w3-w5
-/// (combined). One thread per lane and column.
-@compute @workgroup_size(64)
-fn iir_v(@builtin(global_invocation_id) id: vec3<u32>) {
-    let r = pass_.rect;
-    let t = id.x;
-    if t >= lanes() * r.z {
-        return;
-    }
-    let l = t / r.z;
-    let col = r.y * stride() + r.x + t % r.z;
-    let n = r.w;
-    let st = stride();
-    var s = iir_start(l, wget(l, col));
-    for (var y = 0u; y < n; y++) {
-        let i = col + y * st;
-        wset(l, i, iir_step(&s, wget(l, i)));
-    }
-    s = iir_start(l, wget(l, col + (n - 1u) * st));
-    for (var y = n; y > 0u; y--) {
-        let i = col + (y - 1u) * st;
-        combine_b(l, i, iir_step(&s, wget(l, i)));
-    }
 }
 
 // ---- Grain (grain.rs) ----------------------------------------------------
@@ -1071,99 +1072,149 @@ fn encode(@builtin(global_invocation_id) id: vec3<u32>) {
     output[o + 2u] = v.z;
 }
 
-// ---- Recursive blur in runs (short lines) ------------------------------
+// ---- Recursive blur in chunks ------------------------------------------
 
-struct Run {
+// One direction of the blur down every column of the rect, lane `wg.y`
+// (rows are blurred as the columns of a transposed copy, `transpose`, as
+// columns side by side read side by side in memory). A workgroup takes 8
+// neighbouring columns and cuts each into 8 chunks of `u2` samples, one
+// per thread (`u1` backward, `u3` read the w planes in place rather than
+// r). The sections are linear, so each thread first runs its chunk from
+// zero; the first thread of each column then carries the true state from
+// chunk to chunk (the state after a chunk is `M s + local`, with `M` at
+// `f[16 + 25 l]` the chunk's zero-input steps); and each thread runs its
+// chunk again from the true state, writing it. The first chunk starts at
+// steady state, as a whole line does, so this is the whole line's result,
+// with every chunk at once.
+
+const SCAN_THREADS: u32 = 64u;
+const SCAN_COLUMNS: u32 = 8u;
+var<workgroup> scan_states: array<array<f32, 5>, SCAN_THREADS>;
+
+struct Scan {
     ok: bool,
     l: u32,
     base: u32,
-    step: u32,
+    n: u32,
     s: u32,
     e: u32,
     backward: bool,
 }
 
-/// One run of a line (r to w, or w3-w5 combined): `u0` vertical, `u1`
-/// backward, `u2` run length, `u[8 + lane]` warm-up.
-fn iir_run_at(id: vec3<u32>) -> Run {
-    var run: Run;
+fn scan_at(lid: u32, wg: vec3<u32>) -> Scan {
+    var sc: Scan;
     let r = pass_.rect;
-    let vertical = pu(0u) == 1u;
-    run.backward = pu(1u) == 1u;
+    sc.backward = pu(1u) == 1u;
+    sc.n = r.w;
+    let column = wg.x * SCAN_COLUMNS + lid % SCAN_COLUMNS;
+    sc.ok = column < r.z;
+    sc.l = wg.y;
+    sc.base = r.y * stride() + r.x + column;
     let len = pu(2u);
-    let n = select(r.z, r.w, vertical);
-    let lines = select(r.w, r.z, vertical);
-    let runs = (n + len - 1u) / len;
-    let t = id.x;
-    run.ok = t < lanes() * lines * runs;
-    let line = t % lines;
-    let k = (t / lines) % runs;
-    run.l = t / (lines * runs);
-    if vertical {
-        run.base = r.y * stride() + r.x + line;
-        run.step = stride();
-    } else {
-        run.base = (r.y + line) * stride() + r.x;
-        run.step = 1u;
-    }
-    run.s = k * len;
-    run.e = min(run.s + len, n);
-    return run;
+    sc.s = min((lid / SCAN_COLUMNS) * len, sc.n);
+    sc.e = min(sc.s + len, sc.n);
+    return sc;
 }
 
-/// The filter state at the run's first sample (its last, going backward).
-/// A forward run first steps through the warm-up samples before it,
-/// starting from steady state there as a whole line starts at its first
-/// sample; a backward run likewise through the samples after it. Past the
-/// warm-up the start is forgotten (below 1e-8), so runs give the whole
-/// line's result.
-fn iir_run_state(run: Run) -> Iir {
-    let warm = pu(8u + run.l);
-    let n = select(pass_.rect.z, pass_.rect.w, pu(0u) == 1u);
-    if !run.backward {
-        let start = select(0u, run.s - warm, run.s > warm);
-        var st = iir_start(run.l, rd(run.l, run.base + start * run.step));
-        for (var i = start; i < run.s; i++) {
-            iir_step(&st, rd(run.l, run.base + i * run.step));
+/// The plane index of the `k`-th sample in the pass's direction.
+fn scan_index(sc: Scan, k: u32) -> u32 {
+    return sc.base + select(k, sc.n - 1u - k, sc.backward) * stride();
+}
+
+fn scan_get(l: u32, at: u32, w: bool) -> f32 {
+    if w {
+        return wget(l, at);
+    }
+    return rd(l, at);
+}
+
+fn scan_pack(st: Iir) -> array<f32, 5> {
+    return array<f32, 5>(st.u, st.v.x, st.v.y, st.q.x, st.q.y);
+}
+
+@compute @workgroup_size(64)
+fn iir_scan(
+    @builtin(local_invocation_index) lid: u32,
+    @builtin(workgroup_id) wg: vec3<u32>,
+) {
+    let sc = scan_at(lid, wg);
+    let w = pu(3u) == 1u;
+    // The chunk from zero (the first from steady state at the column's
+    // first sample).
+    var x0 = 0.0;
+    if sc.ok && sc.n > 0u {
+        x0 = scan_get(sc.l, scan_index(sc, 0u), w);
+    }
+    var st = iir_start(sc.l, 0.0);
+    if sc.s == 0u {
+        st = iir_start(sc.l, x0);
+    }
+    if sc.ok {
+        for (var k = sc.s; k < sc.e; k++) {
+            iir_step(&st, scan_get(sc.l, scan_index(sc, k), w));
         }
-        return st;
     }
-    let end = min(run.e + warm, n);
-    var st = iir_start(run.l, rd(run.l, run.base + (end - 1u) * run.step));
-    for (var i = end; i > run.e; i--) {
-        iir_step(&st, rd(run.l, run.base + (i - 1u) * run.step));
+    scan_states[lid] = scan_pack(st);
+    workgroupBarrier();
+    // The carry, chunk to chunk.
+    if lid < SCAN_COLUMNS {
+        var carried = scan_states[lid];
+        let m = 16u + 25u * sc.l;
+        for (var t = lid + SCAN_COLUMNS; t < SCAN_THREADS; t += SCAN_COLUMNS) {
+            let local = scan_states[t];
+            var next: array<f32, 5>;
+            for (var i = 0u; i < 5u; i++) {
+                var v = local[i];
+                for (var j = 0u; j < 5u; j++) {
+                    v += pf(m + 5u * i + j) * carried[j];
+                }
+                next[i] = v;
+            }
+            scan_states[t] = next;
+            carried = next;
+        }
     }
-    return st;
-}
-
-/// The sample index of a run's `k`-th step.
-fn iir_run_index(run: Run, k: u32) -> u32 {
-    let i = select(run.s + k, run.e - 1u - k, run.backward);
-    return run.base + i * run.step;
-}
-
-@compute @workgroup_size(64)
-fn iir_run(@builtin(global_invocation_id) id: vec3<u32>) {
-    let run = iir_run_at(id);
-    if !run.ok {
+    workgroupBarrier();
+    if !sc.ok {
         return;
     }
-    var st = iir_run_state(run);
-    for (var k = 0u; k < run.e - run.s; k++) {
-        let at = iir_run_index(run, k);
-        wset(run.l, at, iir_step(&st, rd(run.l, at)));
+    st = iir_start(sc.l, x0);
+    if sc.s > 0u {
+        let prev = scan_states[lid - SCAN_COLUMNS];
+        st.u = prev[0];
+        st.v = vec2<f32>(prev[1], prev[2]);
+        st.q = vec2<f32>(prev[3], prev[4]);
+    }
+    for (var k = sc.s; k < sc.e; k++) {
+        let at = scan_index(sc, k);
+        wset(sc.l, at, iir_step(&st, scan_get(sc.l, at, w)));
     }
 }
 
-@compute @workgroup_size(64)
-fn iir_run_combine(@builtin(global_invocation_id) id: vec3<u32>) {
-    let run = iir_run_at(id);
-    if !run.ok {
-        return;
-    }
-    var st = iir_run_state(run);
-    for (var k = 0u; k < run.e - run.s; k++) {
-        let at = iir_run_index(run, k);
-        combine_b(run.l, at, iir_step(&st, rd(run.l, at)));
+// ---- Transpose ------------------------------------------------------------
+
+var<workgroup> transpose_tile: array<f32, 272>;
+
+/// Writes the rect's `W × H` pixels transposed (r to w, combined): pixel
+/// `(x, y)` from index `u0 + y u1 + x` to index `u2 + x u3 + y`. The rect
+/// is `(0, 0, W, H)`.
+@compute @workgroup_size(16, 16)
+fn transpose(
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wg: vec3<u32>,
+) {
+    let size = pass_.rect.zw;
+    let src = wg.xy * 16u + lid.xy;
+    let dst = wg.yx * 16u + lid.xy;
+    for (var l = 0u; l < lanes(); l++) {
+        if all(src < size) {
+            transpose_tile[lid.y * 17u + lid.x] = rd(l, pu(0u) + src.y * pu(1u) + src.x);
+        }
+        workgroupBarrier();
+        // `dst` is (y, x) in the source: its column `dst.x`, row `dst.y`.
+        if dst.x < size.y && dst.y < size.x {
+            combine(l, pu(2u) + dst.y * pu(3u) + dst.x, transpose_tile[lid.x * 17u + lid.y]);
+        }
+        workgroupBarrier();
     }
 }
