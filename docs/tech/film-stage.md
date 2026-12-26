@@ -102,9 +102,12 @@ the new window and keeps it once the source tiles are ready.
 After a film change in a close-up, Develop shows the new window first.
 Once the GPU is free, it makes a new whole-photo Fit base from the
 current Fit plane. Panning can then use that base without a round trip
-to Fit. The GPU compositor reads the coverage count before submitting
-the film, so it can take new gesture input while the settled window
-is still rendering.
+to Fit. That base is softer than a settled Fit on a large display,
+which draws a finer level: going back to Fit renders the sharp one,
+and it replaces the warmed base. A held slider never starts a warm-up,
+even while the pointer rests. The GPU compositor reads the coverage
+count before submitting the film, so it can take new gesture input
+while the settled window is still rendering.
 
 The cache is shared across the compositor's visible panes. It keeps at
 most the smaller of 512 MiB and 1/32 of physical RAM (128 MiB if RAM size

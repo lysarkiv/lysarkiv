@@ -862,6 +862,18 @@ impl TiledCompositor {
             .any(|output| output.scope == scope && output.base)
     }
 
+    /// The source plane scale the view's whole-frame output was rendered
+    /// from, if it has one.
+    pub fn film_base_scale(&self, scope: u64) -> Option<f64> {
+        self.film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries()
+            .iter()
+            .find(|output| output.scope == scope && output.base)
+            .map(|output| output.source_scale)
+    }
+
     /// Keeps a Fit output for later gestures without presenting a frame or
     /// replacing the visible view's last output. Only the direct GPU path
     /// is used: warming must not pay for a CPU round trip.

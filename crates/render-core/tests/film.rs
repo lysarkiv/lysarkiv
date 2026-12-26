@@ -20,7 +20,8 @@ use render_core::film_stage::{FilmAdapter, folder_resolver, install, presets_pin
 use render_core::{RenderControl, RenderError, RenderRequest, render_with};
 use sha2::{Digest, Sha256};
 use viewport_renderer::film::{
-    FilmError, FilmPath, FilmRenderer, FilmRequest, install_film_renderer, render_film,
+    FilmCachePolicy, FilmError, FilmPath, FilmRenderer, FilmRequest, install_film_renderer,
+    render_film,
 };
 use viewport_renderer::{ComposeView, DrawPlacement, TileDraw, TiledCompositor, pack_rgba16f};
 
@@ -746,6 +747,7 @@ fn pan_zoom_timing() {
     install(adapter.clone());
     install_film_renderer(Some(adapter.clone()));
     let compositor = TiledCompositor::new(device.clone(), queue).expect("compositor");
+    let scope = 1;
     let (width, height) = (4476u32, 2984u32);
     let (photo_w, photo_h) = (6000.0f64, 4000.0f64);
     // Two levels, as the app's pyramid: the photo, and one about Fit's size.
@@ -754,6 +756,11 @@ fn pan_zoom_timing() {
         .expect("plane");
     let half = compositor
         .upload_plane(3000, 2000, &pack_rgba16f(&scene(3000, 2000)))
+        .expect("plane");
+    // The app's pinned Fit plane: coarser than the level a settled Fit
+    // draws on a display this big.
+    let quarter = compositor
+        .upload_plane(1500, 1000, &pack_rgba16f(&scene(1500, 1000)))
         .expect("plane");
     let look = look(&pack, "kodak_portra_400");
     let changed = self::look(&pack, "kodak_gold_200");
@@ -812,7 +819,16 @@ fn pan_zoom_timing() {
     let compose_with = |s, centre, draft, curves, stock: &FilmLook, wait| {
         let (view, draws) = view_at(s, centre, draft, curves, stock);
         let started = Instant::now();
-        let texture = compositor.compose(&view, &draws).expect("compose");
+        // As Develop composes: its own scope, and the scale of the level
+        // the frame draws, which tells a sharp Fit from a warmed one.
+        let policy = FilmCachePolicy {
+            scope,
+            source_scale: draws[0].placement.level_scale,
+            ..FilmCachePolicy::default()
+        };
+        let texture = compositor
+            .compose_with_film(&view, &draws, false, policy)
+            .expect("compose");
         if wait {
             device
                 .poll(wgpu::PollType::wait_indefinitely())
@@ -943,7 +959,7 @@ fn pan_zoom_timing() {
         toggles.iter().filter(|(_, r, _)| !r).count(),
         toggles.last().map_or(0, |t| t.2) as f64 / (1024.0 * 1024.0),
     );
-    compositor.clear_film_cache(0);
+    compositor.clear_film_cache(scope);
     compose(fit, middle, false);
     compose(1.0, middle, false);
     let offset = |x| (middle.0 + x, middle.1);
@@ -976,15 +992,25 @@ fn pan_zoom_timing() {
     );
 
     let changed_frame = |s, centre, draft| compose_with(s, centre, draft, None, &changed, true);
-    compositor.clear_film_cache(0);
+    compositor.clear_film_cache(scope);
     let changed_at = changed_frame(1.0, middle, false);
     println!("  stock change at 1:1: {:.1} ms", ms(changed_at.0));
-    let (fit_view, [fit_draw]) = view_at(fit, middle, false, None, &changed);
+    let (fit_view, _) = view_at(fit, middle, false, None, &changed);
+    let fit_draw = TileDraw {
+        plane: &quarter,
+        placement: DrawPlacement {
+            level_scale: 0.25,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 1500.0, 1000.0],
+        },
+        correction: None,
+    };
     let warm_started = Instant::now();
     compositor
-        .warm_film_base(&fit_view, fit_draw, 0)
+        .warm_film_base(&fit_view, fit_draw, scope)
         .expect("warm the new stock at Fit");
-    assert!(compositor.has_film_base(0));
+    assert_eq!(compositor.film_base_scale(scope), Some(0.25));
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("poll");
@@ -1011,11 +1037,16 @@ fn pan_zoom_timing() {
         .collect();
     let fit_settled = changed_frame(fit, middle, false);
     assert!(frames.iter().all(|(_, reused, _)| *reused));
-    assert!(fit_settled.1);
+    // The settled Fit draws the full plane, so it renders rather than
+    // showing the soft warmed base, and becomes the base from then on.
+    assert!(!fit_settled.1);
     assert_eq!(compositor.film_stats().expect("film at Fit").draft, 1);
+    assert_eq!(compositor.film_base_scale(scope), Some(1.0));
     report("zoom out after stock change", frames, fit_settled);
+    let again = changed_frame(fit, middle, false);
+    assert!(again.1, "the sharp Fit is kept");
     // On the same GPU path, isolate what the new Fit base changes.
-    compositor.clear_film_cache(0);
+    compositor.clear_film_cache(scope);
     changed_frame(1.0, middle, false);
     let frames = far_pan();
     assert!(frames.iter().any(|(_, reused, _)| !reused));

@@ -1590,6 +1590,11 @@ impl DevelopView {
         self.film_cache_enabled
     }
 
+    /// Whether gestures have a whole-photo film output to move.
+    pub fn has_film_base(&self) -> bool {
+        self.compositor.has_film_base(self.film_scope.id)
+    }
+
     /// Releases cached film textures when leaving Develop and the Loupe.
     pub fn set_film_cache_enabled(&mut self, enabled: bool) {
         if self.film_cache_enabled != enabled {
@@ -2505,9 +2510,12 @@ impl DevelopView {
             || self.film_base_attempted
             || self.params.final_pass.film.is_none()
             || self.needs_compose(now)
+            // A held slider that rests past the settle delay will move
+            // again; a warm-up now would be thrown away and delay its draft.
+            || self.edit_drag
             || self.film_draft(now)
             || fit.is_fit()
-            || self.compositor.has_film_base(self.film_scope.id)
+            || self.has_film_base()
             || !self.report.is_some_and(|report| {
                 report.quality == Quality::Settled
                     && report.visible_resident == report.visible_tiles
