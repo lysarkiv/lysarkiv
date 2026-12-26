@@ -396,7 +396,7 @@ impl FilmGpu {
         };
         let mut programs = self.fitting_tiles(width, height, region, opts)?;
         // Words 6 and 7 of each pass are the frame position of the planes'
-        // origin, which only the grain reads.
+        // origin, which grain and camera diffusion use to align their grids.
         for dispatch in programs.iter_mut().flat_map(|p| &mut p.dispatches) {
             dispatch.params[6] = dispatch.params[6].wrapping_add(ox);
             dispatch.params[7] = dispatch.params[7].wrapping_add(oy);

@@ -138,6 +138,8 @@ pub enum Entry {
     IirRun,
     IirRunCombine,
     Copy,
+    DiffusionReduce,
+    DiffusionExpand,
 }
 
 /// One binding of the shader's bind group 0.
@@ -173,7 +175,7 @@ use Binding::{Input, Look, Output, Pass, Read as R, Tables, Write as W};
 
 impl Entry {
     /// Every entry point, for compiling them up front.
-    pub const ALL: [Entry; 18] = [
+    pub const ALL: [Entry; 20] = [
         Entry::Expose,
         Entry::DevelopStart,
         Entry::DevelopFinish,
@@ -192,6 +194,8 @@ impl Entry {
         Entry::IirRun,
         Entry::IirRunCombine,
         Entry::Copy,
+        Entry::DiffusionReduce,
+        Entry::DiffusionExpand,
     ];
 
     /// The WGSL function name.
@@ -215,6 +219,8 @@ impl Entry {
             Entry::IirRun => "iir_run",
             Entry::IirRunCombine => "iir_run_combine",
             Entry::Copy => "copy_planes",
+            Entry::DiffusionReduce => "diffusion_reduce",
+            Entry::DiffusionExpand => "diffusion_expand",
         }
     }
 
@@ -240,7 +246,9 @@ impl Entry {
             | Entry::Fir
             | Entry::IirH
             | Entry::IirRun
-            | Entry::Copy => PLANES_IN_OUT,
+            | Entry::Copy
+            | Entry::DiffusionReduce
+            | Entry::DiffusionExpand => PLANES_IN_OUT,
         }
     }
 

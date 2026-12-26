@@ -1569,6 +1569,9 @@ struct RenderKeyInput<'a> {
     /// Omitted without a film look and while it renders.
     #[serde(skip_serializing_if = "Option::is_none")]
     film_skipped: Option<&'static str>,
+    /// Invalidate cached renders from when a nonzero slider had no effect.
+    #[serde(skip_serializing_if = "is_false")]
+    film_camera_diffusion: bool,
 }
 
 impl DevelopSettings {
@@ -1859,15 +1862,21 @@ impl DevelopSettings {
             let masks = rendered_masks(&adjustments.masks);
             adjustments.to_mut().masks = masks;
         }
+        let film_skipped = adjustments
+            .film
+            .as_ref()
+            .and_then(|film| film.status().key());
         let canonical = serde_json::to_vec(&RenderKeyInput {
             process_version: self.process_version.number(),
             adjustments: &adjustments,
             lut_missing: adjustments.lut.is_missing(),
             profile_file,
-            film_skipped: adjustments
-                .film
-                .as_ref()
-                .and_then(|film| film.status().key()),
+            film_skipped,
+            film_camera_diffusion: film_skipped.is_none()
+                && adjustments
+                    .film
+                    .as_ref()
+                    .is_some_and(|film| film.diffusion > 0.0),
         })
         .expect("develop settings contain only finite numbers and strings");
         RenderKey(Sha256::digest(canonical).into())
@@ -3955,6 +3964,7 @@ mod tests {
             lut_missing: false,
             profile_file: None,
             film_skipped: None,
+            film_camera_diffusion: false,
         })
         .expect("json");
         assert!(rendered.starts_with(r#"{"process_version":1,"#));
@@ -4084,6 +4094,7 @@ mod tests {
             lut_missing: false,
             profile_file: None,
             film_skipped: None,
+            film_camera_diffusion: false,
         })
         .expect("json");
         assert_eq!(
@@ -4396,6 +4407,7 @@ mod tests {
             lut_missing: false,
             profile_file: None,
             film_skipped: Some("not_available"),
+            film_camera_diffusion: false,
         })
         .expect("json");
         assert!(rendered.ends_with(r#""film_skipped":"not_available"}"#));
@@ -4412,6 +4424,33 @@ mod tests {
         crate::film::install_stage(None);
         assert_eq!(settings.render_key(), not_available);
         assert_eq!(exposure(0.0).film_status(), None);
+    }
+
+    #[test]
+    fn camera_diffusion_invalidates_only_old_active_diffusion_renders() {
+        crate::film::tests::install_everything();
+        let mut settings = exposure(0.0);
+        settings.adjustments.film = Some(crate::film::tests::look());
+        let old_key = |settings: &DevelopSettings| {
+            let canonical = serde_json::to_vec(&RenderKeyInput {
+                process_version: settings.process_version.number(),
+                adjustments: &settings.adjustments,
+                lut_missing: false,
+                profile_file: None,
+                film_skipped: None,
+                film_camera_diffusion: false,
+            })
+            .unwrap();
+            RenderKey(Sha256::digest(canonical).into())
+        };
+        assert_eq!(settings.render_key(), old_key(&settings));
+
+        settings.adjustments.film.as_mut().unwrap().diffusion = 25.0;
+        let quarter = settings.render_key();
+        assert_ne!(quarter, old_key(&settings));
+        settings.adjustments.film.as_mut().unwrap().diffusion = 50.0;
+        assert_ne!(settings.render_key(), quarter);
+        assert_ne!(settings.render_key(), old_key(&settings));
     }
 
     #[test]
@@ -4471,6 +4510,7 @@ mod tests {
             lut_missing: settings.lut_missing(),
             profile_file: None,
             film_skipped: None,
+            film_camera_diffusion: false,
         })
         .expect("json");
         assert!(rendered.ends_with(r#""lut_missing":true}"#));

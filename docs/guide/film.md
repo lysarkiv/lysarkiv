@@ -20,8 +20,7 @@ or scan it. Film files aren't bundled with the app.
 3. Adjust camera exposure, grain, halation or diffusion. With paper
    selected, you can also change print exposure and the yellow and magenta
    filters. The filters are measured from neutral in Kodak CC units.
-   Diffusion is saved with the photo, but it has no effect yet: the film
-   model does not have a diffusion filter so far.
+   Diffusion softens detail and adds a glow around bright areas.
 
 Turning Film off keeps the recipe. If a pack goes missing, the photo shows
 without the film look and keeps the recipe; reinstalling the same files

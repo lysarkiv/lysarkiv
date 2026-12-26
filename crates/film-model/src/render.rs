@@ -289,10 +289,13 @@ impl Plan {
     ) {
         let pitch = opts.pixel_pitch_um;
         let nf = self.film_channels;
-        let [r_halation, r_couplers, r_grain, r_unsharp] = self.reaches(pitch);
+        let [r_exposure, r_couplers, r_grain, r_unsharp] = self.reaches(pitch);
         let grow = |r: Crop, m: usize| {
             let (x0, y0) = (r.x.saturating_sub(m), r.y.saturating_sub(m));
-            let (x1, y1) = ((r.x + r.w + m).min(width), (r.y + r.h + m).min(height));
+            let (x1, y1) = (
+                (r.x + r.w).saturating_add(m).min(width),
+                (r.y + r.h).saturating_add(m).min(height),
+            );
             Crop {
                 x: x0,
                 y: y0,
@@ -309,16 +312,39 @@ impl Plan {
         let c3 = grow(c4, r_unsharp);
         let c2 = grow(c3, r_grain);
         let c1 = grow(c2, r_couplers);
-        let c0 = grow(c1, r_halation);
+        let exposure = grow(c1, r_exposure);
+        let c0 = if self.camera_diffusion.is_some() {
+            grow(c1, self.halation_reach(pitch))
+        } else {
+            exposure
+        };
 
-        // Exposure, then halation on the raw exposure.
-        let n = c0.w * c0.h;
+        // Exposure, camera diffusion, then halation.
+        let n = exposure.w * exposure.h;
         let mut raw = planes(nf, n);
         per_pixel::<3>(&mut raw, n, |i| {
-            let p = ((c0.y + i / c0.w) * width + c0.x + i % c0.w) * 3;
+            let p = ((exposure.y + i / exposure.w) * width + exposure.x + i % exposure.w) * 3;
             self.expose
                 .expose([input[p] as f64, input[p + 1] as f64, input[p + 2] as f64])
         });
+        let mut raw = if let Some(diffusion) = &self.camera_diffusion {
+            diffusion.render(
+                &raw,
+                exposure.w,
+                exposure.h,
+                (origin.0 + exposure.x, origin.1 + exposure.y),
+                pitch,
+                Region {
+                    x: c0.x - exposure.x,
+                    y: c0.y - exposure.y,
+                    width: c0.w,
+                    height: c0.h,
+                },
+            )
+        } else {
+            raw
+        };
+        let n = c0.w * c0.h;
         if let Some(h) = &self.halation {
             let (w, hh) = (c0.w, c0.h);
             if h.scatters(nf) {

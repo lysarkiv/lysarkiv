@@ -7,7 +7,8 @@
 //!         cargo run --release -p film-model --example bench -- 6000 4000 bands 1024
 //!
 //! Modes: `whole` (one piece), `bands <rows>`, `core` (no spatial effects or
-//! grain, the per-pixel path). Run it under `/usr/bin/time -l` (macOS) or
+//! grain, the per-pixel path). A fifth argument sets camera diffusion grade.
+//! Run it under `/usr/bin/time -l` (macOS) or
 //! `/usr/bin/time -v` (Linux) for the peak memory.
 
 use film_model::data::filter::{FilterCurve, Scale};
@@ -79,6 +80,7 @@ fn main() {
     if mode == "core" {
         look = look.without_spatial_effects().without_grain();
     }
+    look.camera_diffusion_strength = args.get(4).map_or(0.0, |s| s.parse().expect("grade"));
 
     let t0 = Instant::now();
     let plan = look.plan(&table, &filters).unwrap();

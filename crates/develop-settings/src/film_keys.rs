@@ -64,6 +64,17 @@ mod tests {
         assert_eq!(film_look_for_key(a ^ b ^ 1), None);
     }
 
+    #[test]
+    fn camera_diffusion_changes_the_render_key() {
+        let off = look(0.0);
+        let on = FilmLook {
+            diffusion: 50.0,
+            ..off.clone()
+        };
+        assert_ne!(film_key(&off), film_key(&on));
+        assert_eq!(film_look_for_key(film_key(&on)), Some(on));
+    }
+
     /// An export job keeps only the key, so a look must still be found
     /// after many newer slider values.
     #[test]

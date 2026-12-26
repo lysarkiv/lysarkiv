@@ -222,7 +222,7 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         }),
     );
     let spec = CONTROLS.iter().fold(
-        CommandSpec::new("develop.film.set", "Adjust Film", "Changes one or more film controls in a single undo step. Print controls apply only with paper selected. Diffusion is saved but has no effect until the film model has a diffusion filter."),
+        CommandSpec::new("develop.film.set", "Adjust Film", "Changes one or more film controls in a single undo step. Print controls apply only with paper selected."),
         |spec, control| {
             let (id, min, max) = FilmLook::RANGES[control.range];
             spec.param(ParamSpec::optional(id, ParamKind::Number { min: min.into(), max: max.into() }, control.label))

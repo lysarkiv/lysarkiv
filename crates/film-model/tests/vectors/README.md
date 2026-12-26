@@ -14,6 +14,10 @@ profile, table or photo is stored here.
   effects off.
 - `spatial_input.npy`: a 64 × 48 synthetic image; `spatial_<case>.npy`:
   Python's output with the spatial effects on (5 µm pixels), grain off.
+- `diffusion.json` and `diffusion_*.npy`: samples from a synthetic Portra 400 scan with camera
+  diffusion grades ⅛, ½ and 1 at preview and export pitches; other spatial
+  effects and grain are off. Regenerate with `tools/oracle.py DATA OUT
+  --diffusion-only`.
 - `grain.json`: mean and standard deviation of the output per grey level
   with grain on (6 µm pixels).
 - `neutral.json`: `solve_neutral_filter_shifts` results.

@@ -16,6 +16,7 @@ use crate::curves::{Curves, morphed_curves};
 use crate::data::WAVELENGTHS as WL;
 use crate::data::profile::{Matrix, Profile};
 use crate::data::table::SpectralTable;
+use crate::diffusion::Diffusion;
 use crate::error::{Error, Result};
 use crate::gamut::{OklchCompressor, remap_tc_lut};
 use crate::grain::GrainPlan;
@@ -222,6 +223,7 @@ pub struct Plan {
     /// Film dye channels (3 colour, 1 B&W).
     pub film_channels: usize,
     pub expose: ExposePlan,
+    pub(crate) camera_diffusion: Option<Diffusion>,
     pub halation: Option<HalationPlan>,
     /// The film's normalised curves (`density - nanmin`), on its log exposure.
     pub film_curves: Vec<Curve>,
@@ -538,6 +540,7 @@ impl Look {
         Ok(Plan {
             film_channels: nf,
             expose,
+            camera_diffusion: Diffusion::new(self.camera_diffusion_strength)?,
             halation: HalationPlan::new(&self.halation)?,
             film_curves: curves_of(&norm, le),
             film_channel_density: channel_major(&film_cd, nf),
@@ -722,14 +725,17 @@ impl Plan {
             .couplers
             .as_ref()
             .is_some_and(|c| c.diffusion.is_some());
-        !halation && !spread && self.grain.is_none() && self.unsharp.is_none()
+        self.camera_diffusion.is_none()
+            && !halation
+            && !spread
+            && self.grain.is_none()
+            && self.unsharp.is_none()
     }
 
     /// How far, in pixels, each spatial step reads at this pixel pitch, in
-    /// pipeline order: halation, coupler spread, grain, scanner sharpening
-    /// (recursive blurs counted to 4 sigma).
+    /// pipeline order: camera diffusion and halation, coupler spread, grain,
+    /// scanner sharpening.
     pub fn reaches(&self, pixel_pitch_um: f64) -> [usize; 4] {
-        let nf = self.film_channels;
         let couplers =
             self.couplers
                 .as_ref()
@@ -739,18 +745,31 @@ impl Plan {
                         .max(spatial::exponential_reach(tail / pixel_pitch_um))
                 });
         [
-            self.halation
-                .as_ref()
-                .map_or(0, |h| h.reach(nf, pixel_pitch_um)),
+            self.halation_reach(pixel_pitch_um)
+                .saturating_add(self.diffusion_reach(pixel_pitch_um)),
             couplers,
             self.grain.as_ref().map_or(0, |g| g.reach(pixel_pitch_um)),
             self.unsharp.map_or(0, |(s, _)| spatial::reach(s)),
         ]
     }
 
+    pub(crate) fn halation_reach(&self, pitch: f64) -> usize {
+        self.halation
+            .as_ref()
+            .map_or(0, |h| h.reach(self.film_channels, pitch))
+    }
+
+    pub(crate) fn diffusion_reach(&self, pitch: f64) -> usize {
+        self.camera_diffusion
+            .as_ref()
+            .map_or(0, |_| Diffusion::reach(pitch))
+    }
+
     /// The margin, in pixels, a region needs on each side for its pixels to
     /// match the whole frame: the sum of [`Plan::reaches`].
     pub fn margin(&self, pixel_pitch_um: f64) -> usize {
-        self.reaches(pixel_pitch_um).iter().sum()
+        self.reaches(pixel_pitch_um)
+            .into_iter()
+            .fold(0, usize::saturating_add)
     }
 }

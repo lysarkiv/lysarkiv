@@ -311,6 +311,7 @@ fn tune(model: &mut Look, look: &FilmLook) {
     // The develop pipeline hands the film scene-linear Rec. 709.
     model.input_space = ColourSpace::Srgb;
     model.exposure_ev = f64::from(look.exposure_ev);
+    model.camera_diffusion_strength = f64::from(look.diffusion) / 100.0;
     model.enlarger.print_exposure *= 2_f64.powf(f64::from(look.print_exposure_ev));
     model.enlarger.y_filter_shift = f64::from(look.filtration_y);
     model.enlarger.m_filter_shift = f64::from(look.filtration_m);

@@ -4,6 +4,7 @@
 //! [`Plan::render_region`]'s plane pipeline and on the same crops.
 
 use super::{Entry, PASS_F, PASS_U, PASS_WORDS};
+use crate::diffusion::{Diffusion, SCALE};
 use crate::error::{Error, Result};
 use crate::grain::{Stream, hash32};
 use crate::plan::Plan;
@@ -269,6 +270,18 @@ impl Builder {
         sigma: &[f64],
         combine: &[Combine],
     ) {
+        self.blur_with_runs(rect, src, dst, sigma, combine, true);
+    }
+
+    fn blur_with_runs(
+        &mut self,
+        rect: Rect,
+        src: &[usize],
+        dst: &[usize],
+        sigma: &[f64],
+        combine: &[Combine],
+        split_runs: bool,
+    ) {
         for k in [Kind::Copy, Kind::Fir, Kind::Iir] {
             let lanes: Vec<usize> = (0..src.len()).filter(|&l| kind(sigma[l]) == k).collect();
             if lanes.is_empty() {
@@ -331,7 +344,7 @@ impl Builder {
                     };
                     let warm: Vec<usize> = coeffs.iter().map(iir_warm_up).collect();
                     let runs = |len: usize, lines: usize| {
-                        if rect.w * rect.h > IIR_RUNS_MAX_PIXELS {
+                        if !split_runs || rect.w * rect.h > IIR_RUNS_MAX_PIXELS {
                             return 1;
                         }
                         let wanted = IIR_THREADS.div_ceil(n * lines);
@@ -478,6 +491,86 @@ impl Builder {
         );
     }
 
+    fn diffusion(&mut self, rect: Rect, out: Rect, raw: &[usize], model: &Diffusion, pitch: f64) {
+        let nf = raw.len();
+        let (direct, weights): (Vec<_>, Vec<_>) = (0..nf).map(|ch| model.blend(ch, pitch)).unzip();
+        let sigma = Diffusion::taps(pitch);
+        let mut add = false;
+        let mut blurs = |builder: &mut Self, rect, src: &[usize], dst: &[usize], coarse| {
+            for (i, s) in sigma.into_iter().enumerate() {
+                if Diffusion::is_coarse(s) != coarse {
+                    continue;
+                }
+                let combine: Vec<_> = weights
+                    .iter()
+                    .map(|w| {
+                        if add {
+                            Combine::Add(w[i])
+                        } else {
+                            Combine::Set(w[i])
+                        }
+                    })
+                    .collect();
+                let s = if coarse {
+                    Diffusion::coarse_sigma(s)
+                } else {
+                    s
+                };
+                // The extra run buffers are full-size allocations even on
+                // the smaller grid and could force a large export into tiles.
+                builder.blur_with_runs(rect, src, dst, &[s; 3][..nf], &combine, !coarse);
+                add = true;
+            }
+        };
+
+        let acc = if sigma.into_iter().any(Diffusion::is_coarse) {
+            let reduced = self.alloc(nf);
+            let blurred = self.alloc(nf);
+            let small = Rect {
+                x: 0,
+                y: 0,
+                w: Diffusion::coarse_size(rect.w),
+                h: Diffusion::coarse_size(rect.h),
+            };
+            self.dispatch(
+                Entry::DiffusionReduce,
+                small,
+                nf,
+                six(slots(raw), NONE3),
+                six(slots(&reduced), NONE3),
+                |p| {
+                    p.u(0, SCALE as u32);
+                    p.u(1, rect.w as u32);
+                    p.u(2, rect.h as u32);
+                },
+            );
+            let stride = std::mem::replace(&mut self.stride, small.w);
+            blurs(self, small, &reduced, &blurred, true);
+            self.stride = stride;
+            self.release(&reduced);
+            let acc = self.alloc(nf);
+            self.dispatch(
+                Entry::DiffusionExpand,
+                rect,
+                nf,
+                six(slots(&blurred), NONE3),
+                six(slots(&acc), NONE3),
+                |p| {
+                    p.u(0, SCALE as u32);
+                    p.u(1, small.w as u32);
+                    p.u(2, small.h as u32);
+                },
+            );
+            self.release(&blurred);
+            acc
+        } else {
+            self.alloc(nf)
+        };
+        blurs(self, rect, raw, &acc, false);
+        self.mix(out, raw, &acc, &direct, &[1.0; 3][..nf]);
+        self.release(&acc);
+    }
+
     /// `v = a · v + c`, then `max(v, 0)` if `clamp`, per lane.
     fn affine(&mut self, rect: Rect, planes: &[usize], a: &[f64], c: &[f64], clamp: bool) {
         self.dispatch(
@@ -499,7 +592,10 @@ impl Builder {
 
 fn grow(r: Rect, m: usize, width: usize, height: usize) -> Rect {
     let (x0, y0) = (r.x.saturating_sub(m), r.y.saturating_sub(m));
-    let (x1, y1) = ((r.x + r.w + m).min(width), (r.y + r.h + m).min(height));
+    let (x1, y1) = (
+        (r.x + r.w).saturating_add(m).min(width),
+        (r.y + r.h).saturating_add(m).min(height),
+    );
     Rect {
         x: x0,
         y: y0,
@@ -516,7 +612,7 @@ fn seed_key(seed: u64) -> u32 {
 impl Plan {
     /// The crops a region's render works on, in frame pixels, as
     /// [`Plan::render_region`] uses them: the input crop, then after
-    /// halation, after the couplers' spread, after the grain, and the region
+    /// camera diffusion and halation, after the couplers' spread, after the grain, and the region
     /// itself. Each is the next grown by the reach of the step in between,
     /// clamped to the frame.
     pub fn crops(&self, width: usize, height: usize, region: Region, pitch_um: f64) -> [Rect; 5] {
@@ -573,7 +669,12 @@ impl Plan {
             y: c.y - c0.y,
             ..c
         };
-        let [r0, r1, r2, r3, r4] = crops.map(local);
+        let [exposure, r1, r2, r3, r4] = crops.map(local);
+        let r0 = if self.camera_diffusion.is_some() {
+            local(grow(crops[1], self.halation_reach(pitch), width, height))
+        } else {
+            exposure
+        };
         let nf = self.film_channels;
         let mut b = Builder {
             stride: c0.w,
@@ -583,16 +684,19 @@ impl Plan {
             out: Vec::new(),
         };
 
-        // Exposure, then halation on the raw exposure.
+        // Exposure, camera diffusion, then halation.
         let raw = b.alloc(nf);
         b.dispatch(
             Entry::Expose,
-            r0,
+            exposure,
             nf,
             [Slot::Unused; 6],
             six(slots(&raw), NONE3),
             |_| {},
         );
+        if let Some(diffusion) = &self.camera_diffusion {
+            b.diffusion(exposure, r0, &raw, diffusion, pitch);
+        }
         if let Some(h) = &self.halation {
             if h.scatters(nf) {
                 let acc = b.alloc(nf);
