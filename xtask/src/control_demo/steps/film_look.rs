@@ -44,13 +44,16 @@ fn film_look(client: &mut Client) -> Result<(), Box<dyn Error>> {
 
 /// The film stage (#479): a preset carrying the starter pack's Portra 400
 /// look (the look-drift film recipe's) is imported and applied, as the
-/// Film panel (#481) will do. With the pack in `FILM_PACKS` the preview and
-/// the export show the film; without it the export is unchanged (the look
-/// says its data is missing) and undo returns to the photo without it.
+/// Film panel (#481) does. With `PHOTO_WORKFLOW_FILM_PACK` naming the
+/// starter pack ZIP, the pack is installed in the demo's film store and the
+/// preview and the export show the film; without it the export is
+/// unchanged (the look says its data is missing). Undo returns to the
+/// photo without it, and the pack is removed again for the Film panel step.
 fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<dyn Error>> {
     const NAME: &str = "Film Demo Portra 400";
     const EDGE: &str = "1024";
-    let packs = std::env::var_os("FILM_PACKS").is_some_and(|packs| !packs.is_empty());
+    let pack = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK").filter(|pack| !pack.is_empty());
+    let packs = pack.is_some();
     // Run alone (`--only film-look`), the app starts in the grid.
     if alone {
         client.execute("library.open", json!({}))?;
@@ -72,6 +75,28 @@ fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<d
         )
         .encode(),
     )?;
+    let installed = match pack {
+        Some(source) => {
+            let ids = |client: &mut Client| -> Result<Vec<Value>, Box<dyn Error>> {
+                let inspect = client.call("ui.inspect", json!({}))?;
+                Ok(inspect["film"]["packs"]
+                    .as_array()
+                    .map(|packs| packs.iter().map(|pack| pack["id"].clone()).collect())
+                    .unwrap_or_default())
+            };
+            let before = ids(client)?;
+            let zip = dir.join("film-starter.zip");
+            std::fs::copy(source, &zip)?;
+            client.execute("film.pack.install", json!({ "path": zip }))?;
+            let added: Vec<Value> = ids(client)?
+                .into_iter()
+                .filter(|id| !before.contains(id))
+                .collect();
+            check(added.len() == 1, "the starter pack installs")?;
+            added.into_iter().next()
+        }
+        None => None,
+    };
     client.execute("view.zoom", json!({ "preset": "fit" }))?;
     // After the export, so both screenshots show its notice.
     let plain = export_once(client, &dir.join("before"), EDGE)?;
@@ -116,6 +141,9 @@ fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<d
     client.execute("edit.undo", json!({}))?;
     let undone = export_once(client, &dir.join("undone"), EDGE)?;
     check(undone == plain, "undo returns to the export without the film")?;
+    if let Some(id) = installed {
+        client.execute("film.pack.remove", json!({ "id": id }))?;
+    }
     Ok(())
 }
 

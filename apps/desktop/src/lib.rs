@@ -1123,6 +1123,7 @@ impl Editor {
         self.presets.borrow_mut().refresh();
         self.profiles.borrow_mut().set_root(root);
         *self.films.borrow_mut() = root.map(film::store::FilmStore::in_dir).unwrap_or_default();
+        film_stage::use_store(&self.films.borrow());
         if let Some(app) = self.app.upgrade() {
             camera_profile::store::publish(&app, self);
             film::publish(&app, self);

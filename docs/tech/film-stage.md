@@ -30,10 +30,10 @@ the film's display output (in linear light) rather than the scene.
   Every file is checked against its hash when read. The print needs the
   pack's heat-absorbing filter curve
   (`filters/heat_absorbing/schott/KG3.csv`); a pack without it fails the
-  look rather than printing with another filter. Today the app's resolver
-  indexes the folder `PHOTO_WORKFLOW_FILM_PACKS`, or `film` in the app's
-  data folder; the film store (#481) replaces it with
-  `FilmStore::resolve`.
+  look rather than printing with another filter. In the app the resolver
+  is the film store's `FilmStore::resolve` (#481), so a pack added in the
+  Film panel renders at once; tests and `look-drift` index a folder of
+  packs (`folder_resolver`).
 - The look travels through the pipeline as a 64-bit key
   (`develop_settings::film_key`, a hash of the look) in
   `EditParameters::film` and `FinalParams::film`. The film stage looks the
