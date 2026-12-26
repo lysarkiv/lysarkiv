@@ -345,6 +345,23 @@ impl Warp {
         }
     }
 
+    /// Maps this warp's input pixels into `next`'s input pixels, if they
+    /// differ only by an affine change of input coordinates.
+    pub fn input_affine_to(&self, next: &Self) -> Option<[f64; 6]> {
+        if self.radial != next.radial
+            || self.max_radius2 != next.max_radius2
+            || self.out != next.out
+        {
+            return None;
+        }
+        let [a, b, e, c, d, f, g, h, w] = multiply(&invert(&next.homography)?, &self.homography);
+        if !w.is_finite() || w <= 0.0 || g.abs() > 1e-12 * w || h.abs() > 1e-12 * w {
+            return None;
+        }
+        let affine = [a / w, b / w, c / w, d / w, e / w, f / w];
+        affine.iter().all(|v| v.is_finite()).then_some(affine)
+    }
+
     /// This warp, then `next`.
     pub fn then(&self, next: [f64; 6]) -> Self {
         Self {
@@ -676,6 +693,21 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_same_warp_recovers_the_change_in_input_coordinates() {
+        let warp = sliders(45.0, -25.0, 55.0).expect("warp");
+        let moved = warp.after([0.75, 0.0, 0.0, 0.75, 50.0, -30.0]);
+        let transform = moved.input_affine_to(&warp).expect("same warp");
+        assert!(
+            transform
+                .iter()
+                .zip([0.75, 0.0, 0.0, 0.75, 50.0, -30.0])
+                .all(|(a, b)| (a - b).abs() < 1e-8)
+        );
+        let changed = sliders(45.0, -25.0, 60.0).expect("other warp");
+        assert!(moved.input_affine_to(&changed).is_none());
     }
 
     #[test]

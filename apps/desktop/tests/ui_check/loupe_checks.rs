@@ -471,6 +471,23 @@ fn watch_handover(ui: &Harness, stage: &str) -> develop::Handover {
     }
 }
 
+/// Pumps until the open photo's view keeps its film outputs, or not: the
+/// Loupe keeps what Develop keeps (it shares Develop's zoom and pan, #336);
+/// the grid does not.
+fn film_kept(ui: &Harness, stage: &str, expected: bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ui.editor.develop.film_cache_enabled() != Some(expected) {
+        assert!(
+            Instant::now() < deadline,
+            "{stage}: film outputs kept {:?}, not {expected}",
+            ui.editor.develop.film_cache_enabled()
+        );
+        ui.editor.develop.pump();
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// #196: stepping in the Loupe (or Develop) never shows a partial frame.
 /// The stand-in stays until the photo's first complete frame, which then
 /// fades in over it for `DevelopMetrics.photo-crossfade` (a cut under Reduce
@@ -551,6 +568,7 @@ pub(super) fn a_step_shows_the_stand_in_until_the_photo_is_complete() {
     assert_eq!(open(&ui), Some(ids[1].clone()));
     watch_handover(&ui, "X-Pro2");
     faded(&ui, "X-Pro2");
+    film_kept(&ui, "the Loupe", true);
 
     // Develop steps the same way.
     ui.key('d');
@@ -559,6 +577,13 @@ pub(super) fn a_step_shows_the_stand_in_until_the_photo_is_complete() {
     assert_eq!(open(&ui), Some(ids[0].clone()));
     watch_handover(&ui, "GFX 50R in Develop");
     faded(&ui, "GFX 50R in Develop");
+    film_kept(&ui, "Develop", true);
+    ui.key('g');
+    assert!(
+        ui.app.global::<LibraryState>().get_active(),
+        "G shows the grid"
+    );
+    film_kept(&ui, "the grid", false);
 
     ui.editor.develop.shutdown();
     library.borrow_mut().shutdown();

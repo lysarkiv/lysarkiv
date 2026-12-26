@@ -2906,18 +2906,18 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     let expected = harness.pixels(&settled);
     let full = compositor.film_stats().expect("a film frame");
     assert_eq!(full.draft, 1);
+    assert!(compositor.film_cache_bytes() > 0);
 
     harness.view.set_edit_drag(true);
     for stops in [0.3, 0.6, 0.0] {
         harness.set_edits(film(stops, process));
+        assert_eq!(compositor.film_cache_bytes(), 0);
         let frame = harness.compose().expect("a draft frame");
         assert_eq!(frame.report.quality, Quality::Draft);
         let draft = compositor.film_stats().expect("a film frame");
-        if stops == 0.0 {
-            // Back where it started: the full-quality output is kept.
-            assert_eq!((draft.draft, draft.reused), (1, true), "{draft:?}");
-            continue;
-        }
+        // Each new content generation renders even if the slider comes
+        // back to its starting value.
+        assert!(!draft.reused, "{draft:?}");
         assert!(draft.draft > 1, "{draft:?}");
         assert!(draft.window.0 * draft.window.1 <= DRAFT_PIXELS);
         assert!(draft.window.0 * draft.window.1 * 3 < full.window.0 * full.window.1);
@@ -2933,6 +2933,31 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     assert_eq!(frame.report.quality, Quality::Settled);
     assert_eq!(compositor.film_stats().expect("a film frame").draft, 1);
     assert_eq!(harness.pixels(&frame), expected);
+    // A slider after the film (Tone Curve) keeps the film: each drag frame
+    // reuses the kept output at full quality, and nothing waits to settle.
+    // Also where the cap is smaller than the output (a small machine).
+    compositor.set_film_cache_cap(8 << 20);
+    let kept = compositor.film_cache_bytes();
+    assert!(kept > 8 << 20, "the last output is over the cap");
+    // Past the exposure drag's settle delay, as a hand moving to another
+    // slider is.
+    std::thread::sleep(SETTLE_DELAY);
+    harness.view.set_edit_drag(true);
+    for middle in [160, 200, 140] {
+        let curves = image_domain::ToneCurves {
+            point: image_domain::PointCurve::new(&[[0, 0], [128, middle], [255, 255]]).unwrap(),
+            ..image_domain::ToneCurves::IDENTITY
+        };
+        harness.set_edits(film(0.0, process).with_curves(curves));
+        assert_eq!(compositor.film_cache_bytes(), kept);
+        let frame = harness.compose().expect("a curves frame");
+        assert_eq!(frame.report.quality, Quality::Settled);
+        let stats = compositor.film_stats().expect("a film frame");
+        assert!(stats.reused && stats.draft == 1, "{stats:?}");
+        assert_ne!(harness.pixels(&frame), expected, "the new curve");
+    }
+    assert!(!harness.view.needs_compose(Instant::now() + SETTLE_DELAY));
+    harness.view.set_edit_drag(false);
     // Then a white balance drag with the view still: the resident planes draw
     // corrected, and the film renders a draft of them instead of showing
     // the last full-quality film.
@@ -2943,6 +2968,9 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     assert_eq!(frame.report.quality, Quality::Draft);
     let draft = compositor.film_stats().expect("a film frame");
     assert!(!draft.reused && draft.draft > 1, "{draft:?}");
+    assert_ne!(harness.pixels(&frame), expected, "the new white balance");
+    harness.view.set_film_cache_enabled(false);
+    assert_eq!(compositor.film_cache_bytes(), 0);
     install_film_renderer(None);
     harness.view.shutdown();
 }
@@ -2981,6 +3009,7 @@ fn a_pan_after_a_detail_preview_shows_the_photos_film() {
     harness.settle();
     assert_eq!(compositor.film_stats().expect("a film frame").draft, 1);
     harness.view.set_detail_preview(SpatialPreview::Mask);
+    assert_eq!(compositor.film_cache_bytes(), 0);
     let mask = harness.settle();
     assert!(
         harness
@@ -3003,6 +3032,10 @@ fn a_pan_after_a_detail_preview_shows_the_photos_film() {
         draft == harness.pixels(&settled),
         "the photo's film, not the preview's"
     );
+    // The pool parks the previous view when another photo opens.
+    assert!(compositor.film_cache_bytes() > 0);
+    harness.view.park();
+    assert_eq!(compositor.film_cache_bytes(), 0);
     install_film_renderer(None);
     harness.view.shutdown();
 }

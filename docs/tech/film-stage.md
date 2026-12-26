@@ -74,7 +74,8 @@ the pan. film-gpu renders it on the compositor's own device without it
 leaving the GPU (#336): a small pass turns the float texture into a
 storage buffer (and counts the pixels no plane covered),
 `FilmGpu::render_window_on_gpu` renders from that buffer into another,
-and the output is copied into a texture, all in one submission. A film
+and a small pass stores the result in a half-float preview texture.
+The film render itself and exports still use full precision. A film
 renderer without that entry point gets the window read back and its
 output uploaded, as before (`FilmRenderer::render_on_gpu` refuses by
 default); so does film-model on the CPU when the GPU refuses
@@ -89,18 +90,38 @@ output in place of the display step. The CPU compositor
 (`compose_on_cpu`) does the same two steps with film-model, without
 keeping the output. The crop tool shows the photo without the film.
 
-**Keeping the last output.** The last film output at full quality and
-the last draft are kept, each with what it was made from: the film's settings and window, the pass before the film
-and the planes it drew. A plane's texture is never written after it is
-made, so the same planes with the same view give the same input, and the
-film is skipped without reading anything back. A slider after the film
-(LUT, Tone Curve, Colour Grading, vignette, grain) reuses it. A slider
-before the film (Exposure, the tone and colour controls) changes the
-film's input, so the film runs again, but on the same plan: plans are
-kept per look, and only a Film setting makes a new look.
+**Keeping rendered views.** Develop keeps a whole-frame Fit render as
+its base and also keeps recent settled windows from closer views. During
+a pan or zoom, it shows the finest window that covers the view, or the
+scaled Fit base. If there is no suitable window, it renders a draft.
+When a view settles, it skips the film render if a kept window has the
+same scale and film grid and covers the view and its blur margin.
+Matching the grid keeps grain in the same place. Otherwise it renders
+the new window and keeps it once the source tiles are ready.
 
-**Drafts while dragging (#336).** A slider before the film, or a Film
-slider, runs the film again on every move. At Fit on a 5K display that is
+The cache is shared across the compositor's visible panes. It keeps at
+most the smaller of 512 MiB and 1/32 of physical RAM (128 MiB if RAM size
+is unknown). Textures use 8 bytes per pixel, including the Fit base.
+On a 5K display the Fit base and one 1:1 window take about 266 MiB, so
+going back and forth between Fit and 1:1 never renders again, and there
+is room for a second 1:1 window, so panning back to the last 1:1 area
+does not render either.
+Each view's newest output is kept outside the cap, so a still view or a
+slider after the film can always reuse it, even where one output is
+bigger than the cap (an 8 GB Mac at 1:1 on a 5K display). The rest share
+the cap: drafts and partial outputs go first, then least recently used
+windows, and the Fit base last. This budget counts only retained film outputs, not the
+renderer and its working buffers. A photo switch, an edit the film
+reads, a change to the film look or stage parameters, or leaving
+Develop and the Loupe drops that view's outputs. A slider after the film
+(LUT, Tone Curve, Colour Grading, post-crop vignette, grain) does not
+change the film's input, so it keeps the kept windows, does not draft and
+reuses the output. The same unchanged inputs can still reuse a result without
+reading pixels back: the cache remembers the input plane IDs, not the
+textures themselves.
+
+**Drafts while dragging (#336).** A slider before the film (Exposure,
+the tone and colour controls), or a Film slider, runs the film again on every move. At Fit on a 5K display that is
 a 13-megapixel window and about 210 ms a move. So while a control is
 being dragged, the film renders as a draft: its pixels are 2, 3 or 4
 screen pixels wide, the fewest that keep the window within 1.2 megapixels
@@ -118,25 +139,10 @@ the same apart from fine detail.
   white balance drags draft the film too, as they already draft the
   frame. A frame with a draft film is reported as a draft, so the
   presentation gate and the control channel wait for the settled frame.
-- A draft that only moves a slider after the film keeps the full-quality
-  output rather than drafting.
-- While the view pans or zooms, a draft frame shows the full-quality
-  output moved and scaled instead of rendering, when the view moved since
-  that output, the look is the same, the output covers everything drawn,
-  and its
-  pixels on screen are no bigger than the draft's would be
-  (`FilmOutput::placed`). So panning within the settled window, zooming
-  in from Fit and zooming out show the settled film at once; a pan past
-  the window, or a zoom in where the scaled output would be coarser than
-  a draft, renders a draft. Grain moves with the photo. The view then
-  settles at full quality as before. The look includes a content
-  generation (`FilmField::content`) that the session moves when it opens
-  a photo, the edits change, or the stage parameters change under them
-  (a detail preview, a camera profile bound when the photo opens), since
-  the view does not show any of these: a
-  zoom glide just after a photo switch renders a draft of the new photo.
-  With the view still, a draft is for something else (a white balance
-  drag that corrects the planes, a tile developed again), so it renders.
+- Slider and white balance drags do not use the film from an older
+  edit, even if the view is moving. The content generation
+  (`FilmField::content`) also changes for a detail preview or a camera
+  profile bound when the photo opens.
 - Grain stays in the draft. It is drawn at film-pixel positions in the
   frame with the photo's seed, and the draft's grid does not move while a
   slider moves, so it does not flicker or swim; it is the full grain as it

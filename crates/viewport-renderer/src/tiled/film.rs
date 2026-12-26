@@ -8,6 +8,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use image_domain::SourceMap;
+
 use super::{
     ComposeView, DrawPlacement, LETTERBOX, ReferencePlane, TileDraw, TiledCompositor,
     reference_linear,
@@ -18,6 +20,37 @@ use crate::film::{
     film_renderer, lut_after_film, render_film,
 };
 use crate::reference::PixelAt;
+
+mod cache;
+pub(super) use cache::FilmCache;
+
+/// Reuse policy for a visible Develop view sharing a compositor.
+#[derive(Clone, Copy, Debug)]
+pub struct FilmCachePolicy {
+    /// Stable identity of the view, independent of its content generation.
+    pub scope: u64,
+    /// False when the photo is not shown in Develop or the Loupe (a
+    /// Survey tile): the view keeps only its last output.
+    pub enabled: bool,
+    /// The film input came from current, complete source planes.
+    pub retain: bool,
+    /// Pyramid scale of the source planes wanted for this view.
+    pub source_scale: f64,
+    /// A gesture may show a moved output; editing controls should not.
+    pub moving: bool,
+}
+
+impl Default for FilmCachePolicy {
+    fn default() -> Self {
+        Self {
+            scope: 0,
+            enabled: true,
+            retain: true,
+            source_scale: 0.0,
+            moving: true,
+        }
+    }
+}
 
 /// Which half of the final pass a compose pass runs.
 pub(super) enum FilmPass<'a> {
@@ -30,24 +63,19 @@ pub(super) enum FilmPass<'a> {
     },
 }
 
-/// The last film outputs: the last at full quality and the last draft.
-/// One is reused as it is while the film's input and settings stay the
-/// same (a slider after the film: LUT, curves, grading, grain). While the
-/// view moves, a draft can show the full-quality output moved and scaled
-/// instead (see [`FilmOutput::placed`]).
-#[derive(Default)]
-pub(super) struct FilmCache {
-    full: Option<FilmOutput>,
-    draft: Option<FilmOutput>,
-}
-
 pub(super) struct FilmOutput {
+    scope: u64,
+    retained: bool,
+    base: bool,
+    /// The scope's newest output, kept outside the cap ([`FilmCache`]).
+    last: bool,
+    source_scale: f64,
     input: FilmInput,
     /// The look it renders: the film's settings and the pass before it,
     /// wherever the view is.
     look: FilmLook,
     /// The view's screen → stored map.
-    screen_to_stored: Option<[f64; 6]>,
+    screen_to_stored: SourceMap,
     geometry: FilmGeometry,
     /// Film input pixels no drawn plane covered.
     uncovered: usize,
@@ -90,37 +118,42 @@ impl FilmLook {
 }
 
 impl FilmOutput {
-    /// This output placed in `view` for the draft `geometry` (while the
-    /// view moves; a small one drafts at full quality), as the
-    /// uniform of the pass after the film: when it shows the same look,
-    /// only moved and scaled (a pan or a zoom), covers all that is drawn,
-    /// and its pixels on screen are no bigger than the draft's would be.
-    /// A draft then shows it at once instead of rendering (#336).
-    fn placed(&self, view: &ComposeView, geometry: &FilmGeometry) -> Option<[f32; 8]> {
-        if !geometry.field.draft || self.look != FilmLook::new(view, geometry) {
-            return None;
-        }
-        let [a, b, c, d, e, f] = self.screen_to_stored?;
-        let [na, nb, nc, nd, ne, nf] = view.screen_to_stored.affine()?;
-        // Only a moved view: with the view where it was, the draft is for
-        // something else (a dragged control, a tile developed again),
-        // which only a new render shows.
-        if [a, b, c, d, e, f] == [na, nb, nc, nd, ne, nf] {
-            return None;
-        }
-        let det = na * nd - nb * nc;
-        if det.abs() < 1e-12 {
-            return None;
-        }
+    fn bytes(&self) -> u64 {
+        super::rgba16f_bytes(
+            self.geometry.window[2] as u32,
+            self.geometry.window[3] as u32,
+        )
+    }
+
+    /// Places a retained output over a moving view or on the exact grid
+    /// of a settled view.
+    fn placed(
+        &self,
+        view: &ComposeView,
+        geometry: &FilmGeometry,
+        full: &FilmGeometry,
+    ) -> Option<[f32; 8]> {
         // This output's screen → the view's screen.
-        let to_view = |(x, y): (f64, f64)| {
-            let (sx, sy) = (a * x + b * y + e - ne, c * x + d * y + f - nf);
-            ((nd * sx - nb * sy) / det, (na * sy - nc * sx) / det)
-        };
-        let (ox, oy) = to_view((0.0, 0.0));
-        let (xx, xy) = to_view((1.0, 0.0));
-        let (yx, yy) = to_view((0.0, 1.0));
-        let (sx, shear_x, shear_y, sy) = (xx - ox, xy - oy, yx - ox, yy - oy);
+        let [sx, shear_y, shear_x, sy, ox, oy] =
+            match (self.screen_to_stored, view.screen_to_stored) {
+                (
+                    SourceMap::Affine([a, b, c, d, e, f]),
+                    SourceMap::Affine([na, nb, nc, nd, ne, nf]),
+                ) => {
+                    let det = na * nd - nb * nc;
+                    if det.abs() < 1e-12 {
+                        return None;
+                    }
+                    let to_view = |x, y| ((nd * x - nb * y) / det, (na * y - nc * x) / det);
+                    let (sx, shear_x) = to_view(a, c);
+                    let (shear_y, sy) = to_view(b, d);
+                    let (ox, oy) = to_view(e - ne, f - nf);
+                    [sx, shear_y, shear_x, sy, ox, oy]
+                }
+                (SourceMap::Warp(old), SourceMap::Warp(new)) => old.input_affine_to(&new)?,
+                _ => return None,
+            };
+        let to_view = |(x, y): (f64, f64)| (sx * x + shear_y * y + ox, shear_x * x + sy * y + oy);
         let ratio = sx.abs().max(1e-12);
         if sx <= 0.0
             || (sy - sx).abs() > 1e-6 * ratio
@@ -130,22 +163,62 @@ impl FilmOutput {
             return None;
         }
         let ours = &self.geometry;
-        let scale = ours.scale * ratio;
-        if scale > geometry.scale * (1.0 + 1e-6) {
-            return None;
-        }
-        let corner = to_view((
-            ours.frame_origin.0 + ours.window[0] as f64 * ours.scale,
-            ours.frame_origin.1 + ours.window[1] as f64 * ours.scale,
-        ));
+        let mut scale = ours.scale * ratio;
+        let grid_origin = to_view(ours.frame_origin);
+        let corner_at = |origin: (f64, f64), scale| {
+            (
+                origin.0 + ours.window[0] as f64 * scale,
+                origin.1 + ours.window[1] as f64 * scale,
+            )
+        };
+        let same_scale = (scale - full.scale).abs() <= 1e-6 * full.scale
+            && (ours.pitch_um - full.pitch_um).abs() <= 1e-6 * full.pitch_um
+            && ours.full_pitch_um == full.full_pitch_um;
+        let phase = (grid_origin.0 - full.frame_origin.0)
+            .abs()
+            .max((grid_origin.1 - full.frame_origin.1).abs());
+        let mut corner = corner_at(grid_origin, scale);
         let (w, h) = (ours.window[2] as f64, ours.window[3] as f64);
-        let [x0, y0, x1, y1] = view.drawn_rect();
-        // A pixel's slack: frames round to whole pixels.
-        let covers = corner.0 <= x0 + 1.0
-            && corner.1 <= y0 + 1.0
-            && corner.0 + w * scale >= x1 - 1.0
-            && corner.1 + h * scale >= y1 - 1.0;
-        covers.then_some([
+        if geometry.field.draft {
+            if !self.base && scale > geometry.scale * (1.0 + 1e-6) {
+                return None;
+            }
+            // At the same pitch, put the cached grain on the grid a fresh
+            // render will use. Its origin can round differently after a pan.
+            if same_scale && phase <= 0.5 * (ratio + 1.0) + 1e-5 {
+                scale = full.scale;
+                corner = corner_at(full.frame_origin, full.scale);
+            }
+            let [x0, y0, x1, y1] = view.drawn_rect();
+            // A whole-frame base can clamp its rounded edge even when
+            // zoomed in far enough for that edge to span a screen pixel.
+            let slack = if self.base { scale.max(1.0) } else { 1.0 };
+            if corner.0 > x0 + slack
+                || corner.1 > y0 + slack
+                || corner.0 + w * scale < x1 - slack
+                || corner.1 + h * scale < y1 - slack
+            {
+                return None;
+            }
+        } else {
+            // Reuse only the same grid (including its phase for grain),
+            // and require the entire window, including its blur margin.
+            let [x, y, width, height] = geometry.window;
+            let [left, top, old_width, old_height] = ours.window;
+            if !same_scale
+                || ours.size != geometry.size
+                || phase > 1e-5
+                || left > x
+                || top > y
+                || left + old_width < x + width
+                || top + old_height < y + height
+            {
+                return None;
+            }
+            scale = geometry.scale;
+            corner = corner_at(geometry.frame_origin, geometry.scale);
+        }
+        Some([
             2.0,
             scale as f32,
             corner.0 as f32,
@@ -160,10 +233,8 @@ impl FilmOutput {
 
 /// What a film output was rendered from: the film's settings and window,
 /// the pass before the film and the planes it drew. A plane's texture is
-/// never written after it is made, and the cache holds it, so the same
-/// textures with the same view give the same input without reading it
-/// back. Equal inputs from other planes (a tile developed again) render
-/// again.
+/// never written after it is made, so its ID identifies the exact input
+/// without keeping the texture alive after its own cache evicts it.
 #[derive(PartialEq)]
 struct FilmInput {
     key: u64,
@@ -172,7 +243,7 @@ struct FilmInput {
     size: (usize, usize),
     pitch: (u64, u64),
     before: ComposeView,
-    draws: Vec<(wgpu::Texture, DrawPlacement, Option<[f32; 9]>)>,
+    draws: Vec<(u64, DrawPlacement, Option<[f32; 9]>)>,
 }
 
 impl FilmInput {
@@ -197,7 +268,7 @@ impl FilmInput {
             },
             draws: draws
                 .iter()
-                .map(|draw| (draw.plane.texture.clone(), draw.placement, draw.correction))
+                .map(|draw| (draw.plane.id, draw.placement, draw.correction))
                 .collect(),
         }
     }
@@ -218,7 +289,7 @@ pub struct FilmStats {
     pub before: Duration,
     /// The film itself (zero when its last output was reused).
     pub film: Duration,
-    /// The last output was reused: nothing before the film changed.
+    /// A kept output was reused rather than running the film again.
     pub reused: bool,
     /// Film input pixels no drawn plane covered, so the film read black
     /// there. Zero when the caller draws everything [`film_reach`] names.
@@ -353,6 +424,7 @@ fn after_film_view(view: &ComposeView) -> ComposeView {
 pub(super) struct FilmGpuPath {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
+    output_pipeline: wgpu::ComputePipeline,
     input: Option<wgpu::Buffer>,
     output: Option<wgpu::Buffer>,
     /// The uncovered pixels' count, and a copy of it to read.
@@ -408,6 +480,18 @@ impl FilmGpuPath {
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
+        let output_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("film preview output"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("film_output.wgsl").into()),
+        });
+        let output_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("film preview output"),
+            layout: None,
+            module: &output_shader,
+            entry_point: Some("film_output_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
         let small = |label, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -433,6 +517,7 @@ impl FilmGpuPath {
         Some(Self {
             layout,
             pipeline,
+            output_pipeline,
             input: None,
             output: None,
             counter,
@@ -506,7 +591,7 @@ impl TiledCompositor {
         })
     }
 
-    /// Uploads the film's RGB output as an RGBA32F plane, each row band
+    /// Uploads the film's RGB output as an RGBA16F plane, each row band
     /// converted and written on its own thread.
     fn upload_film_output(&self, rgb: &[f32], width: usize, height: usize) -> wgpu::TextureView {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -519,14 +604,15 @@ impl TiledCompositor {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
+            format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         in_bands(height, copy_threads(), |rows| {
-            let texels: Vec<f32> = rgb[rows.start * width * 3..rows.end * width * 3]
+            let texels: Vec<u16> = rgb[rows.start * width * 3..rows.end * width * 3]
                 .chunks_exact(3)
                 .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 1.0])
+                .map(|value| half::f16::from_f32(value).to_bits())
                 .collect();
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -542,7 +628,7 @@ impl TiledCompositor {
                 bytemuck::cast_slice(&texels),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(width as u32 * 16),
+                    bytes_per_row: Some(width as u32 * 8),
                     rows_per_image: Some(rows.len() as u32),
                 },
                 wgpu::Extent3d {
@@ -558,7 +644,7 @@ impl TiledCompositor {
 
     /// The film over `pass` (the pass before the film) without leaving the
     /// GPU: `pass` becomes film-gpu's input buffer, the film renders into
-    /// an output buffer, and that is copied into the output plane. Returns
+    /// an f32 output buffer, and that is converted into the preview plane. Returns
     /// the plane and the pixels no plane covered; `Ok(None)` when the
     /// device or the renderer cannot, so the caller copies through the
     /// CPU.
@@ -581,16 +667,14 @@ impl TiledCompositor {
         let FilmGpuPath {
             layout,
             pipeline,
+            output_pipeline,
             input: kept_input,
             output: kept_output,
             counter,
             count,
         } = &mut *path;
         let storage = wgpu::BufferUsages::STORAGE;
-        // Rows padded for the copy into the output plane.
-        let output_row = (width * 16).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let input_size = u64::from(width) * u64::from(height) * 16;
-        let output_size = u64::from(output_row) * u64::from(height);
         // A window whose buffers the device cannot bind goes through the
         // CPU (film-gpu then renders it in tiles): binding one would fail
         // validation, which panics outside an error scope.
@@ -598,7 +682,7 @@ impl TiledCompositor {
         let limit = limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size);
-        if input_size.max(output_size) > limit {
+        if input_size > limit {
             *kept_input = None;
             *kept_output = None;
             return Ok(None);
@@ -609,8 +693,8 @@ impl TiledCompositor {
             &self.device,
             kept_output,
             "film output",
-            output_size,
-            storage | wgpu::BufferUsages::COPY_SRC,
+            input_size,
+            storage,
         );
         let view = pass.create_view(&wgpu::TextureViewDescriptor::default());
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -658,7 +742,7 @@ impl TiledCompositor {
             input,
             width as usize * 4,
             output,
-            output_row as usize / 4,
+            width as usize * 4,
         );
         match renderer.render_on_gpu(&self.device, &self.queue, &request) {
             Ok(()) => {}
@@ -675,29 +759,38 @@ impl TiledCompositor {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let output_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("film preview output"),
+            layout: &output_pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: output.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
         });
         {
             let mut pending = self.pending();
-            self.encoder(&mut pending).copy_buffer_to_texture(
-                wgpu::TexelCopyBufferInfo {
-                    buffer: output,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(output_row),
-                        rows_per_image: Some(height),
-                    },
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                texture.size(),
-            );
+            {
+                let mut compute =
+                    self.encoder(&mut pending)
+                        .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("film preview output"),
+                            timestamp_writes: None,
+                        });
+                compute.set_pipeline(output_pipeline);
+                compute.set_bind_group(0, &output_group, &[]);
+                compute.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+            }
             self.submit(&mut pending);
         }
         // Waits for the film, as the copy through the CPU does.
@@ -722,10 +815,7 @@ impl TiledCompositor {
         } else {
             0
         };
-        Ok(Some((
-            texture.create_view(&wgpu::TextureViewDescriptor::default()),
-            uncovered,
-        )))
+        Ok(Some((view, uncovered)))
     }
 
     /// How the last frame with a film look went.
@@ -736,6 +826,32 @@ impl TiledCompositor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Drops the outputs of one view without disturbing other panes.
+    pub fn clear_film_cache(&self, scope: u64) {
+        self.film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .invalidate(scope, None);
+    }
+
+    /// Sets the film output cap instead of the one from physical RAM (tests
+    /// of a small machine). Each view's last output stays outside it.
+    #[doc(hidden)]
+    pub fn set_film_cache_cap(&self, bytes: u64) {
+        self.film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_cap(bytes);
+    }
+
+    /// Bytes of film output textures retained across all visible panes.
+    pub fn film_cache_bytes(&self) -> u64 {
+        self.film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .bytes()
+    }
+
     pub(super) fn compose_film(
         &self,
         view: &ComposeView,
@@ -743,34 +859,71 @@ impl TiledCompositor {
         readable: bool,
         geometry: &FilmGeometry,
         renderer: &dyn FilmRenderer,
+        policy: FilmCachePolicy,
     ) -> Result<Arc<wgpu::Texture>, RenderError> {
         let started = Instant::now();
         let mut cache = self
             .film_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cache = &mut *cache;
-        // A draft first looks for the full-quality output: a slider after
-        // the film leaves it as it was.
-        let mut wanted: Vec<FilmGeometry> =
-            full_quality(view, geometry, renderer).into_iter().collect();
-        wanted.push(*geometry);
-        let exact = wanted.iter().find_map(|wanted| {
-            let input = FilmInput::new(view, draws, wanted);
-            [cache.full.as_ref(), cache.draft.as_ref()]
-                .into_iter()
-                .flatten()
-                .find(|output| output.input == input)
-                .map(|output| (output, wanted.uniform(), *wanted))
-        });
-        // While the view moves, the full-quality output moved and scaled,
-        // when it covers the view and is no coarser than a draft.
-        let placed = || {
-            let output = cache.full.as_ref()?;
-            let uniform = output.placed(view, geometry)?;
-            Some((output, uniform, output.geometry))
+        let look = FilmLook::new(view, geometry);
+        cache.invalidate(policy.scope, Some(&look));
+        if !policy.enabled {
+            cache.keep_last_only(policy.scope);
+        }
+        let retain = policy.enabled && !geometry.field.draft && policy.retain;
+        let input = FilmInput::new(view, draws, geometry);
+        let full = full_quality(view, geometry, renderer);
+        let full_input = full.map(|full| FilmInput::new(view, draws, &full));
+        let entries = || {
+            cache
+                .entries()
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, output)| output.scope == policy.scope)
         };
-        let found = exact.or_else(placed).map(|(output, uniform, shown)| {
+        let exact_full = entries().find_map(|(index, output)| {
+            if output.retained && output.input == input {
+                Some((index, geometry.uniform(), *geometry))
+            } else if full_input.as_ref() == Some(&output.input) {
+                full.map(|full| (index, full.uniform(), full))
+            } else {
+                None
+            }
+        });
+        let placed = || {
+            if geometry.field.draft && !policy.moving {
+                return None;
+            }
+            entries()
+                .filter(|(_, output)| output.retained)
+                .filter(|(_, output)| {
+                    geometry.field.draft || output.source_scale == policy.source_scale
+                })
+                // A low-level caller can change the input planes in place
+                // without a scope or a new content generation.
+                .filter(|(_, output)| {
+                    policy.scope != 0
+                        || (output.input.before != input.before
+                            && (!geometry.field.draft
+                                || output.screen_to_stored != view.screen_to_stored))
+                })
+                .filter_map(|(index, output)| {
+                    let uniform =
+                        output.placed(view, geometry, full.as_ref().unwrap_or(geometry))?;
+                    Some((index, uniform, output.geometry))
+                })
+                .min_by(|a, b| a.1[1].total_cmp(&b.1[1]))
+        };
+        let exact_other = || {
+            entries()
+                .find(|(_, output)| output.input == input)
+                .map(|(i, _)| (i, geometry.uniform(), *geometry))
+        };
+        let found = exact_full.or_else(placed).or_else(exact_other);
+        let found = found.map(|(index, uniform, shown)| {
+            let output = cache.touch(index);
             (
                 output.path,
                 output.uncovered,
@@ -785,12 +938,6 @@ impl TiledCompositor {
         let (path, uncovered, plane, uniform, geometry) = match found {
             Some(found) => found,
             None => {
-                let slot = if geometry.draft > 1 {
-                    &mut cache.draft
-                } else {
-                    &mut cache.full
-                };
-                *slot = None;
                 let pass = self.compose_pass(
                     &before_film_view(view, geometry),
                     draws,
@@ -829,10 +976,17 @@ impl TiledCompositor {
                 };
                 drop(pass);
                 film = read.elapsed();
-                *slot = Some(FilmOutput {
-                    input: FilmInput::new(view, draws, geometry),
-                    look: FilmLook::new(view, geometry),
-                    screen_to_stored: view.screen_to_stored.affine(),
+                let retained = retain && uncovered == 0;
+                let [x, y, width, height] = geometry.window;
+                cache.insert(FilmOutput {
+                    scope: policy.scope,
+                    retained,
+                    base: retained && (x, y) == (0, 0) && (width, height) == geometry.size,
+                    last: true,
+                    source_scale: policy.source_scale,
+                    input,
+                    look,
+                    screen_to_stored: view.screen_to_stored,
                     geometry: *geometry,
                     uncovered,
                     path,

@@ -56,7 +56,7 @@ use crate::unroll;
 use crate::{OUTPUT_FORMAT, RenderError};
 
 mod film;
-pub use film::{FilmStats, film_reach};
+pub use film::{FilmCachePolicy, FilmStats, film_reach};
 mod spots;
 
 pub use spots::{SpotContext, SpotPatchPlane};
@@ -182,6 +182,7 @@ pub fn supersample_factor(level_per_screen: f64) -> u32 {
 
 /// One RGBA16F plane on the GPU (a whole level, a tile, or a stage output).
 pub struct TilePlane {
+    id: u64,
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
     width: u32,
@@ -1799,6 +1800,10 @@ impl TiledCompositor {
             }],
         });
         TilePlane {
+            id: {
+                static NEXT_PLANE: AtomicU64 = AtomicU64::new(1);
+                NEXT_PLANE.fetch_add(1, Ordering::Relaxed)
+            },
             texture,
             bind_group,
             width,
@@ -2456,9 +2461,21 @@ impl TiledCompositor {
         draws: &[TileDraw<'_>],
         readable: bool,
     ) -> Result<Arc<wgpu::Texture>, RenderError> {
+        self.compose_with_film(view, draws, readable, film::FilmCachePolicy::default())
+    }
+
+    /// Composes a view whose film cache is shared with other visible panes.
+    pub fn compose_with_film(
+        &self,
+        view: &ComposeView,
+        draws: &[TileDraw<'_>],
+        readable: bool,
+        policy: FilmCachePolicy,
+    ) -> Result<Arc<wgpu::Texture>, RenderError> {
         if let Some((geometry, renderer)) = film::film_view(view) {
-            return self.compose_film(view, draws, readable, &geometry, renderer.as_ref());
+            return self.compose_film(view, draws, readable, &geometry, renderer.as_ref(), policy);
         }
+        self.clear_film_cache(policy.scope);
         self.compose_pass(view, draws, readable, None)
     }
 

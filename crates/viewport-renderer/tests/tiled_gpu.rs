@@ -4950,10 +4950,8 @@ fn a_film_draft_is_cheaper_and_the_settled_frame_is_unchanged() {
 }
 
 /// While the view moves (#336), a film draft shows the full-quality film
-/// output moved or scaled instead of rendering, where that covers the view
-/// and is no coarser than a draft: a pan shows the same pixels moved, a
-/// zoom the output scaled. A changed look, or an output that does not
-/// cover the view, renders a draft.
+/// output moved or scaled. The whole frame backs uncovered zoomed views;
+/// revisiting a settled window needs neither a draft nor a new render.
 #[test]
 fn a_moving_view_shows_the_film_output_moved_or_scaled() {
     use std::sync::Arc;
@@ -5065,27 +5063,121 @@ fn a_moving_view_shows_the_film_output_moved_or_scaled() {
             "({x}, {y})"
         );
     }
-    // Zooming out: the output scaled down. Zooming in, it would be coarser
-    // than this small view's draft, which is at full quality.
     let (_, stats) = compose(&view(2.5, (40.0, 30.0), 1.0, true));
     assert!(stats.reused, "{stats:?}");
     let (_, stats) = compose(&view(1.6, (-50.0, -40.0), 1.0, true));
+    assert!(stats.reused, "even a coarser Fit base can back a gesture");
+    let close = view(1.0, (-200.0, -100.0), 1.0, false);
+    let (closer, cold) = compose(&close);
+    assert!(!cold.reused);
+    let (fit_again, stats) = compose(&view(2.0, (0.0, 0.0), 1.0, false));
+    assert_eq!((stats.reused, stats.draft), (true, 1));
+    assert_eq!(fit_again, settled);
+    let (close_again, stats) = compose(&close);
+    assert_eq!((stats.reused, stats.draft), (true, 1));
+    assert_eq!(close_again, closer);
+    // The 1:1 output does not cover a pan past its window, but Fit does.
+    let other = view(1.0, (-500.0, -100.0), 1.0, true);
+    let (_, stats) = compose(&other);
+    assert_eq!((stats.reused, stats.window), (true, (800, 500)));
+    // A narrower view entirely inside the 1:1 film window takes its
+    // visible pixels and blur margin from exactly the same grain grid.
+    let inside = ComposeView {
+        width: 700,
+        height: 440,
+        ..view(1.0, (-230.0, -120.0), 1.0, false)
+    };
+    let (kept, stats) = compose(&inside);
+    assert!(stats.reused, "{stats:?}");
+    compositor.clear_film_cache(0);
+    let (fresh, stats) = compose(&inside);
     assert!(!stats.reused);
-    // A changed look renders a draft.
-    let (_, stats) = compose(&view(2.0, (-30.0, -20.0), 1.3, true));
+    assert_eq!(kept, fresh, "same-scale reuse preserves every grain pixel");
+    // A fractional pan shifts the grid, so only a fresh settle is exact.
+    let fraction = ComposeView {
+        width: 650,
+        height: 400,
+        ..view(1.0, (-250.25, -140.0), 1.0, false)
+    };
+    let (_, stats) = compose(&fraction);
+    assert!(!stats.reused, "{stats:?}");
+    // A changed look renders a draft and invalidates the old windows.
+    let (_, stats) = compose(&view(1.0, (-200.0, -100.0), 1.3, true));
     assert!(!stats.reused);
-    // The 1:1 output does not cover a pan past its window.
-    let (_, stats) = compose(&view(1.0, (-200.0, -100.0), 1.0, false));
+    let (_, stats) = compose(&close);
     assert!(!stats.reused);
-    let (_, stats) = compose(&view(1.0, (-500.0, -100.0), 1.0, true));
-    assert!(!stats.reused);
-    // The settled frame renders again, at full quality.
-    let (_, stats) = compose(&view(2.0, (-30.0, -20.0), 1.0, false));
-    assert_eq!((stats.reused, stats.draft), (false, 1));
     // A moving view does not show another photo or other edits (a new
     // content generation) with the film of the last.
     let (_, stats) = compose(&view_of(2.0, (-60.0, -40.0), 1.0, true, 1));
     assert!(!stats.reused, "{stats:?}");
+
+    // Two panes keep separate outputs in a single compositor. Clearing
+    // one on a photo switch leaves the other pane's output alive.
+    use viewport_renderer::film::FilmCachePolicy;
+    let fit = view(2.0, (0.0, 0.0), 1.0, false);
+    let in_pane_as = |view: &ComposeView, scope, enabled| {
+        compositor
+            .compose_with_film(
+                view,
+                &draws,
+                false,
+                FilmCachePolicy {
+                    scope,
+                    enabled,
+                    ..FilmCachePolicy::default()
+                },
+            )
+            .expect("compose pane");
+        compositor.film_stats().expect("film pane").reused
+    };
+    let in_pane = |scope| in_pane_as(&fit, scope, true);
+    compositor.clear_film_cache(0);
+    assert!(!in_pane(1));
+    let one = compositor.film_cache_bytes();
+    assert!(!in_pane(2));
+    assert_eq!(compositor.film_cache_bytes(), one * 2);
+    assert!(in_pane(1));
+    compositor.clear_film_cache(1);
+    assert_eq!(compositor.film_cache_bytes(), one);
+    assert!(in_pane(2));
+    assert!(!in_pane(1));
+    // A pane outside Develop and the Loupe (a Survey tile) keeps only its
+    // last output: the same view again reuses it, another view replaces it.
+    compositor.clear_film_cache(1);
+    compositor.clear_film_cache(2);
+    let closer = view(1.0, (-200.0, -100.0), 1.0, false);
+    assert!(!in_pane_as(&fit, 3, false));
+    assert!(in_pane_as(&fit, 3, false));
+    let one = compositor.film_cache_bytes();
+    assert!(!in_pane_as(&closer, 3, false));
+    assert!(in_pane_as(&closer, 3, false));
+    assert!(!in_pane_as(&fit, 3, false));
+    assert_eq!(compositor.film_cache_bytes(), one);
+
+    // A machine whose cap is smaller than one output (an 8 GB Mac at 1:1
+    // on a 5K display): the view's last output stays, so a slider after
+    // the film still reuses it; older outputs leave.
+    compositor.clear_film_cache(3);
+    compositor.set_film_cache_cap(one / 4);
+    assert!(!in_pane_as(&fit, 4, true));
+    assert_eq!(compositor.film_cache_bytes(), one);
+    for grade in [20.0, 40.0, 60.0] {
+        let graded = ComposeView {
+            grading: Some(ColourGrading {
+                shadows: GradeRange {
+                    hue: grade,
+                    saturation: 30.0,
+                    luminance: 0.0,
+                },
+                ..ColourGrading::NEUTRAL
+            }),
+            ..fit
+        };
+        assert!(in_pane_as(&graded, 4, true), "graded {grade}");
+    }
+    assert!(!in_pane_as(&closer, 4, true));
+    assert!(!in_pane_as(&fit, 4, true), "the older output left");
+    assert_eq!(compositor.film_cache_bytes(), one);
     install_film_renderer(None);
 }
 

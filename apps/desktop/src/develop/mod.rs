@@ -1442,13 +1442,17 @@ impl DevelopController {
         if !histogram && !self.clipping_hover.replace(ClippingOverlay::OFF).is_off() {
             self.publish_clipping(&app);
         }
-        Self::sync_surround(&app, self.pool.borrow_mut().as_mut());
-        if let Some(view) = self
-            .pool
-            .borrow_mut()
-            .as_mut()
-            .and_then(DevelopPool::current_mut)
-        {
+        // The Loupe shares Develop's renderer, zoom and pan.
+        let cache_film = !app.global::<LibraryState>().get_active()
+            && !app.global::<crate::SurveyState>().get_active();
+        let mut pool = self.pool.borrow_mut();
+        Self::sync_surround(&app, pool.as_mut());
+        let Some(pool) = pool.as_mut() else { return };
+        if let Some(view) = pool.companion_mut() {
+            view.set_film_cache_enabled(cache_film);
+        }
+        if let Some(view) = pool.current_mut() {
+            view.set_film_cache_enabled(cache_film);
             view.set_histogram_enabled(histogram);
             view.set_clipping_overlay(self.shown_clipping());
             view.set_spot_visualise(self.spot_visualise.get());
@@ -2080,6 +2084,16 @@ impl DevelopController {
 
     /// Where the renderer is with the open photo (#30).
     /// The view of the open photo and, while comparing, the candidate's.
+    /// Whether the open photo's view keeps its film outputs (Develop and
+    /// the Loupe), if a photo is open.
+    pub fn film_cache_enabled(&self) -> Option<bool> {
+        self.pool
+            .borrow()
+            .as_ref()
+            .and_then(DevelopPool::current)
+            .map(DevelopView::film_cache_enabled)
+    }
+
     pub fn view_states(&self) -> [Option<ViewState>; 2] {
         let pool = self.pool.borrow();
         let state = |view: Option<&DevelopView>| view.and_then(DevelopView::view).copied();

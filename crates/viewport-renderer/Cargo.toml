@@ -16,6 +16,12 @@ image-domain = { path = "../image-domain" }
 pollster.workspace = true
 wgpu.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation"] }
+
 [dev-dependencies]
 camera-profiles = { path = "../camera-profiles" }
 png.workspace = true
