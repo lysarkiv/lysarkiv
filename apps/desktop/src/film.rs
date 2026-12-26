@@ -118,17 +118,23 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
     let state = app.global::<FilmState>();
     state.set_has_look(look.is_some());
     state.set_enabled(look.is_some_and(|look| look.enabled));
-    state.set_stock_card(look.map_or("", |look| look.stock.name.as_str()).into());
-    state.set_paper_card(
-        look.map_or("", |look| {
-            look.paper
-                .as_ref()
-                .map_or("Scan", |paper| paper.name.as_str())
+    state.set_stock_name(look.map_or("", |look| look.stock.name.as_str()).into());
+    state.set_route(
+        look.map(|look| match &look.paper {
+            Some(paper) => format!("{} → printed on {}", look.stock.name, paper.name),
+            None => format!("{} → scanned", look.stock.name),
         })
+        .unwrap_or_default()
         .into(),
     );
+    let status = look.map(|look| store.status(look));
+    state.set_missing(
+        matches!(&status, Some(FilmStatus::Missing(_)))
+            || look.is_some_and(|look| !look.enabled && store.missing(look).next().is_some()),
+    );
     state.set_status(
-        look.and_then(|look| store.status(look).message())
+        status
+            .and_then(|status| status.message())
             .unwrap_or_default()
             .into(),
     );
@@ -137,7 +143,18 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
             .unwrap_or_default()
             .into(),
     );
-    let mut stocks = store.choices(Choice::Stock);
+    let mut stocks = Vec::new();
+    // One flag for the placeholder at index zero, then a heading for
+    // each nonempty group and a flag for each stock below it.
+    let mut headings = vec![false];
+    for (label, entries) in store.stock_groups() {
+        if !entries.is_empty() {
+            stocks.push(FilmData::new("", label));
+            headings.push(true);
+            headings.resize(headings.len() + entries.len(), false);
+            stocks.extend(entries);
+        }
+    }
     let mut tables = store.choices(Choice::Table);
     let mut papers = look
         .map(|look| store.papers(&look.stock))
@@ -146,6 +163,7 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
     state.set_has_stocks(!stocks.is_empty());
     state.set_has_tables(!tables.is_empty());
     let stock_index = selection(&mut stocks, look.map(|look| &look.stock), "Choose film", "");
+    headings.resize(stocks.len(), false);
     let paper_index = selection(
         &mut papers,
         look.and_then(|look| look.paper.as_ref()),
@@ -164,6 +182,7 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
     state.set_stock_ids(model(
         stocks.iter().map(|item| SharedString::from(&item.sha256)),
     ));
+    state.set_stock_headings(model(headings));
     state.set_stock_index(stock_index);
     state.set_papers(model(
         papers.iter().map(|item| SharedString::from(&item.name)),

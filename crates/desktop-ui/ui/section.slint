@@ -6,7 +6,6 @@
 
 import { Appearance, DevelopMetrics, Metrics, Motion, Palette } from "theme.slint";
 import { Icon } from "icon.slint";
-import { Commands } from "commands.slint";
 
 // How a fold marker is drawn (#378): a small filled triangle, the app's,
 // or a thin chevron, which the style lab shows beside it.
@@ -222,6 +221,7 @@ export component SectionSwitch inherits Rectangle {
     in property <bool> enabled: true;
     // The pointer is over the heading's row.
     in property <bool> row-hovered: false;
+    callback toggled();
     out property <bool> hovered: touch.has-hover;
     // Off shows at once; only the pointer and focus fade it in.
     property <bool> kept: !root.on;
@@ -230,7 +230,7 @@ export component SectionSwitch inherits Rectangle {
 
     function toggle() {
         if root.enabled {
-            Commands.run("develop.toggle_section", "{\"section\":\"" + root.section-id + "\"}");
+            root.toggled();
         }
     }
 

@@ -514,6 +514,8 @@ pub const PRESETS_HEADING: &str = "presets";
 /// The LUTs section's heading (#368), after Presets: the LUT's settings
 /// (#81) are its rows (#437), and ui/adjustments.slint adds the list.
 pub const LUTS_HEADING: &str = "luts";
+pub const FILM_HEADING: &str = "film";
+pub const FILM_PREVIEWS: &str = "film_previews";
 /// The Profile section's heading id (#254), after Calibration.
 pub const PROFILE_HEADING: &str = "profile";
 
@@ -541,10 +543,20 @@ pub fn panel_headings() -> Vec<PanelHeading> {
             headings.push(heading);
         }
     }
-    headings.push(PanelHeading {
-        id: PROFILE_HEADING.to_owned(),
-        label: "Profile",
-    });
+    headings.extend([
+        PanelHeading {
+            id: FILM_HEADING.to_owned(),
+            label: "Film",
+        },
+        PanelHeading {
+            id: PROFILE_HEADING.to_owned(),
+            label: "Profile",
+        },
+        PanelHeading {
+            id: FILM_PREVIEWS.to_owned(),
+            label: "Film previews",
+        },
+    ]);
     headings.extend(DISCLOSURES.iter().map(|disclosure| PanelHeading {
         id: disclosure.id.to_owned(),
         label: disclosure.label,

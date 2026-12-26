@@ -6,7 +6,7 @@ use develop_settings::{SectionSwitch, WhiteBalanceMode};
 use slint::{ComponentHandle, Model, VecModel};
 
 use crate::edits::{self, EditController};
-use crate::edits::{LUTS_HEADING, PRESETS_HEADING, PROFILE_HEADING};
+use crate::edits::{FILM_HEADING, LUTS_HEADING, PRESETS_HEADING, PROFILE_HEADING};
 use crate::{
     AppWindow, BlackWhiteState, ControlRow, Editor, PanelLayoutState, SectionSpan, VignetteState,
     WhiteBalanceState,
@@ -194,8 +194,8 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
             _ => runs.push((index, 1)),
         }
     }
-    // The sections that show, in the panel's order (#382): Presets and
-    // Profile have no rows; a heading the arrangement lacks keeps its
+    // The sections that show, in the panel's order (#382): Presets, Film and
+    // Profile have no control rows; a heading the arrangement lacks keeps its
     // rows, last.
     let arrangement = arrangement(app);
     let run_of = |id: &str| {
@@ -210,7 +210,10 @@ fn sync_sections(app: &AppWindow, controls: &VecModel<ControlRow>) {
         }
         // LUTs has the LUT's strength row (#437), so it is laid out as the
         // control sections are.
-        if id == PRESETS_HEADING || id == PROFILE_HEADING {
+        if matches!(
+            id.as_str(),
+            PRESETS_HEADING | FILM_HEADING | PROFILE_HEADING
+        ) {
             placed.push((id.clone(), None));
         } else if let Some(run) = run_of(id) {
             placed.push((id.clone(), Some(run)));

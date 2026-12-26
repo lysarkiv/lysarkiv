@@ -29,6 +29,7 @@ component DropdownRow inherits Rectangle {
     in property <string> id-prefix;
     in property <bool> current;
     in property <bool> highlighted;
+    in property <bool> heading;
     callback chosen();
     callback removed();
     callback hovered();
@@ -39,11 +40,13 @@ component DropdownRow inherits Rectangle {
     accessible-role: list-item;
     accessible-label: root.item.label;
     accessible-id: root.id-prefix + "." + root.item.id;
-    accessible-checkable: true;
+    accessible-enabled: !root.heading;
+    accessible-checkable: !root.heading;
     accessible-checked: root.current;
-    accessible-action-default => { root.chosen(); }
+    accessible-action-default => { if !root.heading { root.chosen(); } }
 
     touch := TouchArea {
+        enabled: !root.heading;
         clicked => { root.chosen(); }
         changed has-hover => {
             if self.has-hover {
@@ -65,7 +68,8 @@ component DropdownRow inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.item.label;
-            color: Palette.text;
+            color: root.heading ? Palette.muted : Palette.text;
+            font-weight: root.heading ? 600 : 400;
             font-size: Metrics.font-body;
             vertical-alignment: center;
             overflow: elide;
@@ -102,6 +106,8 @@ export component Dropdown inherits Rectangle {
     // Or plain choices, by index: choosing one sets `current-index` and
     // reports `index-selected`.
     in property <[string]> labels;
+    // Optional flags for group labels. Every heading is followed by a choice.
+    in property <[bool]> indexed-headings;
     in-out property <int> current-index: -1;
     in property <string> id-prefix;
     in property <bool> enabled: true;
@@ -128,6 +134,11 @@ export component Dropdown inherits Rectangle {
     // Opened from the keyboard: the keys come back here as the list closes.
     property <bool> refocus: false;
 
+    pure function is-heading(index: int) -> bool {
+        return root.indexed && index >= 0 && index < root.indexed-headings.length
+            && root.indexed-headings[index];
+    }
+
     function open() {
         if root.enabled {
             root.refocus = focus.has-focus && root.keyboard-focus;
@@ -136,6 +147,9 @@ export component Dropdown inherits Rectangle {
         }
     }
     function choose(index: int) {
+        if root.is-heading(index) {
+            return;
+        }
         popup.close();
         root.closed();
         if root.refocus {
@@ -242,9 +256,13 @@ export component Dropdown inherits Rectangle {
                         list.content-y = list.height - top - Metrics.dropdown-row-height;
                     }
                 }
-                function move(index: int) {
-                    root.highlight = max(0, min(root.count - 1, index));
-                    self.reveal();
+                function move(index: int, direction: int) {
+                    let candidate = max(0, min(root.count - 1, index));
+                    let next = root.is-heading(candidate) ? candidate + direction : candidate;
+                    if next >= 0 && next < root.count {
+                        root.highlight = next;
+                        self.reveal();
+                    }
                 }
                 init => {
                     self.focus();
@@ -256,27 +274,27 @@ export component Dropdown inherits Rectangle {
                         return accept;
                     }
                     if event.text == Key.DownArrow {
-                        self.move(root.highlight + 1);
+                        self.move(root.highlight + 1, 1);
                         return accept;
                     }
                     if event.text == Key.UpArrow {
-                        self.move(root.highlight - 1);
+                        self.move(root.highlight - 1, -1);
                         return accept;
                     }
                     if event.text == Key.Home {
-                        self.move(0);
+                        self.move(0, 1);
                         return accept;
                     }
                     if event.text == Key.End {
-                        self.move(root.count - 1);
+                        self.move(root.count - 1, -1);
                         return accept;
                     }
                     if event.text == Key.PageUp {
-                        self.move(root.highlight - Metrics.dropdown-max-rows);
+                        self.move(root.highlight - Metrics.dropdown-max-rows, -1);
                         return accept;
                     }
                     if event.text == Key.PageDown {
-                        self.move(root.highlight + Metrics.dropdown-max-rows);
+                        self.move(root.highlight + Metrics.dropdown-max-rows, 1);
                         return accept;
                     }
                     if event.text == Key.Return || event.text == " " {
@@ -322,6 +340,7 @@ export component Dropdown inherits Rectangle {
                         }
                         for label[index] in root.labels: DropdownRow {
                             item: { label: label, id: index, removable: false };
+                            heading: root.is-heading(index);
                             id-prefix: root.id-prefix;
                             current: index == root.current-index;
                             highlighted: index == root.highlight;

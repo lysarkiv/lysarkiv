@@ -11,8 +11,10 @@ use std::rc::Rc;
 use i_slint_core::window::WindowInner;
 use slint::{ComponentHandle, Model, VecModel};
 
-use crate::edits::{LUTS_HEADING, PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings};
-use crate::{AppWindow, PanelLayoutState, PanelSection};
+use crate::edits::{
+    FILM_HEADING, LUTS_HEADING, PRESETS_HEADING, PROFILE_HEADING, PanelHeading, panel_headings,
+};
+use crate::{AppWindow, FilmState, PanelLayoutState, PanelSection};
 
 pub const HISTOGRAM: &str = "histogram";
 /// The LUT section's id before it joined LUTs (#437).
@@ -242,6 +244,9 @@ pub fn publish(app: &AppWindow, layout: &PanelLayout) {
         super::panel::rearrange(app);
     }
     state.set_custom(!layout.is_default());
+    let film = app.global::<FilmState>();
+    film.set_section_shown(layout.shown(FILM_HEADING));
+    film.invoke_previews_visibility_changed();
 }
 
 /// Shows the section menu where a heading or the panel was right-pressed.

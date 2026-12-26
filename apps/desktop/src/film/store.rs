@@ -35,6 +35,16 @@ pub enum Choice {
     Table,
 }
 
+fn sort_choices(entries: &mut Vec<FilmData>) {
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.sha256.cmp(&b.sha256))
+    });
+    entries.dedup_by(|a, b| a.sha256 == b.sha256);
+}
+
 impl Choice {
     fn matches(self, kind: &Kind) -> bool {
         match kind {
@@ -276,25 +286,47 @@ impl FilmStore {
             .filter(|entry| choice.matches(&entry.kind))
             .map(|entry| entry.data.clone())
             .collect::<Vec<_>>();
-        entries.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.sha256.cmp(&b.sha256))
-        });
-        entries.dedup_by(|a, b| a.sha256 == b.sha256);
+        sort_choices(&mut entries);
         entries
+    }
+
+    pub(super) fn stock_groups(&self) -> [(&'static str, Vec<FilmData>); 3] {
+        let mut groups = [
+            ("Colour negative", Vec::new()),
+            ("B&W negative", Vec::new()),
+            ("Slide", Vec::new()),
+        ];
+        for entry in self.read().values().flat_map(|pack| &pack.entries) {
+            let Kind::Profile(info) = &entry.kind else {
+                continue;
+            };
+            if pack::is_stock(info) {
+                let group = if !pack::can_print(info) {
+                    2
+                } else if info.channel_model == ChannelModel::Bw {
+                    1
+                } else {
+                    0
+                };
+                groups[group].1.push(entry.data.clone());
+            }
+        }
+        for (_, entries) in &mut groups {
+            sort_choices(entries);
+        }
+        groups
+    }
+
+    pub(super) fn missing<'a>(&'a self, look: &'a FilmLook) -> impl Iterator<Item = &'a FilmData> {
+        look.data()
+            .filter(move |data| self.resolve(&data.sha256).is_none())
     }
 
     pub(super) fn status(&self, look: &FilmLook) -> FilmStatus {
         if !look.enabled {
             return FilmStatus::Off;
         }
-        let missing = look
-            .data()
-            .filter(|data| self.resolve(&data.sha256).is_none())
-            .cloned()
-            .collect::<Vec<_>>();
+        let missing = self.missing(look).cloned().collect::<Vec<_>>();
         if missing.is_empty() {
             look.status()
         } else {
