@@ -66,10 +66,16 @@ pub(super) fn alt_dragging_a_sharpening_slider_previews_its_mask_or_detail() {
         .detail
         .sharpen_masking;
     assert!(masking > 0.0, "masking {masking}");
+    ui.dispatch(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
     assert_eq!(
         drag(&mut ui, "slider.detail.sharpen_amount", true),
         ["detail"; 4]
     );
+    ui.dispatch(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
     assert_eq!(
         drag(&mut ui, "slider.detail.sharpen_radius", false),
         ["off"; 4]

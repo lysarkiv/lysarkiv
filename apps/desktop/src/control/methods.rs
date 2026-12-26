@@ -55,6 +55,10 @@ pub const METHODS: &[(&str, &str)] = &[
         "{id, dx?, dy?, button?, x?, y?}: lets go of the button at a widget point, offset by dx, dy logical px, ending a held ui.drag.",
     ),
     (
+        "ui.modifier",
+        "{key: \"shift\", pressed}: presses or releases Shift for subsequent gestures.",
+    ),
+    (
         "ui.scroll",
         "{id, dx, dy, x?, y?}: scrolls over a widget by dx, dy logical px in a few steps, as a two-finger trackpad drag does.",
     ),

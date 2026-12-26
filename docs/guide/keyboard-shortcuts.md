@@ -39,6 +39,7 @@ Develop only:
 | **O** | Show the Lightroom reference beside the photo |
 | **Y** or **\\** | Before / After |
 | **,** and **.** | Rotate left and right |
+| **Shift** + slider drag | Move the value about ten times more slowly; works with **Option** previews |
 
 In the crop tool: **X** swap aspect, **L** ruler, **G** guided, **O**
 overlay, **,** and **.** rotate, **Backspace** delete a guide, **Z** and

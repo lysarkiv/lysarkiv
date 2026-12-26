@@ -28,7 +28,7 @@ export component SliderValue inherits Text {
 // Sliders B (#264): a slim track that lightens under the pointer, a neutral
 // fill from the default (centre-out on a bipolar slider) and the default's
 // tick, and a small knob that grows under the pointer or while dragged. It
-// follows the pointer exactly: only its size and colour ease. A `track`
+// follows the value without easing: only its size and colour ease. A `track`
 // whose colour is its meaning draws coloured, without a fill.
 export component DevelopSlider inherits Rectangle {
     in property <float> minimum: 0;
@@ -75,6 +75,8 @@ export component DevelopSlider inherits Rectangle {
     property <float> fraction: max(0, min(1, (root.value - root.minimum) / root.span));
     property <float> default-fraction: max(0, min(1, (root.default-value - root.minimum) / root.span));
     property <float> pressed-value;
+    property <length> drag-x;
+    property <bool> fine-drag: false;
     property <bool> previewing: false;
     property <bool> hint-due: false;
     // A band's hue track: its neighbour on the left, itself, its
@@ -113,6 +115,15 @@ export component DevelopSlider inherits Rectangle {
         if root.previewing != held && root.previewable {
             root.previewing = held;
             root.preview(held);
+        }
+    }
+
+    function set-fine-drag(held: bool) {
+        if root.fine-drag != held {
+            // Start the new speed from the current pointer and value.
+            root.drag-x = touch.mouse-x;
+            root.pressed-value = root.value;
+            root.fine-drag = held;
         }
     }
 
@@ -274,11 +285,14 @@ export component DevelopSlider inherits Rectangle {
             pointer-event(event) => {
                 if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                     root.keyboard-focus = false;
+                    root.drag-x = self.pressed-x;
                     root.pressed-value = root.value;
+                    root.fine-drag = event.modifiers.shift;
                     focus.focus();
                     root.hold-preview(event.modifiers.alt);
                 }
                 if event.kind == PointerEventKind.move && self.pressed {
+                    root.set-fine-drag(event.modifiers.shift);
                     root.hold-preview(event.modifiers.alt);
                 }
                 if event.button == PointerEventButton.left && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
@@ -292,7 +306,7 @@ export component DevelopSlider inherits Rectangle {
             }
             moved => {
                 if self.pressed {
-                    root.changed(root.bounded(root.pressed-value + (self.mouse-x - self.pressed-x) / root.travel * root.span));
+                    root.changed(root.bounded(root.pressed-value + (self.mouse-x - root.drag-x) / root.travel * root.span * (root.fine-drag ? 0.1 : 1)));
                 }
             }
             double-clicked => {
@@ -312,6 +326,10 @@ export component DevelopSlider inherits Rectangle {
                 root.hold-preview(true);
                 return accept;
             }
+            if (event.text == Key.Shift || event.text == Key.ShiftR) && touch.pressed {
+                root.set-fine-drag(true);
+                return accept;
+            }
             if event.text == Key.LeftArrow || event.text == Key.DownArrow {
                 root.keyboard-focus = true;
                 root.changed(root.bounded(root.value - root.step));
@@ -327,6 +345,10 @@ export component DevelopSlider inherits Rectangle {
         key-released(event) => {
             if event.text == Key.Alt && touch.pressed {
                 root.hold-preview(false);
+                return accept;
+            }
+            if (event.text == Key.Shift || event.text == Key.ShiftR) && touch.pressed {
+                root.set-fine-drag(event.modifiers.shift);
                 return accept;
             }
             if event.text == Key.LeftArrow || event.text == Key.DownArrow || event.text == Key.RightArrow || event.text == Key.UpArrow {
