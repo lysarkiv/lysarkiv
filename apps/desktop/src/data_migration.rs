@@ -17,13 +17,10 @@ pub fn migrate(bundled: bool) -> io::Result<Option<String>> {
     if let Some((current, legacy)) = user_data_dirs() {
         note = if present(&current)? || !present(&legacy)? {
             if present(&current)? && present(&legacy)? {
-                eprintln!(
-                    "lysarkiv: using {}; the old data folder {} also exists and was not moved.",
-                    current.display(),
-                    legacy.display()
-                );
+                both_folders_note(&current, &legacy)
+            } else {
+                None
             }
-            None
         } else if old_app_running() {
             Some(format!(
                 "Photo Workflow Lab is still running, so Lysarkiv is using its data folder {} for now. Quit Photo Workflow Lab and reopen Lysarkiv to move the data to {}.",
@@ -43,6 +40,32 @@ pub fn migrate(bundled: bool) -> io::Result<Option<String>> {
     }
     Ok(note)
 }
+
+/// Logs on every launch, but tells the user only once that the old folder
+/// was left alone; a marker in the new folder records that.
+#[cfg(target_os = "macos")]
+fn both_folders_note(current: &Path, legacy: &Path) -> Option<String> {
+    eprintln!(
+        "lysarkiv: using {}; the old data folder {} also exists and was not moved.",
+        current.display(),
+        legacy.display()
+    );
+    let marker = current.join(OLD_FOLDER_NOTED);
+    if marker.exists() {
+        return None;
+    }
+    if let Err(error) = std::fs::write(&marker, legacy.as_os_str().as_encoded_bytes()) {
+        eprintln!("lysarkiv: could not write {}: {error}", marker.display());
+    }
+    Some(format!(
+        "Lysarkiv uses its data folder {}. An older Photo Workflow Lab data folder, {}, also exists and was not moved or merged. Copy any presets, LUTs or settings you still need from it by hand.",
+        current.display(),
+        legacy.display()
+    ))
+}
+
+#[cfg(target_os = "macos")]
+const OLD_FOLDER_NOTED: &str = "old-data-folder-noted";
 
 #[cfg(target_os = "macos")]
 const LEGACY_BUNDLE_ID: &str = "io.github.tkjaer.photo-workflow-lab";
@@ -282,6 +305,24 @@ mod tests {
         let archive = old.join("catalog.sqlite3");
         assert_eq!(relocated_archive(archive.clone(), &old, &new), archive);
         assert_eq!(fs::read(archive).unwrap(), b"old");
+    }
+
+    #[test]
+    fn both_folders_are_noted_once_and_left_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join("old");
+        let new = temp.path().join("new");
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        fs::write(old.join("preferences"), b"appearance=dark").unwrap();
+        let note = both_folders_note(&new, &old).unwrap();
+        assert!(note.contains(&*old.to_string_lossy()));
+        assert_eq!(both_folders_note(&new, &old), None);
+        assert_eq!(
+            fs::read(old.join("preferences")).unwrap(),
+            b"appearance=dark"
+        );
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
     }
 
     #[test]
