@@ -28,6 +28,19 @@ pub struct FilmCredits {
     pub files: Vec<String>,
 }
 
+pub struct FilmAcknowledgements {
+    pub id: String,
+    pub name: String,
+    pub credits: Vec<String>,
+    pub files: Vec<FilmFileCredit>,
+}
+
+pub struct FilmFileCredit {
+    pub name: String,
+    pub attribution: String,
+    pub details: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
     Stock,
@@ -274,6 +287,45 @@ impl FilmStore {
                 name: pack.manifest.name.clone(),
                 credits: pack.manifest.credits.clone(),
                 files: pack.sources.files.iter().map(Source::credit).collect(),
+            })
+            .collect()
+    }
+
+    pub fn acknowledgements(&self) -> Vec<FilmAcknowledgements> {
+        self.read()
+            .iter()
+            .map(|(id, pack)| FilmAcknowledgements {
+                id: id.clone(),
+                name: pack.manifest.name.clone(),
+                credits: pack.manifest.credits.clone(),
+                files: pack
+                    .sources
+                    .files
+                    .iter()
+                    .map(|source| {
+                        let name = pack
+                            .entries
+                            .iter()
+                            .find(|entry| entry.path == source.path)
+                            .map_or_else(|| source.path.clone(), |entry| entry.data.name.clone());
+                        let attribution = if source.authors.is_empty() {
+                            source.licence_label().to_owned()
+                        } else {
+                            format!("{}. {}", source.authors.join(", "), source.licence_label())
+                        };
+                        let details = (name != source.path)
+                            .then_some(source.path.as_str())
+                            .into_iter()
+                            .chain(source.details())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        FilmFileCredit {
+                            name,
+                            attribution,
+                            details,
+                        }
+                    })
+                    .collect(),
             })
             .collect()
     }
