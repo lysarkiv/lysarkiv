@@ -20,7 +20,8 @@ use render_core::film_stage::{FilmAdapter, folder_resolver, install, presets_pin
 use render_core::{RenderControl, RenderError, RenderRequest, render_with};
 use sha2::{Digest, Sha256};
 use viewport_renderer::film::{
-    FilmError, FilmPath, FilmRenderer, FilmRequest, install_film_renderer, render_film,
+    FilmCachePolicy, FilmError, FilmPath, FilmRenderer, FilmRequest, install_film_renderer,
+    render_film,
 };
 use viewport_renderer::{ComposeView, DrawPlacement, TileDraw, TiledCompositor, pack_rgba16f};
 
@@ -746,6 +747,7 @@ fn pan_zoom_timing() {
     install(adapter.clone());
     install_film_renderer(Some(adapter.clone()));
     let compositor = TiledCompositor::new(device.clone(), queue).expect("compositor");
+    let scope = 1;
     let (width, height) = (4476u32, 2984u32);
     let (photo_w, photo_h) = (6000.0f64, 4000.0f64);
     // Two levels, as the app's pyramid: the photo, and one about Fit's size.
@@ -755,69 +757,94 @@ fn pan_zoom_timing() {
     let half = compositor
         .upload_plane(3000, 2000, &pack_rgba16f(&scene(3000, 2000)))
         .expect("plane");
+    // The app's pinned Fit plane: coarser than the level a settled Fit
+    // draws on a display this big.
+    let quarter = compositor
+        .upload_plane(1500, 1000, &pack_rgba16f(&scene(1500, 1000)))
+        .expect("plane");
     let look = look(&pack, "kodak_portra_400");
+    let changed = self::look(&pack, "kodak_gold_200");
     let fit = (photo_w / f64::from(width)).max(photo_h / f64::from(height));
     // The view with `stored_per_screen` stored pixels per device pixel and
     // the photo's point `centre` in the middle of the viewport.
-    let compose_with =
-        |stored_per_screen: f64, centre: (f64, f64), draft: bool, curves: Option<ToneCurves>| {
-            let s = stored_per_screen;
-            let (tx, ty) = (
-                centre.0 - s * f64::from(width) / 2.0,
-                centre.1 - s * f64::from(height) / 2.0,
-            );
-            let frame = [-tx / s, -ty / s, (photo_w - tx) / s, (photo_h - ty) / s];
-            let (plane, level_scale) = if s >= 2.0 { (&half, 0.5) } else { (&full, 1.0) };
-            let level = (6000.0 * level_scale, 4000.0 * level_scale);
-            let draws = [TileDraw {
-                plane,
-                placement: DrawPlacement {
-                    level_scale,
-                    level_origin: (0.0, 0.0),
-                    texel_origin: (0, 0),
-                    core: [0.0, 0.0, level.0, level.1],
-                },
-                correction: None,
-            }];
-            let view = ComposeView {
-                width,
-                height,
-                screen_to_stored: [s, 0.0, 0.0, s, tx, ty].into(),
-                exposure_scale: 1.0,
-                tone_curve: None,
-                tone: ToneAdjustments::IDENTITY,
-                clip: Some(frame),
-                lut: None,
-                curves,
-                grading: None,
-                vignettes: Vignettes {
-                    film: Some(FilmField {
-                        key: film_key(&look),
-                        seed: 9,
-                        frame,
-                        stored_long_edge: 6000.0,
-                        draft,
-                        content: 0,
-                    }),
-                    ..Vignettes::OFF
-                },
-                profile: None,
-            };
-            let started = Instant::now();
-            let texture = compositor.compose(&view, &draws).expect("compose");
+    let view_at = |stored_per_screen: f64,
+                   centre: (f64, f64),
+                   draft: bool,
+                   curves: Option<ToneCurves>,
+                   stock: &FilmLook| {
+        let s = stored_per_screen;
+        let (tx, ty) = (
+            centre.0 - s * f64::from(width) / 2.0,
+            centre.1 - s * f64::from(height) / 2.0,
+        );
+        let frame = [-tx / s, -ty / s, (photo_w - tx) / s, (photo_h - ty) / s];
+        let (plane, level_scale) = if s >= 2.0 { (&half, 0.5) } else { (&full, 1.0) };
+        let level = (6000.0 * level_scale, 4000.0 * level_scale);
+        let draws = [TileDraw {
+            plane,
+            placement: DrawPlacement {
+                level_scale,
+                level_origin: (0.0, 0.0),
+                texel_origin: (0, 0),
+                core: [0.0, 0.0, level.0, level.1],
+            },
+            correction: None,
+        }];
+        let view = ComposeView {
+            width,
+            height,
+            screen_to_stored: [s, 0.0, 0.0, s, tx, ty].into(),
+            exposure_scale: 1.0,
+            tone_curve: None,
+            tone: ToneAdjustments::IDENTITY,
+            clip: Some(frame),
+            lut: None,
+            curves,
+            grading: None,
+            vignettes: Vignettes {
+                film: Some(FilmField {
+                    key: film_key(stock),
+                    seed: 9,
+                    frame,
+                    stored_long_edge: 6000.0,
+                    draft,
+                    content: 0,
+                }),
+                ..Vignettes::OFF
+            },
+            profile: None,
+        };
+        (view, draws)
+    };
+    let compose_with = |s, centre, draft, curves, stock: &FilmLook, wait| {
+        let (view, draws) = view_at(s, centre, draft, curves, stock);
+        let started = Instant::now();
+        // As Develop composes: its own scope, and the scale of the level
+        // the frame draws, which tells a sharp Fit from a warmed one.
+        let policy = FilmCachePolicy {
+            scope,
+            source_scale: draws[0].placement.level_scale,
+            ..FilmCachePolicy::default()
+        };
+        let texture = compositor
+            .compose_with_film(&view, &draws, false, policy)
+            .expect("compose");
+        if wait {
             device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .expect("poll");
-            drop(texture);
-            let stats = compositor.film_stats().expect("a film frame");
-            assert_eq!(stats.uncovered, 0);
-            (
-                started.elapsed(),
-                stats.reused,
-                compositor.film_cache_bytes(),
-            )
-        };
-    let compose = |s: f64, centre: (f64, f64), draft: bool| compose_with(s, centre, draft, None);
+        }
+        drop(texture);
+        let stats = compositor.film_stats().expect("a film frame");
+        assert_eq!(stats.uncovered, 0);
+        (
+            started.elapsed(),
+            stats.reused,
+            compositor.film_cache_bytes(),
+        )
+    };
+    let compose =
+        |s: f64, centre: (f64, f64), draft: bool| compose_with(s, centre, draft, None, &look, true);
     let middle = (photo_w / 2.0, photo_h / 2.0);
     let report =
         |name: &str, frames: Vec<(Duration, bool, u64)>, settled: (Duration, bool, u64)| {
@@ -910,12 +937,12 @@ fn pan_zoom_timing() {
         ..ToneCurves::IDENTITY
     };
     let frames = (0..10)
-        .map(|i| compose_with(1.0, middle, false, Some(curve(140 + 6 * i))))
+        .map(|i| compose_with(1.0, middle, false, Some(curve(140 + 6 * i)), &look, true))
         .collect();
     report(
         "curves drag at 1:1",
         frames,
-        compose_with(1.0, middle, false, Some(curve(200))),
+        compose_with(1.0, middle, false, Some(curve(200)), &look, true),
     );
     // The Loupe's Space: Fit ↔ 100 %, at once, twice each way.
     let toggles: Vec<_> = [0.5, fit, 0.5, fit]
@@ -931,6 +958,102 @@ fn pan_zoom_timing() {
             .join(" / "),
         toggles.iter().filter(|(_, r, _)| !r).count(),
         toggles.last().map_or(0, |t| t.2) as f64 / (1024.0 * 1024.0),
+    );
+    compositor.clear_film_cache(scope);
+    compose(fit, middle, false);
+    compose(1.0, middle, false);
+    let offset = |x| (middle.0 + x, middle.1);
+    let first: Vec<_> = (1..=8)
+        .map(|i| compose(1.0, offset(48.0 * f64::from(i)), true))
+        .collect();
+    // Submit the settle without draining the queue. The next gesture
+    // arrives 30 ms into the settle and may still be behind GPU work.
+    let queued = compose_with(1.0, offset(384.0), false, None, &look, false);
+    report("pan before interruption", first, queued);
+    std::thread::sleep(Duration::from_millis(30).saturating_sub(queued.0));
+    let frames: Vec<_> = (9..=16)
+        .map(|i| compose(1.0, offset(48.0 * f64::from(i)), true))
+        .collect();
+    let dispatch_delay = queued.0.saturating_sub(Duration::from_millis(30));
+    println!(
+        "  resumed pan first five GPU-ready frames: {} ms each; dispatch delay {:.1} ms",
+        frames
+            .iter()
+            .take(5)
+            .map(|(t, _, _)| format!("{:.1}", ms(*t)))
+            .collect::<Vec<_>>()
+            .join(" / "),
+        ms(dispatch_delay)
+    );
+    report(
+        "pan resumes during settle",
+        frames,
+        compose(1.0, offset(768.0), false),
+    );
+
+    let changed_frame = |s, centre, draft| compose_with(s, centre, draft, None, &changed, true);
+    compositor.clear_film_cache(scope);
+    let changed_at = changed_frame(1.0, middle, false);
+    println!("  stock change at 1:1: {:.1} ms", ms(changed_at.0));
+    let (fit_view, _) = view_at(fit, middle, false, None, &changed);
+    let fit_draw = TileDraw {
+        plane: &quarter,
+        placement: DrawPlacement {
+            level_scale: 0.25,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 1500.0, 1000.0],
+        },
+        correction: None,
+    };
+    let warm_started = Instant::now();
+    compositor
+        .warm_film_base(&fit_view, fit_draw, scope)
+        .expect("warm the new stock at Fit");
+    assert_eq!(compositor.film_base_scale(scope), Some(0.25));
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    println!(
+        "  warm Fit: {:.1} ms (1 film render), retained {:.1} MiB",
+        ms(warm_started.elapsed()),
+        compositor.film_cache_bytes() as f64 / (1024.0 * 1024.0)
+    );
+    let far_pan = || -> Vec<_> {
+        (1..=8)
+            .map(|i| changed_frame(1.0, offset(94.0 * f64::from(i)), true))
+            .collect()
+    };
+    let frames = far_pan();
+    assert!(frames.iter().all(|(_, reused, _)| *reused));
+    report(
+        "pan after stock change, warmed",
+        frames,
+        changed_frame(1.0, offset(752.0), false),
+    );
+    let frames: Vec<_> = ease(1.0, fit)
+        .into_iter()
+        .map(|s| changed_frame(s, middle, true))
+        .collect();
+    let fit_settled = changed_frame(fit, middle, false);
+    assert!(frames.iter().all(|(_, reused, _)| *reused));
+    // The settled Fit draws the full plane, so it renders rather than
+    // showing the soft warmed base, and becomes the base from then on.
+    assert!(!fit_settled.1);
+    assert_eq!(compositor.film_stats().expect("film at Fit").draft, 1);
+    assert_eq!(compositor.film_base_scale(scope), Some(1.0));
+    report("zoom out after stock change", frames, fit_settled);
+    let again = changed_frame(fit, middle, false);
+    assert!(again.1, "the sharp Fit is kept");
+    // On the same GPU path, isolate what the new Fit base changes.
+    compositor.clear_film_cache(scope);
+    changed_frame(1.0, middle, false);
+    let frames = far_pan();
+    assert!(frames.iter().any(|(_, reused, _)| !reused));
+    report(
+        "pan after stock change, no warm-up",
+        frames,
+        changed_frame(1.0, offset(752.0), false),
     );
     install_film_renderer(None);
     develop_settings::film::install_stage(None);

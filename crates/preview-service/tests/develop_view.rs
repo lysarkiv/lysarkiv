@@ -2872,6 +2872,102 @@ fn a_zoomed_film_reads_its_margin_from_tiles_at_every_pan() {
     }
 }
 
+/// [`ReachingFilm`] that also accepts work on the compositor's GPU path
+/// (the only one a background Fit base uses). It submits nothing, so the
+/// output's pixels are not checked.
+struct GpuStandIn(ReachingFilm);
+
+impl viewport_renderer::film::FilmRenderer for GpuStandIn {
+    fn margin(&self, key: u64, pitch_um: f64) -> Result<usize, viewport_renderer::film::FilmError> {
+        self.0.margin(key, pitch_um)
+    }
+
+    fn render_cpu(
+        &self,
+        request: &viewport_renderer::film::FilmRequest<'_>,
+    ) -> Result<Vec<f32>, viewport_renderer::film::FilmError> {
+        self.0.render_cpu(request)
+    }
+
+    fn render_gpu(
+        &self,
+        gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
+        request: &viewport_renderer::film::FilmRequest<'_>,
+    ) -> Result<Vec<f32>, viewport_renderer::film::FilmError> {
+        self.0.render_gpu(gpu, request)
+    }
+
+    fn render_on_gpu(
+        &self,
+        _: &wgpu::Device,
+        _: &wgpu::Queue,
+        _: &viewport_renderer::film::FilmGpuRequest<'_>,
+    ) -> Result<(), viewport_renderer::film::FilmError> {
+        Ok(())
+    }
+}
+
+/// After a film change in a close-up, the Fit base for later pans is made
+/// in the background, but never while a control is still held: a drag that
+/// rests past the settle delay will move again, and a full Fit render
+/// then would be thrown away and delay its next draft.
+#[test]
+fn the_film_base_warms_only_once_no_control_is_held() {
+    use preview_service::develop::SETTLE_DELAY;
+    use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let mut harness = Harness::open_on(
+        compositor.clone(),
+        "pentax-k10d-iso100.pef",
+        GPU_CACHE_BYTES,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    harness.view.set_viewport(1200, 800);
+    install_film_renderer(Some(Arc::new(GpuStandIn(ReachingFilm { reach: 4 }))));
+    harness.first_frame();
+    let film = |stops: f32, process| {
+        EditParameters::with_process(process, ExposureEv::new(stops).unwrap())
+            .with_film(Some(image_domain::FilmEdit { key: 7 }))
+    };
+    let process = harness.view.process();
+    harness.set_edits(film(0.0, process));
+    harness.settle();
+    harness.view.apply_preset(ZoomPreset::Full);
+    harness.settle();
+    let idle = |harness: &mut Harness| {
+        compositor
+            .device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        let now = Instant::now();
+        harness.view.warm_film_base(now).expect("warm");
+    };
+
+    harness.view.set_edit_drag(true);
+    harness.set_edits(film(0.4, process));
+    assert_eq!(
+        harness.compose().expect("a draft").report.quality,
+        Quality::Draft
+    );
+    // The pointer rests on the slider: the view settles, but stays held.
+    std::thread::sleep(SETTLE_DELAY);
+    let rested = harness.settle();
+    assert_eq!(rested.report.quality, Quality::Settled);
+    idle(&mut harness);
+    assert!(!harness.view.has_film_base(), "no warm-up while held");
+
+    harness.view.set_edit_drag(false);
+    idle(&mut harness);
+    assert!(harness.view.has_film_base(), "warmed once released");
+    install_film_renderer(None);
+    harness.view.shutdown();
+}
+
 /// Dragging a slider with a film look (#336) composes draft frames whose
 /// film renders coarser (a smaller window); the frame settles at full
 /// quality as soon as the drag ends, or once the pointer rests, and is then
@@ -2958,6 +3054,20 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     }
     assert!(!harness.view.needs_compose(Instant::now() + SETTLE_DELAY));
     harness.view.set_edit_drag(false);
+    // Wheel/pinch zooms stay at Draft while moving, but landing at Fit
+    // can publish the settled frame without waiting for another event.
+    let anchor = (1200.0, 800.0);
+    harness.view.zoom_at(2.0, anchor);
+    assert_eq!(
+        harness.compose().expect("zooming in").report.quality,
+        Quality::Draft
+    );
+    harness.view.zoom_at(0.25, anchor);
+    let fit = harness.compose().expect("back at Fit");
+    assert!(harness.view.view().expect("view").is_fit());
+    assert_eq!(fit.report.quality, Quality::Settled);
+    assert_eq!(fit.report.visible_resident, fit.report.visible_tiles);
+    assert_eq!(compositor.film_stats().expect("film at Fit").draft, 1);
     // Then a white balance drag with the view still: the resident planes draw
     // corrected, and the film renders a draft of them instead of showing
     // the last full-quality film.

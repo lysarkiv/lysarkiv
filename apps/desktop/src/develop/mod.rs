@@ -1883,6 +1883,16 @@ impl DevelopController {
         }
         self.compose_if_needed();
         self.publish_histogram();
+        if let Some(pool) = self.pool.borrow_mut().as_mut() {
+            let now = Instant::now();
+            for get_view in [DevelopPool::current_mut, DevelopPool::companion_mut] {
+                if let Some(view) = get_view(pool)
+                    && let Err(error) = view.warm_film_base(now)
+                {
+                    eprintln!("develop: could not warm the film preview: {error}");
+                }
+            }
+        }
         #[cfg(feature = "diagnostics-overlay")]
         if let (Some(app), Some(pool)) = (self.app.upgrade(), self.pool.borrow().as_ref()) {
             let presented = self.presented_identity.get();
