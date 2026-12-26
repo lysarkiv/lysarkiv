@@ -609,6 +609,31 @@ mod tests {
     }
 
     #[test]
+    fn acknowledgements_sort_packs_and_name_files_without_entries() {
+        let (temp, store) = store();
+        assert!(store.acknowledgements().is_empty());
+        for id in ["zebra", "alpha"] {
+            let pack = folder(temp.path(), &format!("{id}-1.0.0"), &files(id, "Flat"));
+            store.install(&pack).unwrap();
+        }
+        let packs = store.acknowledgements();
+        assert_eq!(
+            packs
+                .iter()
+                .map(|pack| pack.id.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha-1.0.0", "zebra-1.0.0"]
+        );
+        let files = &packs[0].files;
+        assert!(files.iter().any(|file| file.name == "Synthetic 100"));
+        assert!(
+            files
+                .iter()
+                .any(|file| file.name == "luts/spectral_upsampling/flat.toml")
+        );
+    }
+
+    #[test]
     fn install_resolve_and_remove() {
         let (temp, store) = store();
         let pack = folder(temp.path(), "synthetic-1.0.0", &files("synthetic", "Flat"));

@@ -2,11 +2,16 @@ use super::*;
 
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     let client = demo.client.as_mut().expect("connected demo");
-    let pack = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK");
-    if let Some(path) = &pack {
+    let pack = if let Some(path) = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK").filter(|p| !p.is_empty()) {
         let path = path.to_str().ok_or("The film pack path is not UTF-8")?;
         client.execute("film.pack.install", json!({ "path": path }))?;
-    }
+        let state = client.call("ui.inspect", json!({}))?;
+        let packs = state["film"]["packs"].as_array().ok_or("No film pack list")?;
+        check(packs.len() == 1, "the About demo installed one film pack")?;
+        Some(packs[0].clone())
+    } else {
+        None
+    };
     for theme in ["graphite", "warm"] {
         client.call("ui.theme", json!({ "name": theme }))?;
         if cfg!(target_os = "macos") && theme == "graphite" {
@@ -35,16 +40,23 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
                     && about["runtime_notices"].as_u64().is_some_and(|v| v > 0),
                 &format!("About shows {page} in {theme}"),
             )?;
+            if page == "acknowledgements" {
+                check(about["acknowledgement_headings"][0] == "Film look", "Film look comes first")?;
+                if let Some(pack) = &pack {
+                    check(
+                        about["film_rows"].as_array().is_some_and(|rows| rows.contains(&pack["name"])),
+                        "Acknowledgements lists the installed film pack",
+                    )?;
+                }
+            }
         }
         client.execute("app.about", json!({ "shown": false }))?;
     }
     client.call("ui.theme", json!({ "name": "graphite" }))?;
     let state = client.call("ui.inspect", json!({}))?;
     check(state["about"]["open"] == false, "About closes")?;
-    if pack.is_some() {
-        let packs = state["film"]["packs"].as_array().ok_or("No film pack list")?;
-        check(packs.len() == 1, "the About demo installed one film pack")?;
-        client.execute("film.pack.remove", json!({ "id": packs[0]["id"] }))?;
+    if let Some(pack) = pack {
+        client.execute("film.pack.remove", json!({ "id": pack["id"] }))?;
     }
     Ok(())
 }

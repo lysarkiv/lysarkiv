@@ -333,6 +333,20 @@ pub(crate) fn inspect() -> Value {
     let Some(window) = window() else {
         return json!({ "open": false });
     };
+    let acknowledgements = window.get_acknowledgements();
+    let headings: Vec<_> = acknowledgements
+        .iter()
+        .map(|section| section.heading.to_string())
+        .collect();
+    let film_rows: Vec<_> = acknowledgements
+        .row_data(0)
+        .map_or_else(Vec::new, |section| {
+            section
+                .rows
+                .iter()
+                .map(|row| row.name.to_string())
+                .collect()
+        });
     json!({
         "open": true,
         "showing_notices": window.get_page() == AboutPage::Acknowledgements,
@@ -345,6 +359,8 @@ pub(crate) fn inspect() -> Value {
         "version": window.get_version().as_str(),
         "build": window.get_build().as_str(),
         "runtime_notices": RUST_NOTICES.lines().count(),
+        "acknowledgement_headings": headings,
+        "film_rows": film_rows,
     })
 }
 
