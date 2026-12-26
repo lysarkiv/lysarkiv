@@ -1442,13 +1442,17 @@ impl DevelopController {
         if !histogram && !self.clipping_hover.replace(ClippingOverlay::OFF).is_off() {
             self.publish_clipping(&app);
         }
-        Self::sync_surround(&app, self.pool.borrow_mut().as_mut());
-        if let Some(view) = self
-            .pool
-            .borrow_mut()
-            .as_mut()
-            .and_then(DevelopPool::current_mut)
-        {
+        let cache_film = !app.global::<LibraryState>().get_active()
+            && !app.global::<crate::LoupeState>().get_active()
+            && !app.global::<crate::SurveyState>().get_active();
+        let mut pool = self.pool.borrow_mut();
+        Self::sync_surround(&app, pool.as_mut());
+        let Some(pool) = pool.as_mut() else { return };
+        if let Some(view) = pool.companion_mut() {
+            view.set_film_cache_enabled(cache_film);
+        }
+        if let Some(view) = pool.current_mut() {
+            view.set_film_cache_enabled(cache_film);
             view.set_histogram_enabled(histogram);
             view.set_clipping_overlay(self.shown_clipping());
             view.set_spot_visualise(self.spot_visualise.get());

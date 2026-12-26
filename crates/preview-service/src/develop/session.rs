@@ -24,7 +24,7 @@ use image_domain::{
     Vignettes, WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
-use viewport_renderer::film::film_reach;
+use viewport_renderer::film::{FilmCachePolicy, film_reach};
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, Histogram, PendingHistogram, ReferencePlane,
     RenderError, SpotContext, SpotPatchPlane, SpotVisualise, TexturePoolStats, TileDraw, TilePlane,
@@ -209,6 +209,19 @@ fn next_film_content() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+struct FilmScope {
+    id: u64,
+    compositor: Weak<TiledCompositor>,
+}
+
+impl Drop for FilmScope {
+    fn drop(&mut self) {
+        if let Some(compositor) = self.compositor.upgrade() {
+            compositor.clear_film_cache(self.id);
+        }
+    }
+}
+
 /// Everything the diagnostics overlay shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DevelopStats {
@@ -361,6 +374,8 @@ pub struct DevelopView {
     shown_film_draft: bool,
     /// [`image_domain::FilmField::content`]: moves with the photo and the edits.
     film_content: u64,
+    film_scope: FilmScope,
+    film_cache_enabled: bool,
     view_generation: u64,
     last_request: Vec<DevelopKey>,
     /// Tiles the GPU cache refused since they were last accepted; each is
@@ -449,6 +464,10 @@ impl DevelopView {
             config,
         )?;
         Ok(Self {
+            film_scope: FilmScope {
+                id: next_film_content(),
+                compositor: Arc::downgrade(&compositor),
+            },
             compositor,
             service,
             opened: None,
@@ -468,6 +487,7 @@ impl DevelopView {
             edits_changed: None,
             shown_film_draft: false,
             film_content: next_film_content(),
+            film_cache_enabled: true,
             view_generation: 0,
             last_request: Vec::new(),
             refused: HashSet::new(),
@@ -567,6 +587,7 @@ impl DevelopView {
     /// requesting tiles. A parked neighbour costs its mosaic, its draft
     /// and at most its Fit tiles.
     pub fn park(&mut self) {
+        self.compositor.clear_film_cache(self.film_scope.id);
         self.service.park();
         let keep: HashSet<SourceKey> = self.fit_tiles().unwrap_or_default().into_iter().collect();
         self.gpu.retain(|key| match key {
@@ -641,7 +662,7 @@ impl DevelopView {
         self.white_balance_changed = None;
         self.edits_changed = None;
         self.shown_film_draft = false;
-        self.film_content = next_film_content();
+        self.invalidate_film();
         if let Some(view) = &mut self.view {
             view.set_viewport(self.viewport);
             view.fit();
@@ -842,7 +863,7 @@ impl DevelopView {
                 self.opened = Some(opened);
                 // The camera profile (#254) binds to the photo's camera.
                 self.params = self.stage_params(self.edits);
-                self.film_content = next_film_content();
+                self.invalidate_film();
                 self.zoom_ease = None;
                 self.view = self.framed_view();
                 self.dirty = true;
@@ -956,7 +977,7 @@ impl DevelopView {
         if edits != self.edits {
             self.dirty = true;
             self.edits_changed = Some(Instant::now());
-            self.film_content = next_film_content();
+            self.invalidate_film();
         }
         if edits.spots != self.edits.spots {
             // Patches of spots that are gone are never drawn again.
@@ -984,7 +1005,7 @@ impl DevelopView {
             // the tiles as its grey image with the edits unchanged.
             self.params = params;
             self.dirty = true;
-            self.film_content = next_film_content();
+            self.invalidate_film();
         }
         if edits.geometry != self.geometry {
             self.geometry = edits.geometry;
@@ -1504,7 +1525,7 @@ impl DevelopView {
         if params != self.params {
             self.params = params;
             self.dirty = true;
-            self.film_content = next_film_content();
+            self.invalidate_film();
         }
     }
 
@@ -1527,6 +1548,23 @@ impl DevelopView {
         self.edit_drag = dragging;
     }
 
+    /// Releases cached film textures when leaving Develop.
+    pub fn set_film_cache_enabled(&mut self, enabled: bool) {
+        if self.film_cache_enabled != enabled {
+            self.film_cache_enabled = enabled;
+            if enabled {
+                self.dirty |= self.params.final_pass.film.is_some();
+            } else {
+                self.compositor.clear_film_cache(self.film_scope.id);
+            }
+        }
+    }
+
+    fn invalidate_film(&mut self) {
+        self.compositor.clear_film_cache(self.film_scope.id);
+        self.film_content = next_film_content();
+    }
+
     /// Whether the film renders as a draft at `now`: while the view or
     /// the white balance is still moving, or a dragged control changed the
     /// edits within [`SETTLE_DELAY`].
@@ -1547,7 +1585,7 @@ impl DevelopView {
         if params != self.params {
             self.params = params;
             self.dirty = true;
-            self.film_content = next_film_content();
+            self.invalidate_film();
         }
     }
 
@@ -2674,7 +2712,17 @@ impl DevelopView {
                 .chain(drawn)
                 .collect();
         }
-        let mut planes = Vec::with_capacity(layers.len());
+        let layer_count = layers.len();
+        let target_ready = if target_tiled {
+            target_complete
+        } else {
+            layers.iter().any(|(key, _)| key.tile.level == plan.target)
+        };
+        let film_input_ready = target_ready
+            && layers.iter().all(|(key, _)| self.is_current(*key))
+            && (!self.params.spatial.has_clarity()
+                || self.has_clarity_base(self.current_white_balance()));
+        let mut planes = Vec::with_capacity(layer_count);
         self.needed_while_staging = Some(self.needed_stage_outputs());
         for (key, placement) in layers {
             if let Some((plane, correction)) = self.staged(key) {
@@ -2698,10 +2746,20 @@ impl DevelopView {
             .fits(compose_view.width, compose_view.height)
         {
             None
-        } else if readable {
-            Some(self.compositor.compose_readable(&compose_view, &draws))
         } else {
-            Some(self.compositor.compose(&compose_view, &draws))
+            Some(self.compositor.compose_with_film(
+                &compose_view,
+                &draws,
+                readable,
+                FilmCachePolicy {
+                    scope: self.film_scope.id,
+                    enabled: self.film_cache_enabled,
+                    retain: film_input_ready && draws.len() == layer_count,
+                    source_scale: target_level.map_or(0.0, |level| level.scale),
+                    moving: self.edit_drag_at(started).is_none()
+                        && !self.white_balance_settling(started),
+                },
+            ))
         };
         let (image, image_view) = match gpu {
             Some(Ok(texture)) => (FrameImage::Gpu(texture), compose_view),
@@ -2953,6 +3011,7 @@ impl DevelopView {
 
     /// Stops the background threads without waiting for them.
     pub fn request_shutdown(&self) {
+        self.compositor.clear_film_cache(self.film_scope.id);
         self.service.request_shutdown();
     }
 

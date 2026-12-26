@@ -20,7 +20,7 @@ use image_domain::{
 };
 
 use crate::reference::{PixelAt, quantize};
-pub use crate::tiled::{FilmStats, film_reach};
+pub use crate::tiled::{FilmCachePolicy, FilmStats, film_reach};
 
 /// One film render: a window of the film frame.
 #[derive(Clone, Copy, Debug)]
