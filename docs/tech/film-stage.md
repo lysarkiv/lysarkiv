@@ -37,7 +37,10 @@ the film's display output (in linear light) rather than the scene.
 - The look travels through the pipeline as a 64-bit key
   (`develop_settings::film_key`, a hash of the look) in
   `EditParameters::film` and `FinalParams::film`. The film stage looks the
-  key up again (`film_look_for_key`). A look renders only when its status
+  key up again (`film_look_for_key`). The registry keeps every look for
+  the life of the process, because a key can wait in an export job or a
+  cache for any length of time. A look is about 1 KB, so 10,000 different
+  Film slider values take about 10 MB. A look renders only when its status
   is Ready; any other status renders exactly as before, without the film.
 - Plans (`film_model::Plan`) are cached per look and pitch (8 of them);
   profiles, tables and packs per hash.
@@ -60,7 +63,12 @@ looks when shrunk (`Plan::match_preview_grain`).
 **Previews.** The compositor composes the final pass in two passes
 around the film. The first renders the film's input for the visible part
 of the frame plus the film's margin, one pixel per screen pixel (one per
-photo pixel past 100 %), into a float texture. That is read back and
+photo pixel past 100 %), into a float texture. The margin reaches past
+what is visible, so when zoomed in the session also asks for and draws
+the tiles under it (`viewport_renderer::film::film_reach`), and keeps the
+coarse plane underneath until they are all there. Otherwise the film
+would read black past the visible tiles, and the edges would change with
+the pan. That is read back and
 rendered with film-gpu on the compositor's own device, or film-model on
 the CPU when the GPU refuses (`GpuError::Device`, or a window too big for
 the device). The second pass is the normal final pass with the film's
@@ -85,8 +93,10 @@ a film-gpu entry point that takes and returns GPU buffers. The crop tool shows t
 **Exports.** `render_core` gathers the whole output's film input (12 bytes
 a pixel: 720 MB at 60 MP) and renders the film once, on its own headless
 GPU device in tiles with margins, or on the CPU when the GPU refuses. Tiles
-give exactly the whole frame's pixels. A look whose data fails stops the
-export with `RenderError::Film`; a preview shows it without the film.
+give exactly the whole frame's pixels. A look the film stage cannot plan
+(its data missing or unreadable) stops the export with
+`RenderError::Film`, never an export without the film; a preview shows it
+without the film, and the photo's film status says why.
 
 **GPU limits.** The app asks the GPU for the biggest buffers every adapter
 allows (`slint_render_bridge`, 4 GB on Apple silicon rather than the
@@ -102,7 +112,13 @@ the folder `FILM_PACKS` names and a GPU; it skips without them, and fails
 instead with `FILM_MODEL_REQUIRE_DATA=1` and `FILM_GPU_REQUIRE_ADAPTER=1`.
 It checks three stocks on the three fixture RAWs against film-model's
 whole-frame render (ΔE00 under 0.5), tiles against the whole frame, the
-CPU fallback, and preview timing. `viewport-renderer`'s
+CPU fallback, an export after 300 newer looks, and preview timing;
+`a_look_that_cannot_plan_fails_the_export` needs no data. `viewport-renderer`'s
 `the_film_stage_matches_the_cpu_reference_in_every_view` checks the GPU
-and CPU compositors against each other with a stand-in film.
+and CPU compositors against each other with a stand-in film, and
+`the_film_reads_its_margin_and_reports_pixels_no_plane_covers` checks
+`film_reach` and the uncovered count. `preview-service`'s
+`a_zoomed_film_reads_its_margin_from_tiles_at_every_pan` zooms to 100 %
+with a stand-in film that reaches past a tile: nothing is uncovered, and
+each visible pixel is the same at three pan positions.
 `look-drift`'s `film` recipe renders the film when `FILM_PACKS` is set.

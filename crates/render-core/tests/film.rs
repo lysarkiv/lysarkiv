@@ -14,7 +14,7 @@ use develop_settings::{DevelopSettings, FilmData, FilmLook, film_key};
 use film_model::colour::delta_e2000_srgb;
 use image_domain::{ColourGrading, FilmField, GradeRange, ToneAdjustments, Vignettes};
 use render_core::film_stage::{FilmAdapter, folder_resolver, install, presets_pin};
-use render_core::{RenderControl, RenderRequest, render_with};
+use render_core::{RenderControl, RenderError, RenderRequest, render_with};
 use sha2::{Digest, Sha256};
 use viewport_renderer::film::{
     FilmError, FilmPath, FilmRenderer, FilmRequest, install_film_renderer, render_film,
@@ -162,7 +162,7 @@ impl Recorder {
 }
 
 impl FilmRenderer for Recorder {
-    fn margin(&self, key: u64, pitch_um: f64) -> Option<usize> {
+    fn margin(&self, key: u64, pitch_um: f64) -> Result<usize, FilmError> {
         self.inner.margin(key, pitch_um)
     }
 
@@ -334,6 +334,60 @@ fn a_refused_gpu_falls_back_to_the_cpu() {
     assert_eq!(rgb.len(), filmed.width * filmed.height * 3);
 }
 
+/// An export keeps only the look's key; it still renders its film after
+/// many newer looks (a slider dragged while the export waits).
+#[test]
+fn an_export_renders_its_look_after_many_newer_looks() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let look = look(&pack, "kodak_portra_400");
+    let key = film_key(&look);
+    let mut newer = look.clone();
+    for step in 0..300_u16 {
+        newer.exposure_ev = f32::from(step) * 0.01 + 0.005;
+        film_key(&newer);
+    }
+    let recorder = installed(FilmAdapter::new(folder_resolver(&pack)));
+    let rgb = export(&raw(RAWS[0]), &look, Some(400));
+    let filmed = recorder.last();
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+    assert_eq!(filmed.key, key);
+    assert_eq!(rgb.len(), filmed.width * filmed.height * 3);
+}
+
+/// A look the film stage cannot plan (here its files cannot be read) fails
+/// the export instead of rendering it without the film. Needs no film data.
+#[test]
+fn a_look_that_cannot_plan_fails_the_export() {
+    let _serial = serial();
+    install(Arc::new(FilmAdapter::new(|_: &str| {
+        Some(PathBuf::from("/nonexistent/film-data"))
+    })));
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.film = Some(FilmLook::new(
+        FilmData::new("a".repeat(64), "Stock"),
+        None,
+        FilmData::new("b".repeat(64), "Table"),
+    ));
+    assert!(
+        settings
+            .film_status()
+            .is_some_and(|status| status.renders())
+    );
+    let request = RenderRequest {
+        long_edge: Some(300),
+        ..RenderRequest::for_settings(&settings).expect("settings")
+    };
+    let error = render_with(&raw(RAWS[0]), &request, &RenderControl::default()).err();
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+    assert!(
+        matches!(error, Some(RenderError::Film(_))),
+        "expected a film error, got {error:?}"
+    );
+}
+
 /// A smooth scene-linear image with highlights.
 fn scene(width: u32, height: u32) -> Vec<[f32; 3]> {
     (0..height)
@@ -373,7 +427,7 @@ fn preview_timing() {
         .map(|step| {
             fresh.exposure_ev = 1.0 + 0.1 * f32::from(step as u8);
             let started = Instant::now();
-            assert!(adapter.margin(film_key(&fresh), 10.0).is_some());
+            assert!(adapter.margin(film_key(&fresh), 10.0).is_ok());
             started.elapsed()
         })
         .collect();

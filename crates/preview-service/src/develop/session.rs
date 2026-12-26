@@ -24,6 +24,7 @@ use image_domain::{
     Vignettes, WhiteBalance,
 };
 use raw_loader::{CameraPatch, DevelopError, PixelRect};
+use viewport_renderer::film::film_reach;
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, Histogram, PendingHistogram, ReferencePlane,
     RenderError, SpotContext, SpotPatchPlane, SpotVisualise, TexturePoolStats, TileDraw, TilePlane,
@@ -2472,13 +2473,43 @@ impl DevelopView {
             finest_scale = *ceiling;
             landing.clone()
         });
+        let compose_view = ComposeView {
+            width: self.viewport.0,
+            height: self.viewport.1,
+            screen_to_stored: self.screen_to_stored().unwrap_or(SourceMap::IDENTITY),
+            exposure_scale: self.params.final_pass.exposure_scale,
+            tone_curve: self.params.final_pass.tone_curve,
+            tone: self.params.final_pass.tone,
+            clip: self.output_clip(),
+            lut: self.params.final_pass.lut,
+            curves: self.params.final_pass.curves,
+            grading: self.params.final_pass.grading,
+            vignettes: self.vignettes(),
+            profile: self.params.final_pass.profile,
+        };
+        // The film (#479) blurs, so it reads a margin around what is
+        // visible. The target's tiles under that margin are wanted and drawn
+        // too, and the coarse plane stays under them until all are drawable:
+        // otherwise the film reads black past the visible tiles, which
+        // changes with the pan and differs from an export.
+        let film_area = film_reach(&compose_view)
+            .map(|[x0, y0, x1, y1]| RectF::new(x0, y0, x1, y1).union(plan.visible_stored));
+        let film_tiles: Vec<TileId> = match (film_area, pyramid.level(plan.target)) {
+            (Some(reach), Some(level)) if level.storage == LevelStorage::Tiled => level
+                .tiles_covering(reach, SAMPLE_REACH)
+                .into_iter()
+                .filter(|tile| !plan.visible.contains(tile))
+                .collect(),
+            _ => Vec::new(),
+        };
         // The tiles the spots on visible tiles heal from are protected and
         // wanted with them (#131); mid-glide, those of the landing view.
         if let Some(landing) = &landing {
             let contexts = self.spot_context_requests(&landing.visible);
             self.request_tiles(landing, &contexts, started);
         } else {
-            let contexts = self.spot_context_requests(&plan.visible);
+            let mut contexts = self.spot_context_requests(&plan.visible);
+            contexts.extend(film_tiles.iter().copied());
             self.protected = plan
                 .visible
                 .iter()
@@ -2510,6 +2541,7 @@ impl DevelopView {
             && plan
                 .visible
                 .iter()
+                .chain(&film_tiles)
                 .all(|tile| self.drawable(self.source_key(*tile)));
         // A fully resident tiled target covers everything visible, so the
         // coarser layers would only be overdraw.
@@ -2544,7 +2576,8 @@ impl DevelopView {
             {
                 continue;
             }
-            for tile in level.tiles_covering(plan.visible_stored, SAMPLE_REACH) {
+            let drawn = film_area.unwrap_or(plan.visible_stored);
+            for tile in level.tiles_covering(drawn, SAMPLE_REACH) {
                 let key = self.source_key(tile);
                 if !self.gpu.contains(&StageKey::Source(key)) {
                     continue;
@@ -2592,20 +2625,6 @@ impl DevelopView {
                 correction: *correction,
             })
             .collect();
-        let compose_view = ComposeView {
-            width: self.viewport.0,
-            height: self.viewport.1,
-            screen_to_stored: self.screen_to_stored().unwrap_or(SourceMap::IDENTITY),
-            exposure_scale: self.params.final_pass.exposure_scale,
-            tone_curve: self.params.final_pass.tone_curve,
-            tone: self.params.final_pass.tone,
-            clip: self.output_clip(),
-            lut: self.params.final_pass.lut,
-            curves: self.params.final_pass.curves,
-            grading: self.params.final_pass.grading,
-            vignettes: self.vignettes(),
-            profile: self.params.final_pass.profile,
-        };
         let gpu = if !self
             .compositor
             .fits(compose_view.width, compose_view.height)

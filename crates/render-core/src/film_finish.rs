@@ -2,8 +2,10 @@
 //! once, so the strips stop before it: each output pixel's final pass up to
 //! the tone and colour controls is kept, the film renders the lot (on the
 //! GPU, or the CPU when the GPU refuses), and the final pass after it
-//! finishes every pixel. Without an installed film stage, or for a look it
-//! cannot render, the export renders as before film existed.
+//! finishes every pixel. Without an installed film stage (a build without
+//! the `film` feature) the export renders as before film existed; a look
+//! the installed stage cannot plan (unknown, or its data missing) fails the
+//! export with [`RenderError::Film`] rather than dropping the film.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,16 +36,18 @@ pub(crate) struct FilmFinish {
 impl FilmFinish {
     /// The film of `final_pass` over an output of `output` pixels, each
     /// `footprint` developed pixels wide, placed in the framed photo by
-    /// `to_frame`; `None` without a film look the build can render.
+    /// `to_frame`; `None` without a film look or without a film stage in
+    /// this build.
     pub(crate) fn new(
         final_pass: &FinalParams,
         vignettes: &Vignettes,
         output: Dimensions,
         to_frame: Affine,
         footprint: f64,
-    ) -> Option<Self> {
-        let field = vignettes.film_field()?;
-        let renderer = film_renderer()?;
+    ) -> Result<Option<Self>, RenderError> {
+        let (Some(field), Some(renderer)) = (vignettes.film_field(), film_renderer()) else {
+            return Ok(None);
+        };
         // The film frame (the framed photo) in output pixels: the output
         // is the film's window, so a crop render sees only the crop.
         let [sx, _, _, sy, ex, ey] = to_frame.coefficients();
@@ -63,7 +67,9 @@ impl FilmFinish {
             (-frame[1]).round().max(0.0) as usize,
         );
         let pitch_um = field.pitch_um(footprint);
-        renderer.margin(field.key, pitch_um)?;
+        renderer
+            .margin(field.key, pitch_um)
+            .map_err(|error| RenderError::Film(error.to_string()))?;
         let geometry = FilmGeometry {
             field,
             frame_origin: (-(origin.0 as f64), -(origin.1 as f64)),
@@ -79,7 +85,7 @@ impl FilmFinish {
             full_pitch_um: field.pitch_um(1.0),
         };
         let pixels = output.width() as usize * output.height() as usize;
-        Some(Self {
+        Ok(Some(Self {
             geometry,
             renderer,
             output,
@@ -90,7 +96,7 @@ impl FilmFinish {
             stored: vignettes
                 .grain_field()
                 .map(|_| Mutex::new(vec![[f64::NAN; 2]; pixels])),
-        })
+        }))
     }
 
     /// Keeps output pixels `(u, v)`: their scene-linear pixel (after the

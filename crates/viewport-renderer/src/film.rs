@@ -20,6 +20,7 @@ use image_domain::{
 };
 
 use crate::reference::{PixelAt, quantize};
+pub use crate::tiled::film_reach;
 
 /// One film render: a window of the film frame.
 #[derive(Clone, Copy, Debug)]
@@ -72,9 +73,9 @@ pub enum FilmPath {
 /// Rec. 709 RGB, row by row, the input's size.
 pub trait FilmRenderer: Send + Sync {
     /// The pixels the look's blurs reach at `pitch_um` (the margin a
-    /// window keeps around the part it shows); `None` when the look is
-    /// unknown or its data cannot load, so it does not render.
-    fn margin(&self, key: u64, pitch_um: f64) -> Option<usize>;
+    /// window keeps around the part it shows); [`FilmError::Failed`] when
+    /// the look is unknown or its data cannot load, so it cannot render.
+    fn margin(&self, key: u64, pitch_um: f64) -> Result<usize, FilmError>;
 
     /// Renders on the CPU.
     fn render_cpu(&self, request: &FilmRequest<'_>) -> Result<Vec<f32>, FilmError>;
@@ -139,7 +140,8 @@ impl FilmGeometry {
     /// The film over drawn pixels `stored_per_drawn` developed pixels
     /// wide, drawing `drawn` (`[x0, y0, x1, y1]`, `None`: all the frame);
     /// `None` when the frame is empty, nothing of it is drawn or the
-    /// renderer cannot render the look.
+    /// renderer cannot render the look (a preview then shows the photo
+    /// without it, and the settings' film status says why).
     pub fn new(
         field: FilmField,
         stored_per_drawn: f64,
@@ -161,7 +163,7 @@ impl FilmGeometry {
         }
         let pitch_um = field.pitch_um(stored_per_drawn * scale);
         let full_pitch_um = field.pitch_um(1.0);
-        let margin = renderer.margin(field.key, pitch_um)? as f64;
+        let margin = renderer.margin(field.key, pitch_um).ok()? as f64;
         let [dx0, dy0, dx1, dy1] = drawn.unwrap_or(field.frame);
         let left = ((dx0.max(x0) - x0) / scale - margin).floor().max(0.0) as usize;
         let top = ((dy0.max(y0) - y0) / scale - margin).floor().max(0.0) as usize;
@@ -339,8 +341,8 @@ mod tests {
     struct Margin(usize);
 
     impl FilmRenderer for Margin {
-        fn margin(&self, _: u64, _: f64) -> Option<usize> {
-            Some(self.0)
+        fn margin(&self, _: u64, _: f64) -> Result<usize, FilmError> {
+            Ok(self.0)
         }
         fn render_cpu(&self, request: &FilmRequest<'_>) -> Result<Vec<f32>, FilmError> {
             Ok(request.input.to_vec())

@@ -758,7 +758,7 @@ fn develop_to_rgb8(
         plan.output,
         plan.to_frame,
         footprint,
-    );
+    )?;
     let write_row = |row: usize, pixels: &[[f32; 3]]| -> Result<(), RenderError> {
         let row = (row - top as usize) as u32;
         let displayed =
@@ -1372,7 +1372,7 @@ fn develop_rotated_to_rgb8(
         output,
         plan.to_frame,
         to_stored.scale_at((out_width as f64 / 2.0, out_height as f64 / 2.0)) * factor,
-    );
+    )?;
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
         if let Some(film) = &film {
             return film.put(

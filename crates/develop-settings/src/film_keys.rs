@@ -1,26 +1,21 @@
 //! Film looks by key (#479). The render parameters are small `Copy`
 //! values, so a film look travels to the renderer as a key: a digest of
 //! the look's canonical JSON. The film renderer finds the look again here.
+//!
+//! The registry keeps every look for the life of the process. A key can sit
+//! in stored render parameters (an export job, a cached preview) for as long
+//! as it likes, so dropping a look would make that render lose its film. A
+//! look is about 1 KB, so even 10,000 different Film slider values in one
+//! session take about 10 MB.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
 use crate::film::FilmLook;
 
-/// How many looks the registry keeps: far more than one session edits
-/// between renders. A look evicted while still in use is registered again
-/// the next time its settings are read.
-const CAPACITY: usize = 256;
-
-#[derive(Default)]
-struct Registry {
-    looks: HashMap<u64, FilmLook>,
-    order: VecDeque<u64>,
-}
-
-static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
+static REGISTRY: Mutex<Option<HashMap<u64, FilmLook>>> = Mutex::new(None);
 
 /// The key of `look`, registered so [`film_look_for_key`] finds it: the
 /// first eight bytes of the SHA-256 of its canonical JSON. Equal looks have
@@ -30,22 +25,18 @@ pub fn film_key(look: &FilmLook) -> u64 {
     let digest = Sha256::digest(&json);
     let key = u64::from_le_bytes(digest[..8].try_into().expect("eight bytes"));
     let mut registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    let registry = registry.get_or_insert_with(Registry::default);
-    if registry.looks.insert(key, look.clone()).is_none() {
-        registry.order.push_back(key);
-        while registry.order.len() > CAPACITY {
-            if let Some(old) = registry.order.pop_front() {
-                registry.looks.remove(&old);
-            }
-        }
-    }
+    registry
+        .get_or_insert_with(HashMap::new)
+        .entry(key)
+        .or_insert_with(|| look.clone());
     key
 }
 
-/// The look registered under `key` by [`film_key`], if it is still kept.
+/// The look registered under `key` by [`film_key`]; `None` only for a key
+/// this process never made.
 pub fn film_look_for_key(key: u64) -> Option<FilmLook> {
     let registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    registry.as_ref()?.looks.get(&key).cloned()
+    registry.as_ref()?.get(&key).cloned()
 }
 
 #[cfg(test)]
@@ -71,5 +62,16 @@ mod tests {
         assert_eq!(a, film_key(&look(0.0)));
         assert_eq!(film_look_for_key(b), Some(look(0.5)));
         assert_eq!(film_look_for_key(a ^ b ^ 1), None);
+    }
+
+    /// An export job keeps only the key, so a look must still be found
+    /// after many newer slider values.
+    #[test]
+    fn old_keys_stay_known() {
+        let first = film_key(&look(-3.0));
+        for step in 0..1000 {
+            film_key(&look(f32::from(step as u16) * 0.001));
+        }
+        assert_eq!(film_look_for_key(first), Some(look(-3.0)));
     }
 }

@@ -4591,11 +4591,25 @@ fn spots_match_the_cpu_twin() {
 /// are exercised as a real film's would be.
 struct StandInFilm {
     gpu_refuses: bool,
+    margin: usize,
+}
+
+/// The film renderer is one per process: the film tests take turns.
+fn film_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl viewport_renderer::film::FilmRenderer for StandInFilm {
-    fn margin(&self, key: u64, _: f64) -> Option<usize> {
-        (key == 7).then_some(1)
+    fn margin(&self, key: u64, _: f64) -> Result<usize, viewport_renderer::film::FilmError> {
+        if key == 7 {
+            Ok(self.margin)
+        } else {
+            Err(viewport_renderer::film::FilmError::Failed(
+                "unknown look".to_owned(),
+            ))
+        }
     }
 
     fn render_cpu(
@@ -4653,6 +4667,7 @@ impl viewport_renderer::film::FilmRenderer for StandInFilm {
 fn the_film_stage_matches_the_cpu_reference_in_every_view() {
     use std::sync::Arc;
     use viewport_renderer::film::{FilmPath, install_film_renderer};
+    let _turn = film_turn();
     let Some(compositor) = compositor() else {
         eprintln!("skipping: no compatible adapter");
         return;
@@ -4680,7 +4695,10 @@ fn the_film_stage_matches_the_cpu_reference_in_every_view() {
         strength: 0.7,
     };
     for gpu_refuses in [false, true] {
-        install_film_renderer(Some(Arc::new(StandInFilm { gpu_refuses })));
+        install_film_renderer(Some(Arc::new(StandInFilm {
+            gpu_refuses,
+            margin: 1,
+        })));
         for (what, view) in views() {
             let frame =
                 view.clip
@@ -4752,5 +4770,58 @@ fn the_film_stage_matches_the_cpu_reference_in_every_view() {
             }
         }
     }
+    install_film_renderer(None);
+}
+
+/// The film (#479) reads a margin past what is drawn. `film_reach` names
+/// the stored pixels it reads; where no drawn plane covers them, the film
+/// reads black there, which its stats report.
+#[test]
+fn the_film_reads_its_margin_and_reports_pixels_no_plane_covers() {
+    use std::sync::Arc;
+    use viewport_renderer::film::{film_reach, install_film_renderer};
+    let _turn = film_turn();
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (_, tiles) = layers();
+    let gpu_tiles: Vec<TilePlane> = tiles.iter().map(|tile| upload(&compositor, tile)).collect();
+    let draws: Vec<TileDraw<'_>> = tiles
+        .iter()
+        .zip(&gpu_tiles)
+        .map(|(tile, gpu)| TileDraw {
+            plane: gpu,
+            placement: tile.placement,
+            correction: None,
+        })
+        .collect();
+    install_film_renderer(Some(Arc::new(StandInFilm {
+        gpu_refuses: false,
+        margin: 6,
+    })));
+    // 1:1 over stored (8, 4)–(56, 44); the frame is the whole 64×48 image.
+    let (_, one_to_one) = views().swap_remove(1);
+    let view = ComposeView {
+        vignettes: Vignettes {
+            film: Some(image_domain::FilmField {
+                key: 7,
+                seed: 3,
+                frame: [-8.0, -4.0, 56.0, 44.0],
+                stored_long_edge: 64.0,
+            }),
+            ..one_to_one.vignettes
+        },
+        ..one_to_one
+    };
+    // The drawn part with 6 pixels each side, within the image.
+    assert_eq!(film_reach(&view), Some([2.0, 0.0, 62.0, 48.0]));
+    compositor.compose_readable(&view, &draws).expect("compose");
+    assert_eq!(compositor.film_stats().expect("a film frame").uncovered, 0);
+    // Only the top-left tile: the film's input has holes.
+    compositor
+        .compose_readable(&view, &draws[..1])
+        .expect("compose");
+    assert!(compositor.film_stats().expect("a film frame").uncovered > 0);
     install_film_renderer(None);
 }

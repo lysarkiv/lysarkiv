@@ -56,6 +56,7 @@ use crate::unroll;
 use crate::{OUTPUT_FORMAT, RenderError};
 
 mod film;
+pub use film::film_reach;
 mod spots;
 
 pub use spots::{SpotContext, SpotPatchPlane};

@@ -358,10 +358,10 @@ impl FilmStage for FilmAdapter {
 }
 
 impl FilmRenderer for FilmAdapter {
-    fn margin(&self, key: u64, pitch_um: f64) -> Option<usize> {
+    fn margin(&self, key: u64, pitch_um: f64) -> Result<usize, FilmError> {
         self.plan(key, pitch_um, pitch_um)
-            .ok()
             .map(|plan| plan.margin(pitch_um))
+            .map_err(FilmError::Failed)
     }
 
     fn render_cpu(&self, request: &FilmRequest<'_>) -> Result<Vec<f32>, FilmError> {

@@ -65,6 +65,9 @@ pub struct FilmStats {
     pub film: Duration,
     /// The last output was reused: nothing before the film changed.
     pub reused: bool,
+    /// Film input pixels no drawn plane covered, so the film read black
+    /// there. Zero when the caller draws everything [`film_reach`] names.
+    pub uncovered: usize,
     /// Uploading its output and composing the frame from it.
     pub after: Duration,
 }
@@ -81,6 +84,44 @@ pub(super) fn film_view(view: &ComposeView) -> Option<(FilmGeometry, Arc<dyn Fil
         renderer.as_ref(),
     )?;
     Some((geometry, renderer))
+}
+
+/// The stored pixels the film over `view` reads, `[x0, y0, x1, y1]`: its
+/// window with the look's margin, which reaches past what is drawn because
+/// the film blurs. A caller must draw planes over all of it, or the film
+/// reads black at the edges ([`FilmStats::uncovered`]). `None` without a
+/// film look the installed renderer can render.
+pub fn film_reach(view: &ComposeView) -> Option<[f64; 4]> {
+    let (geometry, _) = film_view(view)?;
+    let before = before_film_view(view, &geometry);
+    let (width, height) = (f64::from(before.width), f64::from(before.height));
+    // The window's edge, sampled: a warp can bend it.
+    const STEPS: u32 = 16;
+    let mut reach = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for step in 0..=STEPS {
+        let t = f64::from(step) / f64::from(STEPS);
+        for point in [
+            (width * t, 0.0),
+            (width * t, height),
+            (0.0, height * t),
+            (width, height * t),
+        ] {
+            if let Some((x, y)) = before.screen_to_stored.apply(point) {
+                reach = [
+                    reach[0].min(x),
+                    reach[1].min(y),
+                    reach[2].max(x),
+                    reach[3].max(y),
+                ];
+            }
+        }
+    }
+    (reach[0] <= reach[2] && reach[1] <= reach[3]).then_some(reach)
 }
 
 /// The view of the film window's pixels for the pass before the film: one
@@ -136,8 +177,10 @@ impl TiledCompositor {
         let input = self.compose_pass(&before, draws, false, Some(FilmPass::Before))?;
         let rgba = self.read_texture(&input, 16)?;
         drop(input);
-        let rgb: Vec<f32> = bytemuck::cast_slice::<u8, f32>(&rgba)
-            .chunks_exact(4)
+        let texels = bytemuck::cast_slice::<u8, f32>(&rgba).chunks_exact(4);
+        // The pass writes alpha 1 wherever a plane covers the pixel.
+        let uncovered = texels.clone().filter(|texel| texel[3] == 0.0).count();
+        let rgb: Vec<f32> = texels
             .flat_map(|texel| [texel[0], texel[1], texel[2]])
             .collect();
         let read = Instant::now();
@@ -216,6 +259,7 @@ impl TiledCompositor {
             before: read - started,
             film: filmed - read,
             reused,
+            uncovered,
             after: filmed.elapsed(),
         });
         Ok(frame)
