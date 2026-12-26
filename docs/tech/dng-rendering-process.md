@@ -56,7 +56,7 @@ Apple's own preview.
   edit renders as before (its stored settings and render key unchanged).
   Choosing *Embedded* stores `{"embedded":true}`: the same render, now
   pinned, so it survives a sync or preset onto another photo. *None*
-  stores `{"embedded":false}`: PWL's own colour, without the embedded
+  stores `{"embedded":false}`: Lysarkiv's own colour, without the embedded
   profile. It drops the profile only: the ProfileGainTableMap is Apple's
   local tone, not colour, and stays (a named profile keeps it too), so
   *None* under process 14 is not process 13's render. A named profile
@@ -66,7 +66,7 @@ Apple's own preview.
   chooses it, and `--profile off` (or `none`) is now the explicit *None*.
   Develop settings schema 24 adds the field; older documents have none
   and render as before. Lightroom's "Embedded" profile imports as
-  *Embedded*, approximated, since PWL renders one only for a LinearRaw
+  *Embedded*, approximated, since Lysarkiv renders one only for a LinearRaw
   DNG under process 14 and later.
 - **Look stability.** Process 13's develop of the CC0 fixture is pinned
   unchanged; CFA files render the same bytes under 14. Existing edits

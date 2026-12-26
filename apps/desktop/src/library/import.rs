@@ -2381,6 +2381,19 @@ fn time_label(time: CaptureTime) -> String {
     )
 }
 
+/// `path` with the home folder as `~`.
+fn tilde(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home
+        .as_deref()
+        .and_then(|home| path.strip_prefix(home).ok())
+    {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2435,17 +2448,5 @@ mod tests {
         assert_eq!(index(jobs.take(&cancel)), Some(1));
         cancel.store(true, Ordering::Release);
         assert_eq!(index(jobs.take(&cancel)), None);
-    }
-}
-/// `path` with the home folder as `~`.
-fn tilde(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    match home
-        .as_deref()
-        .and_then(|home| path.strip_prefix(home).ok())
-    {
-        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
     }
 }

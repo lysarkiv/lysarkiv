@@ -5,7 +5,7 @@
 A camera profile is the colour rendering Lightroom and Camera Raw start
 from: Adobe Standard, the camera-matching ones (Camera PROVIA/STANDARD …)
 and third-party packs such as VSCO's. They are DNG camera profiles,
-`.dcp` files (`crates/camera-profiles`). Since #368 PWL has its own
+`.dcp` files (`crates/camera-profiles`). Since #368 Lysarkiv has its own
 **profile store**, `Profiles/<camera>/<file>.dcp` in the per-user data
 folder beside `Presets` and `LUTs` (`camera_profiles::ProfileStore`),
 searched first, so it works without Lightroom or Camera Raw installed.
@@ -41,7 +41,7 @@ the process (`EditParameters` is `Copy`, so it carries an interned
 **hash**. Per photo, the file with that hash wins if it is for the photo's
 camera (UniqueCameraModel against `camera_model(make, model)`, compared
 lower-case and alphanumeric only), else the camera's profile of that name,
-else none: the photo renders with PWL's own colour and the panel, the
+else none: the photo renders with Lysarkiv's own colour and the panel, the
 render key and `ui.inspect` say the profile is **missing**. So a choice
 travels by name to other cameras and in presets, as Lightroom's does.
 `DevelopSettings::render_key_for(camera)` keys the resolution for the
@@ -76,7 +76,7 @@ effect without a restart. A loaded file is reused only while its size and
 modification time are unchanged. Exports and the CLI resolve on their own worker threads and may
 wait.
 
-**Where it sits.** PWL develops white-balanced camera RGB to linear Rec.
+**Where it sits.** Lysarkiv develops white-balanced camera RGB to linear Rec.
 709 (D65) through its own camera matrix `M` (`raw_loader`, from the
 camera's colour matrix). The profile replaces that colour rendering in the
 final pass, so the cached source, linear and spatial stages are shared
@@ -135,7 +135,7 @@ implementation of steps 1–2 written from the spec reproduces
 `ProfileStage::scene` to four decimals on the GFX 50R's Adobe Standard.
 Against Lightroom's previews of DSCF1659 and DSCF1577 (Thomas's settings
 and VSCO preset, Adobe Standard, L*-matched) ΔE00 moves from 5.90 to 5.93
-and 9.07 to 9.37: Adobe Standard's scene colour is close to PWL's own, and
+and 9.07 to 9.37: Adobe Standard's scene colour is close to Lysarkiv's own, and
 the remaining gap is Lightroom's own default tone curve and process.
 
 **Lightroom and presets.** `CameraProfile` maps to the Profile section by
@@ -171,15 +171,15 @@ named profile the photo's camera lacks (`ui.inspect`'s `profile.note`,
 with `kind`):
 
 - `adobe`, one of Adobe's own (Adobe Color, Adobe Standard, Camera …,
-  Artistic/B&W/Modern/Vintage NN): "Lightroom used X; shown with PWL
+  Artistic/B&W/Modern/Vintage NN): "Lightroom used X; shown with Lysarkiv
   colour." Calm: its collapsed heading names the profile, not "Missing".
   Imports correct `KAdobe Standard` to `Adobe Standard`; the note also
   corrects the spelling for existing archive entries.
   Re-importing an otherwise identical preset with the old spelling does
   not create a duplicate or change the saved preset.
 - `other_camera`, a profile installed for other cameras only: "X is not
-  made for this camera (C); shown with PWL colour." Calm too.
-- `not_installed`: "Profile not installed: X. Shown with PWL colour until
+  made for this camera (C); shown with Lysarkiv colour." Calm too.
+- `not_installed`: "Profile not installed: X. Shown with Lysarkiv colour until
   it is imported (Settings › Profiles)." Flagged as missing.
 
 The photo keeps the name either way and uses the profile as soon as one

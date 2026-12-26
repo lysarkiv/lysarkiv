@@ -17,7 +17,7 @@ path, so a restart onto it (always with `--catalog`) keeps the platform
 cache folder.
 
 Before quitting, the destination is exclusively locked, checked read-only
-for PWL tables and supported component versions, then opened by the normal
+for Lysarkiv tables and supported component versions, then opened by the normal
 migration runner, with its normal backups. New uses `create_new`, never
 truncation, even if a save panel offers to replace an existing file.
 The UI cancels photo imports through `stop_import`, waits for them to

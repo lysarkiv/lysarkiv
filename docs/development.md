@@ -212,7 +212,7 @@ screenshots rendered in-process to `DIR`, even when the window is hidden.
 It is off unless asked for, and the app bundle never opens it.
 `cargo xtask control-demo` drives the app through it step by step. See
 [Control channel](tech/control-channel.md#control-channel-30). The demo
-builds the app and `pwl` with the `demo` profile (#312) into
+builds Lysarkiv with the `demo` profile (#312) into
 `target/demo`: optimised like `release`, so full-size renders take
 seconds, but with debug assertions, overflow checks and line-level
 backtraces. `--debug` builds and runs the unoptimised debug build in

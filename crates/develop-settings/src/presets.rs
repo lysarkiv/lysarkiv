@@ -100,7 +100,7 @@ pub const DEFAULT_GROUP: &str = "My Looks";
 /// The Amount at which a preset applies exactly, in percent.
 pub const FULL_AMOUNT: f32 = 100.0;
 
-/// The per-user data folder shared by the desktop app and CLI. Prefer the
+/// The per-user data folder for the desktop app. Prefer the
 /// new location, but keep using the old one until the desktop app moves it.
 pub fn user_data_dir() -> Option<PathBuf> {
     if let Some(dir) = user_data_dir_override() {

@@ -96,10 +96,10 @@ being touched. Nothing on disk is changed.
     share has no Trash. It never copies files to another volume. The archive
     keeps the held file identities and removed rows for **Put Back** after
     restart. Each same-share move is recorded before it starts. On restart,
-    PWL puts back files from interrupted moves rather than treating them as
+    Lysarkiv puts back files from interrupted moves rather than treating them as
     deleted. It handles each file on its own: a file missing from the
     holding folder needs nothing. If the recorded file is still at its
-    original path, the move never happened: PWL removes only its own
+    original path, the move never happened: Lysarkiv removes only its own
     leftover in the holding folder (a second hard link to the same file, or
     the empty file that reserved the name, when its `.reserve` marker names
     it) and keeps the photo. Any other file there is left alone. A file that

@@ -4,7 +4,7 @@ ProRAW from the iPhone 14 Pro on may store its LinearRaw frame as JPEG XL
 tiles. rawler 0.7.2 decodes them with jxl-oxide 0.12 into the header's
 encoding (linear, Rec. 2100 primaries, D65), and for an XYB frame whose intensity target
 is above 255 nits (Apple: 1000) jxl-color first tone maps it, Rec. 2408
-from the target to 255 nits, then gamut maps it. The samples PWL
+from the target to 255 nits, then gamut maps it. The samples Lysarkiv
 develops were therefore a display rendering: mid-tones about 2 EV
 bright and highlights compressed, with the gain map and profile left off
 under process 14 because they would apply on top.
