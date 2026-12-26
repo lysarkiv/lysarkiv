@@ -50,7 +50,8 @@ print's. Yellow and magenta filtration shift the enlarger's filters from
 the neutral ones the look records. Couplers, Halation and Grain amount
 scale the stock's own values (0 turns the effect off); Grain size scales
 the grain particles; Development time sets the profile's time. Diffusion
-is not in the model yet and does nothing.
+adds a Black Pro-Mist-like camera filter (the glow around lights) in
+proportion to its strength; see "Camera diffusion" below.
 
 **Size and grain.** The film frame is the cropped output. Its pixel pitch
 is 35 mm across the developed frame's long edge, so cropping does not make
@@ -217,6 +218,40 @@ give exactly the whole frame's pixels. A look the film stage cannot plan
 `RenderError::Film`, never an export without the film; a preview shows it
 without the film, and the photo's film status says why.
 
+**Camera diffusion.** The filter is four Gaussian lobes on the film plane
+(σ 15, 44, 128 and 346 µm). Lobes of 6 px or wider are blurred on a
+quarter-resolution grid, lobes from 3 to 6 px on a half-resolution grid
+and narrower ones at full resolution (`film_model::diffusion::GRIDS`);
+each grid is aligned to the frame, so tiles and windows agree. On the GPU
+the full-resolution blurs and the expand back from each grid only cover
+the pixels the later steps read (`Diffusion::fine_reach` around the
+output), not the whole margin.
+
+Its margin is not added in full on top of the later steps' margins
+(halation, couplers, grain, sharpening): diffusion's reach is
+`max(D − rest, ⌈D/2⌉)`, where D is seven σ of the widest lobe plus the
+grid's sampling reach, and rest is the later steps' reach
+(`Plan::diffusion_reach`). The outer half of the widest lobe's reach
+changes the drawn pixels by under 0.001 ΔE00 even with lights 400× white;
+cutting more costs up to 0.4. A smaller margin means a smaller film
+window at 1:1 and fewer full-resolution tiles to develop around it.
+
+film-gpu's scratch budget counts the input and output buffers only when it
+copies them; `FilmGpu::render_window_on_gpu` uses the caller's buffers, so
+a GFX-sized window at 1:1 with diffusion now fits in one tile. Timings on the
+development Mac (`diffusion_timing` below, Gold 200, 4476 × 2984 viewport),
+sharp frame after a Diffusion change:
+
+| Photo, zoom | Diffusion 0 | Diffusion 100, before | Diffusion 100, after |
+|---|---|---|---|
+| 5184 × 3456, Fit | 88 ms | 100 ms | 97 ms |
+| 5184 × 3456, 1:1 | 121 ms | 131 ms | 132 ms |
+| 8256 × 6192, Fit | 78 ms | 90 ms | 87 ms |
+| 8256 × 6192, 1:1 | 193 → 181 ms | 392 ms (2 tiles) | 231 ms (1 tile) |
+
+Draft frames while dragging the slider take 12–25 ms, and pans reuse the
+kept film output (about 2 ms), before and after.
+
 **GPU limits.** The app asks the GPU for the biggest buffers every adapter
 allows (`slint_render_bridge`, 4 GB on Apple silicon rather than the
 default 256 MB), so film-gpu needs fewer tiles. Texture limits are
@@ -232,6 +267,8 @@ instead with `FILM_MODEL_REQUIRE_DATA=1` and `FILM_GPU_REQUIRE_ADAPTER=1`.
 It checks three stocks on the three fixture RAWs against film-model's
 whole-frame render (ΔE00 under 0.5), tiles against the whole frame, the
 CPU fallback, an export after 300 newer looks, and preview timing;
+`diffusion_timing` (with `FILM_DIFFUSION_TIMING=1`) times a Diffusion
+drag, the sharp frame and a pan at Fit and 1:1;
 `a_look_that_cannot_plan_fails_the_export` needs no data. `viewport-renderer`'s
 `the_film_stage_matches_the_cpu_reference_in_every_view` checks the GPU
 and CPU compositors against each other with a stand-in film, and

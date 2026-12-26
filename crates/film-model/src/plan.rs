@@ -736,6 +736,18 @@ impl Plan {
     /// pipeline order: camera diffusion and halation, coupler spread, grain,
     /// scanner sharpening.
     pub fn reaches(&self, pixel_pitch_um: f64) -> [usize; 4] {
+        let [couplers, grain, unsharp] = self.later_reaches(pixel_pitch_um);
+        [
+            self.halation_reach(pixel_pitch_um)
+                .saturating_add(self.diffusion_reach(pixel_pitch_um)),
+            couplers,
+            grain,
+            unsharp,
+        ]
+    }
+
+    /// The reaches of the couplers' spread, grain and sharpening.
+    fn later_reaches(&self, pixel_pitch_um: f64) -> [usize; 3] {
         let couplers =
             self.couplers
                 .as_ref()
@@ -745,8 +757,6 @@ impl Plan {
                         .max(spatial::exponential_reach(tail / pixel_pitch_um))
                 });
         [
-            self.halation_reach(pixel_pitch_um)
-                .saturating_add(self.diffusion_reach(pixel_pitch_um)),
             couplers,
             self.grain.as_ref().map_or(0, |g| g.reach(pixel_pitch_um)),
             self.unsharp.map_or(0, |(s, _)| spatial::reach(s)),
@@ -759,10 +769,22 @@ impl Plan {
             .map_or(0, |h| h.reach(self.film_channels, pitch))
     }
 
+    /// How far camera diffusion reads past what the later steps read. A
+    /// region's own pixels need its whole reach, but the steps after it
+    /// (halation, the couplers' spread, grain, sharpening) already need a
+    /// wide margin, and the far end of each of their reaches weighs too
+    /// little for the far end of diffusion's to show: half of it there
+    /// keeps a region within ΔE00 0.03 of the whole frame, even next to
+    /// lights 400 times white (#336).
     pub(crate) fn diffusion_reach(&self, pitch: f64) -> usize {
-        self.camera_diffusion
-            .as_ref()
-            .map_or(0, |_| Diffusion::reach(pitch))
+        self.camera_diffusion.as_ref().map_or(0, |_| {
+            let reach = Diffusion::reach(pitch);
+            let later = self
+                .later_reaches(pitch)
+                .into_iter()
+                .fold(self.halation_reach(pitch), usize::saturating_add);
+            reach.saturating_sub(later).max(reach.div_ceil(2))
+        })
     }
 
     /// The margin, in pixels, a region needs on each side for its pixels to
