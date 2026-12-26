@@ -289,7 +289,9 @@ fn expose(@builtin(global_invocation_id) id: vec3<u32>) {
     if !p.ok {
         return;
     }
-    let rgb = vec3<f32>(input[p.i * 3u], input[p.i * 3u + 1u], input[p.i * 3u + 2u]);
+    // Pixel (x, y) of the input crop at `u2 + y u0 + x u1`.
+    let i = pu(2u) + (pass_.rect.y + p.y) * pu(0u) + (pass_.rect.x + p.x) * pu(1u);
+    let rgb = vec3<f32>(input[i], input[i + 1u], input[i + 2u]);
     wset3(lanes(), p.i, expose_px(rgb));
 }
 
@@ -1066,10 +1068,15 @@ fn encode(@builtin(global_invocation_id) id: vec3<u32>) {
         let m = lm3(LK_ENC_MATRIX) * v;
         v = vec3<f32>(srgb_encode(m.x), srgb_encode(m.y), srgb_encode(m.z));
     }
-    let o = (p.y * pass_.rect.z + p.x) * 3u;
+    // Pixel (x, y) of the region at `u3 + y u1 + x u2`, with alpha 1
+    // after it when `u2` is 4.
+    let o = pu(3u) + p.y * pu(1u) + p.x * pu(2u);
     output[o] = v.x;
     output[o + 1u] = v.y;
     output[o + 2u] = v.z;
+    if pu(2u) == 4u {
+        output[o + 3u] = 1.0;
+    }
 }
 
 // ---- Recursive blur in chunks ------------------------------------------

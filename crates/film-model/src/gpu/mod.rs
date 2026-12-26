@@ -33,8 +33,8 @@
 //! | 0 | `tables` | storage, read | [`Plan::table_bytes`]: curves, the exposure table, spectra, the gamut table (`f32`) |
 //! | 1 | `look` | uniform | [`Plan::uniform_bytes`]: sizes, offsets into `tables`, matrices, flags |
 //! | 2 | `pass_` | uniform | [`Dispatch::params`] ([`PASS_BYTES`]) |
-//! | 3 | `input` | storage, read | the input crop [`Program::crops`]`[0]`, interleaved RGB `f32` |
-//! | 4 | `output` | storage, read-write | the region [`Program::crops`]`[4]`, interleaved RGB `f32` |
+//! | 3 | `input` | storage, read | the input crop [`Program::crops`]`[0]`, interleaved RGB `f32` (or another layout, [`Dispatch::read_input`]) |
+//! | 4 | `output` | storage, read-write | the region [`Program::crops`]`[4]`, interleaved RGB `f32` (or another layout, [`Dispatch::write_output`]) |
 //! | 5-10 | `r0`-`r5` | storage, read | planes ([`Dispatch::reads`]) |
 //! | 11-16 | `w0`-`w5` | storage, read-write | planes ([`Dispatch::writes`]) |
 //!

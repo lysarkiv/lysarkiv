@@ -612,3 +612,114 @@ fn time_preview(
     );
     assert!(after_film.total < exposure.total, "{:?}", after_film.total);
 }
+
+/// The film stage without its GPU-resident path: the viewport reads the
+/// film's input back and uploads its output, as before.
+struct Copied(Arc<FilmAdapter>);
+
+impl FilmRenderer for Copied {
+    fn margin(&self, key: u64, pitch_um: f64) -> Result<usize, FilmError> {
+        self.0.margin(key, pitch_um)
+    }
+
+    fn render_cpu(&self, request: &FilmRequest<'_>) -> Result<Vec<f32>, FilmError> {
+        self.0.render_cpu(request)
+    }
+
+    fn render_gpu(
+        &self,
+        gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
+        request: &FilmRequest<'_>,
+    ) -> Result<Vec<f32>, FilmError> {
+        self.0.render_gpu(gpu, request)
+    }
+}
+
+/// The viewport's film on the GPU (no readback of the input, no upload of
+/// the output) gives the frame the copied path gives, in one tile and in
+/// several, with the photo's frame inside the viewport.
+#[test]
+fn the_film_on_the_gpu_matches_the_copied_film() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let Some((device, queue)) = film_gpu::headless_device() else {
+        gpu();
+        return;
+    };
+    let (width, height) = (1400, 900);
+    let pixels = pack_rgba16f(&scene(width, height));
+    let stored_per_screen = 4000.0 / f64::from(width);
+    let look = look(&pack, "kodak_portra_400");
+    let frame = [60.0, 30.5, 1310.0, 870.0];
+    let view = ComposeView {
+        width,
+        height,
+        screen_to_stored: [stored_per_screen, 0.0, 0.0, stored_per_screen, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: None,
+        tone: ToneAdjustments::IDENTITY,
+        clip: Some(frame),
+        lut: None,
+        curves: None,
+        grading: None,
+        vignettes: Vignettes {
+            film: Some(FilmField {
+                key: film_key(&look),
+                seed: 9,
+                frame,
+                stored_long_edge: 4000.0,
+                draft: false,
+            }),
+            ..Vignettes::OFF
+        },
+        profile: None,
+    };
+    let srgb = |rgba: Vec<u8>| -> Vec<f32> {
+        rgba.chunks_exact(4)
+            .flat_map(|p| p[..3].iter().map(|&v| f32::from(v) / 255.0))
+            .collect()
+    };
+    for budget in [None, Some(24 << 20)] {
+        let adapter = FilmAdapter::new(folder_resolver(&pack));
+        let adapter = Arc::new(match budget {
+            Some(bytes) => adapter.with_scratch_budget(bytes),
+            None => adapter,
+        });
+        install(adapter.clone());
+        let mut frames = Vec::new();
+        for renderer in [
+            adapter.clone() as Arc<dyn FilmRenderer>,
+            Arc::new(Copied(adapter.clone())),
+        ] {
+            install_film_renderer(Some(renderer));
+            // A compositor each, so neither reuses the other's film.
+            let compositor =
+                TiledCompositor::new(device.clone(), queue.clone()).expect("compositor");
+            let plane = compositor
+                .upload_plane(width, height, &pixels)
+                .expect("plane");
+            let draws = [TileDraw {
+                plane: &plane,
+                placement: DrawPlacement {
+                    level_scale: 1.0 / stored_per_screen,
+                    level_origin: (0.0, 0.0),
+                    texel_origin: (0, 0),
+                    core: [0.0, 0.0, f64::from(width), f64::from(height)],
+                },
+                correction: None,
+            }];
+            let texture = compositor.compose_readable(&view, &draws).expect("compose");
+            let stats = compositor.film_stats().expect("a film frame");
+            assert_eq!(stats.path, FilmPath::Gpu);
+            assert!(!stats.reused);
+            frames.push(srgb(compositor.read_rgba8(&texture).expect("read")));
+        }
+        let tiles = adapter.gpu_stats(&device).map_or(0, |stats| stats.tiles);
+        assert!(budget.is_none() || tiles > 1, "{tiles} tiles");
+        let (max, mean, _) = delta_e(&frames[0], &frames[1]);
+        println!("film on the GPU vs copied ({tiles} tiles): ΔE00 max {max:.1e}, mean {mean:.1e}");
+        assert!(max < 0.05, "ΔE00 {max}");
+    }
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+}

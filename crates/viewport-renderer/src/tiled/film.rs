@@ -14,7 +14,7 @@ use super::{
 };
 use crate::RenderError;
 use crate::film::{
-    FilmGeometry, FilmPath, FilmRenderer, after_film_at, before_film, before_film_at,
+    FilmError, FilmGeometry, FilmPath, FilmRenderer, after_film_at, before_film, before_film_at,
     film_renderer, lut_after_film, render_film,
 };
 use crate::reference::PixelAt;
@@ -229,6 +229,120 @@ fn after_film_view(view: &ComposeView) -> ComposeView {
     }
 }
 
+/// The film's input and output kept on the GPU (#336): the pass that turns
+/// the pass before the film into film-gpu's input, and the buffers, kept
+/// from frame to frame and replaced only by bigger ones.
+pub(super) struct FilmGpuPath {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+    input: Option<wgpu::Buffer>,
+    output: Option<wgpu::Buffer>,
+    /// The uncovered pixels' count, and a copy of it to read.
+    counter: wgpu::Buffer,
+    count: wgpu::Buffer,
+}
+
+impl FilmGpuPath {
+    /// `None` where the device cannot build the compute pass.
+    fn new(device: &wgpu::Device) -> Option<Self> {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let storage = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("film input"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                storage(1),
+                storage(2),
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("film input"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("film_input.wgsl").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("film input"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("film input"),
+            layout: Some(&pipeline_layout),
+            module: &shader,
+            entry_point: Some("film_input_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let small = |label, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: 4,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let counter = small(
+            "film uncovered pixels",
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+        );
+        let count = small(
+            "film uncovered pixels readback",
+            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        );
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            eprintln!("viewport-renderer: the film's input stays on the CPU: {error}");
+            return None;
+        }
+        Some(Self {
+            layout,
+            pipeline,
+            input: None,
+            output: None,
+            counter,
+            count,
+        })
+    }
+}
+
+/// `kept`, or a new buffer when it is smaller than `size`.
+fn kept_buffer<'a>(
+    device: &wgpu::Device,
+    kept: &'a mut Option<wgpu::Buffer>,
+    label: &str,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> &'a wgpu::Buffer {
+    if kept.as_ref().is_none_or(|buffer| buffer.size() < size) {
+        *kept = None;
+        *kept = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: false,
+        }));
+    }
+    kept.as_ref().expect("just made")
+}
+
 /// Threads for the film's CPU-side copies: a 13-megapixel window has
 /// 200 MB to convert each way.
 fn copy_threads() -> usize {
@@ -324,6 +438,158 @@ impl TiledCompositor {
         texture.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
+    /// The film over `pass` (the pass before the film) without leaving the
+    /// GPU: `pass` becomes film-gpu's input buffer, the film renders into
+    /// an output buffer, and that is copied into the output plane. Returns
+    /// the plane and the pixels no plane covered; `Ok(None)` when the
+    /// device or the renderer cannot, so the caller copies through the
+    /// CPU.
+    fn film_on_gpu(
+        &self,
+        pass: &wgpu::Texture,
+        geometry: &FilmGeometry,
+        renderer: &dyn FilmRenderer,
+    ) -> Result<Option<(wgpu::TextureView, usize)>, FilmError> {
+        let Some(path) = self
+            .film_gpu
+            .get_or_init(|| FilmGpuPath::new(&self.device).map(std::sync::Mutex::new))
+        else {
+            return Ok(None);
+        };
+        let mut path = path
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (width, height) = (pass.width(), pass.height());
+        let FilmGpuPath {
+            layout,
+            pipeline,
+            input,
+            output,
+            counter,
+            count,
+        } = &mut *path;
+        let storage = wgpu::BufferUsages::STORAGE;
+        let input = kept_buffer(
+            &self.device,
+            input,
+            "film input",
+            u64::from(width) * u64::from(height) * 16,
+            storage,
+        );
+        // Rows padded for the copy into the output plane.
+        let output_row = (width * 16).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let output = kept_buffer(
+            &self.device,
+            output,
+            "film output",
+            u64::from(output_row) * u64::from(height),
+            storage | wgpu::BufferUsages::COPY_SRC,
+        );
+        let view = pass.create_view(&wgpu::TextureViewDescriptor::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("film input"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: input.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: counter.as_entire_binding(),
+                },
+            ],
+        });
+        {
+            let mut pending = self.pending();
+            let encoder = self.encoder(&mut pending);
+            encoder.clear_buffer(counter, 0, None);
+            {
+                let mut compute = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("film input"),
+                    timestamp_writes: None,
+                });
+                compute.set_pipeline(pipeline);
+                compute.set_bind_group(0, &group, &[]);
+                compute.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+            }
+            encoder.copy_buffer_to_buffer(counter, 0, count, 0, 4);
+            self.submit(&mut pending);
+        }
+        let request =
+            geometry.gpu_request(input, width as usize * 4, output, output_row as usize / 4);
+        match renderer.render_on_gpu(&self.device, &self.queue, &request) {
+            Ok(()) => {}
+            Err(FilmError::Refused(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("film output"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        {
+            let mut pending = self.pending();
+            self.encoder(&mut pending).copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: output,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(output_row),
+                        rows_per_image: Some(height),
+                    },
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                texture.size(),
+            );
+            self.submit(&mut pending);
+        }
+        // Waits for the film, as the copy through the CPU does.
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        count
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        let mapped = self
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .ok()
+            .and_then(|_| receiver.recv().ok())
+            .is_some_and(|result| result.is_ok());
+        let uncovered = if mapped {
+            let bytes = count.slice(..).get_mapped_range().expect("mapped");
+            let value = u32::from_le_bytes(bytes[..4].try_into().expect("4 bytes"));
+            drop(bytes);
+            count.unmap();
+            value as usize
+        } else {
+            0
+        };
+        Ok(Some((
+            texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            uncovered,
+        )))
+    }
+
     /// How the last frame with a film look went.
     pub fn film_stats(&self) -> Option<FilmStats> {
         *self
@@ -366,25 +632,40 @@ impl TiledCompositor {
                 false,
                 Some(FilmPass::Before),
             )?;
-            let (rgb, uncovered) = self.read_film_input(&pass)?;
-            drop(pass);
             let read = Instant::now();
             before = read - started;
-            let (output, path) = match render_film(
-                renderer,
-                Some((&self.device, &self.queue)),
-                &geometry.request(&rgb),
-            ) {
-                Ok(output) => output,
+            let on_gpu = match self.film_on_gpu(&pass, geometry, renderer) {
+                Ok(on_gpu) => on_gpu,
                 // A look that cannot render shows without its film.
                 Err(_) => {
                     drop(cache);
                     return self.compose_pass(view, draws, readable, None);
                 }
             };
-            drop(rgb);
-            let plane = self.upload_film_output(&output, geometry.window[2], geometry.window[3]);
-            drop(output);
+            let (plane, uncovered, path) = match on_gpu {
+                Some((plane, uncovered)) => (plane, uncovered, FilmPath::Gpu),
+                None => {
+                    // Through the CPU: film-gpu in tiles of its own, or
+                    // film-model.
+                    let (rgb, uncovered) = self.read_film_input(&pass)?;
+                    let (output, path) = match render_film(
+                        renderer,
+                        Some((&self.device, &self.queue)),
+                        &geometry.request(&rgb),
+                    ) {
+                        Ok(output) => output,
+                        Err(_) => {
+                            drop(cache);
+                            return self.compose_pass(view, draws, readable, None);
+                        }
+                    };
+                    drop(rgb);
+                    let plane =
+                        self.upload_film_output(&output, geometry.window[2], geometry.window[3]);
+                    (plane, uncovered, path)
+                }
+            };
+            drop(pass);
             film = read.elapsed();
             *cache = Some(FilmCache {
                 input,

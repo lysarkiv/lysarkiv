@@ -62,6 +62,32 @@ pub struct Dispatch {
     pub workgroups: [u32; 3],
 }
 
+impl Dispatch {
+    /// Where an [`Entry::Expose`] reads the input crop: pixel `(x, y)` of
+    /// it at float `offset + y row + x channels` of `input` (3 or 4
+    /// channels; the program reads a packed RGB crop).
+    pub fn read_input(&mut self, row: usize, channels: usize, offset: usize) {
+        debug_assert_eq!(self.entry, Entry::Expose);
+        self.params[PASS_U..PASS_U + 3].copy_from_slice(&[
+            row as u32,
+            channels as u32,
+            offset as u32,
+        ]);
+    }
+
+    /// Where an [`Entry::Encode`] writes the region: pixel `(x, y)` of it
+    /// at float `offset + y row + x channels` of `output` (3, or 4 with
+    /// alpha 1; the program writes a packed RGB region).
+    pub fn write_output(&mut self, row: usize, channels: usize, offset: usize) {
+        debug_assert_eq!(self.entry, Entry::Encode);
+        self.params[PASS_U + 1..PASS_U + 4].copy_from_slice(&[
+            row as u32,
+            channels as u32,
+            offset as u32,
+        ]);
+    }
+}
+
 /// Everything one region's render does on the GPU.
 #[derive(Clone, Debug)]
 pub struct Program {
@@ -712,7 +738,10 @@ impl Plan {
             nf,
             [Slot::Unused; 6],
             six(slots(&raw), NONE3),
-            |_| {},
+            |p| {
+                p.u(0, (c0.w * 3) as u32);
+                p.u(1, 3);
+            },
         );
         if let Some(diffusion) = &self.camera_diffusion {
             b.diffusion(exposure, r0, &raw, diffusion, pitch);
@@ -848,6 +877,8 @@ impl Plan {
             [Slot::Unused; 6],
             |p| {
                 p.u(0, self.unsharp.is_some() as u32);
+                p.u(1, (r4.w * 3) as u32);
+                p.u(2, 3);
                 p.f(0, amount);
             },
         );

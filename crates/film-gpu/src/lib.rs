@@ -27,6 +27,52 @@ use std::time::{Duration, Instant};
 use film_model::gpu::{Binding, Entry, PASS_BYTES, Program, Rect, Slot};
 use film_model::{Plan, Region, RenderOptions};
 
+/// RGB or RGBA `f32` pixels in a GPU buffer: pixel `(x, y)` at float
+/// `y row + x channels`.
+#[derive(Clone, Copy, Debug)]
+pub struct GpuImage<'a> {
+    pub buffer: &'a wgpu::Buffer,
+    /// Floats from one row to the next.
+    pub row: usize,
+    /// 3, or 4 (an input's alpha is not read; the output's is 1).
+    pub channels: usize,
+}
+
+impl GpuImage<'_> {
+    fn check(&self, width: usize, height: usize, what: &str) -> Result<()> {
+        let fits = width
+            .checked_mul(self.channels)
+            .is_some_and(|w| w <= self.row)
+            && height
+                .checked_mul(self.row)
+                .and_then(|n| n.checked_mul(4))
+                .is_some_and(|n| n as u64 <= self.buffer.size());
+        if !matches!(self.channels, 3 | 4) || !fits || height * self.row > u32::MAX as usize {
+            return Err(GpuError::Model(film_model::Error::Parameter(format!(
+                "the {what} buffer does not hold {width} × {height} pixels of {} floats in rows of {}",
+                self.channels, self.row
+            ))));
+        }
+        Ok(())
+    }
+}
+
+/// Where a render's input comes from.
+enum Source<'a> {
+    /// The frame (or window), packed RGB, `width` pixels wide.
+    Cpu { input: &'a [f32], width: usize },
+    /// A buffer the Expose passes read directly.
+    Gpu(&'a wgpu::Buffer),
+}
+
+/// Where a render's output goes.
+enum Target<'a> {
+    /// Read back into `out`, packed RGB, the region's size.
+    Cpu { out: &'a mut [f32], region: Region },
+    /// A buffer the Encode passes write directly.
+    Gpu(&'a wgpu::Buffer),
+}
+
 /// Why a render could not run.
 #[derive(Debug)]
 pub enum GpuError {
@@ -402,6 +448,69 @@ impl FilmGpu {
         opts: &RenderOptions,
     ) -> Result<Vec<f32>> {
         check_input(input, width, height)?;
+        let (region, programs) = self.window_programs(width, height, origin, opts)?;
+        self.run(input, width, region, &programs)
+    }
+
+    /// [`FilmGpu::render_window`] from and to buffers on this stage's
+    /// device, so the frame stays on the GPU: `input` holds the window's
+    /// pixels, `output` gets the film's (sRGB-encoded, as
+    /// [`Plan::render_window`]). The commands are submitted but not waited
+    /// for; work submitted after them on the same queue sees the output.
+    pub fn render_window_on_gpu(
+        &mut self,
+        input: GpuImage<'_>,
+        output: GpuImage<'_>,
+        width: usize,
+        height: usize,
+        origin: (usize, usize),
+        opts: &RenderOptions,
+    ) -> Result<()> {
+        let limit = max_binding(&self.device.limits());
+        for (image, what) in [(&input, "input"), (&output, "output")] {
+            image.check(width, height, what)?;
+            if image.buffer.size() > limit {
+                return Err(GpuError::TooLarge(format!(
+                    "the {what} buffer is {} MB, the device binds {} MB",
+                    image.buffer.size() >> 20,
+                    limit >> 20
+                )));
+            }
+        }
+        let (region, mut programs) = self.window_programs(width, height, origin, opts)?;
+        for p in &mut programs {
+            let [c0, .., c4] = p.crops;
+            for d in &mut p.dispatches {
+                match d.entry {
+                    Entry::Expose => d.read_input(
+                        input.row,
+                        input.channels,
+                        c0.y * input.row + c0.x * input.channels,
+                    ),
+                    Entry::Encode => d.write_output(
+                        output.row,
+                        output.channels,
+                        (c4.y - region.y) * output.row + (c4.x - region.x) * output.channels,
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        self.run_on(
+            Source::Gpu(input.buffer),
+            Target::Gpu(output.buffer),
+            &programs,
+        )
+    }
+
+    /// The tiles of a window at `origin` in its frame.
+    fn window_programs(
+        &self,
+        width: usize,
+        height: usize,
+        origin: (usize, usize),
+        opts: &RenderOptions,
+    ) -> Result<(Region, Vec<Program>)> {
         let (Ok(ox), Ok(oy)) = (u32::try_from(origin.0), u32::try_from(origin.1)) else {
             return Err(GpuError::TooLarge("the window origin needs a u32".into()));
         };
@@ -418,7 +527,7 @@ impl FilmGpu {
             dispatch.params[6] = dispatch.params[6].wrapping_add(ox);
             dispatch.params[7] = dispatch.params[7].wrapping_add(oy);
         }
-        self.run(input, width, region, &programs)
+        Ok((region, programs))
     }
 
     /// Renders the whole frame in full-width bands of `rows` rows, whatever
@@ -507,16 +616,30 @@ impl FilmGpu {
         programs: &[Program],
     ) -> Result<Vec<f32>> {
         let mut out = vec![0.0f32; region.width * region.height * 3];
+        self.run_on(
+            Source::Cpu { input, width },
+            Target::Cpu {
+                out: &mut out,
+                region,
+            },
+            programs,
+        )?;
+        Ok(out)
+    }
+
+    fn run_on(
+        &mut self,
+        source: Source<'_>,
+        mut target: Target<'_>,
+        programs: &[Program],
+    ) -> Result<()> {
         self.profile.clear();
         let mut stats = Stats {
             tiles: programs.len(),
             ..Stats::default()
         };
         for p in programs {
-            let c4 = p.crops[4];
-            let at = ((c4.y - region.y) * region.width + (c4.x - region.x)) * 3;
-            let done = self.run_tile(p, input, width, &mut out[at..], region.width, &mut stats);
-            if let Err(e) = done {
+            if let Err(e) = self.run_tile(p, &source, &mut target, &mut stats) {
                 // A buffer that failed (or a render that broke half way)
                 // must not be reused by the next render.
                 self.scratch = Scratch::default();
@@ -525,16 +648,14 @@ impl FilmGpu {
         }
         stats.scratch_bytes = self.scratch.bytes();
         self.stats = stats;
-        Ok(out)
+        Ok(())
     }
 
     fn run_tile(
         &mut self,
         p: &Program,
-        input: &[f32],
-        width: usize,
-        out: &mut [f32],
-        out_stride: usize,
+        source: &Source<'_>,
+        target: &mut Target<'_>,
         stats: &mut Stats,
     ) -> Result<()> {
         let look = self.look.as_ref().ok_or(GpuError::NoPlan)?;
@@ -552,24 +673,28 @@ impl FilmGpu {
         }
         let in_bytes = (c0.w * c0.h * 12) as u64;
         let out_bytes = (c4.w * c4.h * 12) as u64;
-        s.input.get(
-            device,
-            "film input",
-            in_bytes,
-            storage | wgpu::BufferUsages::COPY_DST,
-        );
-        s.output.get(
-            device,
-            "film output",
-            out_bytes,
-            storage | wgpu::BufferUsages::COPY_SRC,
-        );
-        s.readback.get(
-            device,
-            "film readback",
-            out_bytes,
-            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        );
+        if let Source::Cpu { .. } = source {
+            s.input.get(
+                device,
+                "film input",
+                in_bytes,
+                storage | wgpu::BufferUsages::COPY_DST,
+            );
+        }
+        if let Target::Cpu { .. } = target {
+            s.output.get(
+                device,
+                "film output",
+                out_bytes,
+                storage | wgpu::BufferUsages::COPY_SRC,
+            );
+            s.readback.get(
+                device,
+                "film readback",
+                out_bytes,
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            );
+        }
         let params_bytes = (p.dispatches.len() * PASS_BYTES) as u64;
         s.params.get(
             device,
@@ -577,15 +702,20 @@ impl FilmGpu {
             params_bytes,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-        let (input_buf, output_buf, readback, params) = (
-            s.input.0.as_ref().expect("made"),
-            s.output.0.as_ref().expect("made"),
-            s.readback.0.as_ref().expect("made"),
-            s.params.0.as_ref().expect("made"),
-        );
+        let input_buf = match source {
+            Source::Cpu { .. } => s.input.0.as_ref().expect("made"),
+            Source::Gpu(buffer) => *buffer,
+        };
+        let output_buf = match target {
+            Target::Cpu { .. } => s.output.0.as_ref().expect("made"),
+            Target::Gpu(buffer) => *buffer,
+        };
+        let params = s.params.0.as_ref().expect("made");
 
         let t0 = Instant::now();
-        upload_crop(&self.queue, input_buf, input, width, c0);
+        if let Source::Cpu { input, width } = source {
+            upload_crop(&self.queue, input_buf, input, *width, c0);
+        }
         let words: Vec<u32> = p
             .dispatches
             .iter()
@@ -594,7 +724,6 @@ impl FilmGpu {
         self.queue
             .write_buffer(params, 0, bytemuck::cast_slice(&words));
         stats.upload += t0.elapsed();
-
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("film stage"),
         });
@@ -671,8 +800,17 @@ impl FilmGpu {
                 pass.dispatch_workgroups(x, y, z);
             }
         }
-        encoder.copy_buffer_to_buffer(output_buf, 0, readback, 0, out_bytes);
         let t1 = Instant::now();
+        let Target::Cpu { out, region } = target else {
+            // The output stays on the GPU: submitted, not waited for.
+            self.queue.submit([encoder.finish()]);
+            scopes.check()?;
+            stats.gpu += t1.elapsed();
+            stats.dispatches += p.dispatches.len();
+            return Ok(());
+        };
+        let readback = s.readback.0.as_ref().expect("made");
+        encoder.copy_buffer_to_buffer(output_buf, 0, readback, 0, out_bytes);
         self.queue.submit([encoder.finish()]);
         device
             .poll(wgpu::PollType::wait_indefinitely())
@@ -680,6 +818,9 @@ impl FilmGpu {
         scopes.check()?;
         stats.gpu += t1.elapsed();
         stats.dispatches += p.dispatches.len();
+        let out_stride = region.width;
+        let at = ((c4.y - region.y) * region.width + (c4.x - region.x)) * 3;
+        let out = &mut out[at..];
 
         let t2 = Instant::now();
         let slice = readback.slice(..out_bytes);
@@ -831,5 +972,92 @@ mod tests {
         assert!(matches!(err, GpuError::Device(_)), "{err}");
         assert_eq!(gpu.scratch.bytes(), 0);
         assert_eq!(gpu.render(&img, w, h, &opts).unwrap(), good);
+    }
+
+    /// A window from and to GPU buffers (RGBA, rows longer than the
+    /// window) gives exactly the pixels of the CPU-copy path, in one tile
+    /// or in several.
+    #[test]
+    fn a_window_on_the_gpu_matches_the_copied_window() {
+        use wgpu::util::DeviceExt;
+        let Some((device, queue)) = headless_device() else {
+            support::no_device("no GPU adapter");
+            return;
+        };
+        let mut gpu = FilmGpu::new(device.clone(), queue.clone()).unwrap();
+        gpu.set_plan(&support::plan(true)).unwrap();
+        let (w, h) = (300, 200);
+        let img = support::scene(w, h);
+        let opts = RenderOptions {
+            pixel_pitch_um: 40.0,
+            seed: 2,
+        };
+        let origin = (37, 11);
+        let row = (w + 5) * 4;
+        let rgba: Vec<f32> = (0..h)
+            .flat_map(|y| {
+                let img = &img;
+                (0..row / 4).flat_map(move |x| match x < w {
+                    true => {
+                        let i = (y * w + x) * 3;
+                        [img[i], img[i + 1], img[i + 2], 0.0]
+                    }
+                    false => [f32::NAN; 4],
+                })
+            })
+            .collect();
+        let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&rgba),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * h * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: output.size(),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.render_window(&img, w, h, origin, &opts).unwrap();
+        let whole = gpu.stats().scratch_bytes;
+        gpu.scratch = Scratch::default();
+        for budget in [DEFAULT_SCRATCH_BUDGET, whole * 2 / 3] {
+            gpu.scratch_budget = budget;
+            let copied = gpu.render_window(&img, w, h, origin, &opts).unwrap();
+            let tiles = gpu.stats().tiles;
+            assert_eq!(tiles > 1, budget != DEFAULT_SCRATCH_BUDGET);
+            let image = |buffer| GpuImage {
+                buffer,
+                row,
+                channels: 4,
+            };
+            gpu.render_window_on_gpu(image(&input), image(&output), w, h, origin, &opts)
+                .unwrap();
+            assert_eq!(gpu.stats().tiles, tiles);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, output.size());
+            queue.submit([encoder.finish()]);
+            readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let on_gpu: Vec<f32> = {
+                let mapped = readback.slice(..).get_mapped_range().unwrap();
+                let values: &[f32] = bytemuck::cast_slice(&mapped);
+                (0..h)
+                    .flat_map(|y| (0..w).map(move |x| (y, x)))
+                    .flat_map(|(y, x)| {
+                        let i = y * row + x * 4;
+                        assert_eq!(values[i + 3], 1.0);
+                        [values[i], values[i + 1], values[i + 2]]
+                    })
+                    .collect()
+            };
+            readback.unmap();
+            assert_eq!(on_gpu, copied, "budget {budget}");
+        }
     }
 }

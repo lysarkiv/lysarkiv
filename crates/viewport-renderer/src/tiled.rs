@@ -609,6 +609,8 @@ pub struct TiledCompositor {
     /// The last film render's timings (#479).
     film_stats: Mutex<Option<film::FilmStats>>,
     film_cache: Mutex<Option<film::FilmCache>>,
+    /// The film's GPU path, made on first use (`None`: the device cannot).
+    film_gpu: std::sync::OnceLock<Option<Mutex<film::FilmGpuPath>>>,
     /// The camera profiles' tables uploaded (#254), most recent last, by
     /// the address of their interned profile.
     profiles: Mutex<Vec<(usize, wgpu::TextureView)>>,
@@ -1114,6 +1116,7 @@ impl TiledCompositor {
             no_film,
             film_stats: Mutex::new(None),
             film_cache: Mutex::new(None),
+            film_gpu: std::sync::OnceLock::new(),
         })
     }
 

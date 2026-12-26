@@ -21,14 +21,16 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use develop_settings::film::{FilmModel, FilmStage, install_stage};
 use develop_settings::{FilmData, FilmLook, film_look_for_key};
-use film_gpu::{FilmGpu, GpuError};
+use film_gpu::{FilmGpu, GpuError, GpuImage};
 use film_model::data::filter::{FilterCurve, Scale};
 use film_model::data::presets::{CouplerPresets, GrainPresets, NeutralFilters};
 use film_model::data::profile::Profile;
 use film_model::data::table::SpectralTable;
 use film_model::{ColourSpace, EnlargerFilters, Look, Output, Plan, RenderOptions, StockData};
 use sha2::{Digest, Sha256};
-use viewport_renderer::film::{FilmError, FilmRenderer, FilmRequest, install_film_renderer};
+use viewport_renderer::film::{
+    FilmError, FilmGpuRequest, FilmRenderer, FilmRequest, install_film_renderer,
+};
 
 /// Finds a film file (or, for a presets pin, a pack folder) by SHA-256.
 pub type Resolver = dyn Fn(&str) -> Option<PathBuf> + Send + Sync;
@@ -349,10 +351,10 @@ fn refused(error: GpuError) -> FilmError {
     }
 }
 
-fn options(request: &FilmRequest<'_>) -> RenderOptions {
+fn options(pitch_um: f64, seed: u32) -> RenderOptions {
     RenderOptions {
-        pixel_pitch_um: request.pitch_um,
-        seed: u64::from(request.seed),
+        pixel_pitch_um: pitch_um,
+        seed: u64::from(seed),
     }
 }
 
@@ -382,7 +384,7 @@ impl FilmRenderer for FilmAdapter {
             request.width,
             request.height,
             request.origin,
-            &options(request),
+            &options(request.pitch_um, request.seed),
         )
         .map_err(|e| FilmError::Failed(e.to_string()))
     }
@@ -392,15 +394,72 @@ impl FilmRenderer for FilmAdapter {
         gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
         request: &FilmRequest<'_>,
     ) -> Result<Vec<f32>, FilmError> {
+        self.with_film(
+            gpu,
+            request.key,
+            request.pitch_um,
+            request.full_pitch_um,
+            |film| {
+                film.render_window(
+                    request.input,
+                    request.width,
+                    request.height,
+                    request.origin,
+                    &options(request.pitch_um, request.seed),
+                )
+            },
+        )
+    }
+
+    fn render_on_gpu(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: &FilmGpuRequest<'_>,
+    ) -> Result<(), FilmError> {
+        let image = |buffer, row| GpuImage {
+            buffer,
+            row,
+            channels: 4,
+        };
+        self.with_film(
+            Some((device, queue)),
+            request.key,
+            request.pitch_um,
+            request.full_pitch_um,
+            |film| {
+                film.render_window_on_gpu(
+                    image(request.input, request.input_row),
+                    image(request.output, request.output_row),
+                    request.width,
+                    request.height,
+                    request.origin,
+                    &options(request.pitch_um, request.seed),
+                )
+            },
+        )
+    }
+}
+
+impl FilmAdapter {
+    /// Runs `render` on film-gpu on `gpu` (or the adapter's own device)
+    /// with the plan for `key` at `pitch_um`.
+    fn with_film<T>(
+        &self,
+        gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
+        key: u64,
+        pitch_um: f64,
+        full_pitch_um: f64,
+        render: impl FnOnce(&mut FilmGpu) -> film_gpu::Result<T>,
+    ) -> Result<T, FilmError> {
         let plan = self
-            .plan(request.key, request.pitch_um, request.full_pitch_um)
+            .plan(key, pitch_um, full_pitch_um)
             .map_err(FilmError::Failed)?;
         let slot = self.gpu_slot(gpu)?;
         let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        let key = PlanKey {
-            look: request.key,
-            preview_of: (request.pitch_um > request.full_pitch_um * 1.0001)
-                .then_some(request.full_pitch_um.to_bits()),
+        let plan_key = PlanKey {
+            look: key,
+            preview_of: (pitch_um > full_pitch_um * 1.0001).then_some(full_pitch_um.to_bits()),
         };
         let GpuSlot { film, plan: held } = &mut *slot;
         let film = film
@@ -409,19 +468,12 @@ impl FilmRenderer for FilmAdapter {
         if let Some(budget) = self.scratch_budget {
             film.scratch_budget = budget;
         }
-        if *held != Some(key) {
+        if *held != Some(plan_key) {
             *held = None;
             film.set_plan(&plan).map_err(refused)?;
-            *held = Some(key);
+            *held = Some(plan_key);
         }
-        film.render_window(
-            request.input,
-            request.width,
-            request.height,
-            request.origin,
-            &options(request),
-        )
-        .map_err(refused)
+        render(film).map_err(refused)
     }
 }
 

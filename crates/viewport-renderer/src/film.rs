@@ -43,6 +43,28 @@ pub struct FilmRequest<'a> {
     pub full_pitch_um: f64,
 }
 
+/// One film render that stays on the GPU: a window of the film frame, from
+/// one buffer to another on the compositor's device. Both hold RGBA `f32`
+/// pixels, row by row; the input's alpha is not read, the output's is 1.
+#[derive(Clone, Copy, Debug)]
+pub struct FilmGpuRequest<'a> {
+    pub key: u64,
+    pub seed: u32,
+    /// The window's scene-linear Rec. 709 RGB, non-negative.
+    pub input: &'a wgpu::Buffer,
+    /// Floats from one input row to the next.
+    pub input_row: usize,
+    /// Gets the film's sRGB-encoded Rec. 709 RGB.
+    pub output: &'a wgpu::Buffer,
+    /// Floats from one output row to the next.
+    pub output_row: usize,
+    pub width: usize,
+    pub height: usize,
+    pub origin: (usize, usize),
+    pub pitch_um: f64,
+    pub full_pitch_um: f64,
+}
+
 /// Why a film render failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilmError {
@@ -87,6 +109,22 @@ pub trait FilmRenderer: Send + Sync {
         gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
         request: &FilmRequest<'_>,
     ) -> Result<Vec<f32>, FilmError>;
+
+    /// Renders on `device` from and to its buffers, so nothing is copied
+    /// through the CPU. The work is submitted to `queue`, not waited for.
+    /// [`FilmError::Refused`] (the default) sends the caller to
+    /// [`FilmRenderer::render_gpu`] or [`FilmRenderer::render_cpu`].
+    fn render_on_gpu(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: &FilmGpuRequest<'_>,
+    ) -> Result<(), FilmError> {
+        let _ = (device, queue, request);
+        Err(FilmError::Refused(
+            "this film stage renders from the CPU".to_owned(),
+        ))
+    }
 }
 
 static RENDERER: RwLock<Option<Arc<dyn FilmRenderer>>> = RwLock::new(None);
@@ -265,6 +303,30 @@ impl FilmGeometry {
             key: self.field.key,
             seed: self.field.seed,
             input,
+            width: self.window[2],
+            height: self.window[3],
+            origin: (self.window[0], self.window[1]),
+            pitch_um: self.pitch_um,
+            full_pitch_um: self.full_pitch_um,
+        }
+    }
+
+    /// The film's request from and to GPU buffers (see
+    /// [`FilmGpuRequest`]).
+    pub fn gpu_request<'a>(
+        &self,
+        input: &'a wgpu::Buffer,
+        input_row: usize,
+        output: &'a wgpu::Buffer,
+        output_row: usize,
+    ) -> FilmGpuRequest<'a> {
+        FilmGpuRequest {
+            key: self.field.key,
+            seed: self.field.seed,
+            input,
+            input_row,
+            output,
+            output_row,
             width: self.window[2],
             height: self.window[3],
             origin: (self.window[0], self.window[1]),
