@@ -93,6 +93,7 @@ mod lightroom_checks;
 mod lightroom_progress_checks;
 mod look_migration_checks;
 mod loupe_checks;
+mod lut_preview_checks;
 mod mask_checks;
 mod mask_preset_checks;
 mod messages_checks;

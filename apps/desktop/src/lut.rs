@@ -379,7 +379,7 @@ pub fn chosen(current: &LutAdjustments, entry: &LutEntry) -> LutAdjustments {
 /// missing. LUTs are chosen in the LUTs panel.
 pub fn sync(app: &AppWindow, edits: &EditController, _library: &LutLibrary) {
     let state = app.global::<LutState>();
-    let lut = edits.lut();
+    let lut = edits.lut_for_controls();
     let name = if lut.id.is_some() {
         lut.name.as_str()
     } else {

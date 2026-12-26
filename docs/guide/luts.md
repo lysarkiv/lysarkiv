@@ -4,7 +4,10 @@ LUTs (`.cube` files) live in one **LUTs** folder for the whole app, beside
 your presets, so every archive and preset can use them. The **LUTs** panel
 (under Presets) lists them by folder and works like Presets: type in the
 filter to find one, rest the pointer on a row (or use the arrow keys) to
-preview it, and click to apply it. The panel's **⋯** imports a `.cube`
+preview it, and click or press Enter to apply it. A preview changes the
+photo without moving the list or changing the applied LUT's controls.
+Move the pointer out of the list or press Esc to return to the applied
+look. The panel's **⋯** imports a `.cube`
 file or a folder of them (a folder's subfolders become the panel's
 folders), and each LUT's **⋯** renames it, moves it to another folder,
 duplicates it, shows it in the Finder or deletes it. A photo or preset
