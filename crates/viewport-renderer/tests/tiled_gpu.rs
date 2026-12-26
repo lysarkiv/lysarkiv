@@ -4941,3 +4941,116 @@ fn a_film_draft_is_cheaper_and_the_settled_frame_is_unchanged() {
     assert_eq!(graded.before, std::time::Duration::ZERO);
     install_film_renderer(None);
 }
+
+/// While the view moves (#336), a film draft shows the full-quality film
+/// output moved or scaled instead of rendering, where that covers the view
+/// and is no coarser than a draft: a pan shows the same pixels moved, a
+/// zoom the output scaled. A changed look, or an output that does not
+/// cover the view, renders a draft.
+#[test]
+fn a_moving_view_shows_the_film_output_moved_or_scaled() {
+    use std::sync::Arc;
+    use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let (width, height) = (1600_u32, 1000_u32);
+    let level: Vec<[f32; 3]> = (0..height)
+        .flat_map(|y| {
+            (0..width).map(move |x| {
+                let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+                let edge = if (x / 50 + y / 50) % 5 == 0 { 0.6 } else { 0.0 };
+                [0.05 + 0.6 * u + edge, 0.1 + 0.3 * v, 0.2 + 0.2 * u * v]
+            })
+        })
+        .collect();
+    let plane = compositor
+        .upload_plane(width, height, &pack_rgba16f(&level))
+        .expect("plane");
+    let draws = [TileDraw {
+        plane: &plane,
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, f64::from(width), f64::from(height)],
+        },
+        correction: None,
+    }];
+    // `scale` stored pixels a screen pixel, the photo's (0, 0) at `at`.
+    let view = |scale: f64, at: (f64, f64), exposure_scale: f32, draft: bool| {
+        let frame = [
+            at.0,
+            at.1,
+            at.0 + f64::from(width) / scale,
+            at.1 + f64::from(height) / scale,
+        ];
+        ComposeView {
+            width: 800,
+            height: 500,
+            screen_to_stored: [scale, 0.0, 0.0, scale, -at.0 * scale, -at.1 * scale].into(),
+            exposure_scale,
+            tone_curve: None,
+            tone: ToneAdjustments::IDENTITY,
+            clip: Some(frame),
+            lut: None,
+            curves: None,
+            grading: None,
+            vignettes: Vignettes {
+                film: Some(image_domain::FilmField {
+                    key: 7,
+                    seed: 3,
+                    frame,
+                    stored_long_edge: 1600.0,
+                    draft,
+                }),
+                ..Vignettes::OFF
+            },
+            profile: None,
+        }
+    };
+    install_film_renderer(Some(Arc::new(StandInFilm {
+        gpu_refuses: false,
+        margin: 4,
+    })));
+    let compose = |view: &ComposeView| {
+        let frame = compositor.compose_readable(view, &draws).expect("compose");
+        let pixels = compositor.read_rgba8(&frame).expect("readback");
+        (pixels, compositor.film_stats().expect("a film frame"))
+    };
+    // Fit: the whole photo, at 2 stored pixels a screen pixel.
+    let (settled, stats) = compose(&view(2.0, (0.0, 0.0), 1.0, false));
+    assert!(!stats.reused);
+    // A pan by whole pixels shows the same pixels, moved.
+    let (panned, stats) = compose(&view(2.0, (-30.0, -20.0), 1.0, true));
+    assert!(stats.reused, "{stats:?}");
+    assert_eq!(stats.film, std::time::Duration::ZERO);
+    let at = |pixels: &[u8], x: usize, y: usize| pixels[(y * 800 + x) * 4..][..4].to_vec();
+    for (x, y) in [(40, 30), (400, 250), (700, 470)] {
+        assert_eq!(
+            at(&panned, x - 30, y - 20),
+            at(&settled, x, y),
+            "({x}, {y})"
+        );
+    }
+    // Zooming out: the output scaled down. Zooming in, it would be coarser
+    // than this small view's draft, which is at full quality.
+    let (_, stats) = compose(&view(2.5, (40.0, 30.0), 1.0, true));
+    assert!(stats.reused, "{stats:?}");
+    let (_, stats) = compose(&view(1.6, (-50.0, -40.0), 1.0, true));
+    assert!(!stats.reused);
+    // A changed look renders a draft.
+    let (_, stats) = compose(&view(2.0, (-30.0, -20.0), 1.3, true));
+    assert!(!stats.reused);
+    // The 1:1 output does not cover a pan past its window.
+    let (_, stats) = compose(&view(1.0, (-200.0, -100.0), 1.0, false));
+    assert!(!stats.reused);
+    let (_, stats) = compose(&view(1.0, (-500.0, -100.0), 1.0, true));
+    assert!(!stats.reused);
+    // The settled frame renders again, at full quality.
+    let (_, stats) = compose(&view(2.0, (-30.0, -20.0), 1.0, false));
+    assert_eq!((stats.reused, stats.draft), (false, 1));
+    install_film_renderer(None);
+}

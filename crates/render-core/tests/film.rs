@@ -723,3 +723,151 @@ fn the_film_on_the_gpu_matches_the_copied_film() {
     install_film_renderer(None);
     develop_settings::film::install_stage(None);
 }
+
+/// Panning and zooming a film look in the Develop view: a 6000 × 4000
+/// photo in a 4476 × 2984 viewport (a 3008 × 1692 window at 2×). Gesture
+/// frames are drafts, as the app shows them while the view moves; each
+/// gesture ends with the settled frame. 1:1 is one photo pixel per device
+/// pixel, 100 % one per point (two device pixels).
+#[test]
+fn pan_zoom_timing() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let Some((device, queue)) = film_gpu::headless_device() else {
+        gpu();
+        return;
+    };
+    let adapter = Arc::new(FilmAdapter::new(folder_resolver(&pack)));
+    install(adapter.clone());
+    install_film_renderer(Some(adapter.clone()));
+    let compositor = TiledCompositor::new(device.clone(), queue).expect("compositor");
+    let (width, height) = (4476u32, 2984u32);
+    let (photo_w, photo_h) = (6000.0f64, 4000.0f64);
+    // Two levels, as the app's pyramid: the photo, and one about Fit's size.
+    let full = compositor
+        .upload_plane(6000, 4000, &pack_rgba16f(&scene(6000, 4000)))
+        .expect("plane");
+    let half = compositor
+        .upload_plane(3000, 2000, &pack_rgba16f(&scene(3000, 2000)))
+        .expect("plane");
+    let look = look(&pack, "kodak_portra_400");
+    let fit = (photo_w / f64::from(width)).max(photo_h / f64::from(height));
+    // The view with `stored_per_screen` stored pixels per device pixel and
+    // the photo's point `centre` in the middle of the viewport.
+    let compose = |stored_per_screen: f64, centre: (f64, f64), draft: bool| -> (Duration, bool) {
+        let s = stored_per_screen;
+        let (tx, ty) = (
+            centre.0 - s * f64::from(width) / 2.0,
+            centre.1 - s * f64::from(height) / 2.0,
+        );
+        let frame = [-tx / s, -ty / s, (photo_w - tx) / s, (photo_h - ty) / s];
+        let (plane, level_scale) = if s >= 2.0 { (&half, 0.5) } else { (&full, 1.0) };
+        let level = (6000.0 * level_scale, 4000.0 * level_scale);
+        let draws = [TileDraw {
+            plane,
+            placement: DrawPlacement {
+                level_scale,
+                level_origin: (0.0, 0.0),
+                texel_origin: (0, 0),
+                core: [0.0, 0.0, level.0, level.1],
+            },
+            correction: None,
+        }];
+        let view = ComposeView {
+            width,
+            height,
+            screen_to_stored: [s, 0.0, 0.0, s, tx, ty].into(),
+            exposure_scale: 1.0,
+            tone_curve: None,
+            tone: ToneAdjustments::IDENTITY,
+            clip: Some(frame),
+            lut: None,
+            curves: None,
+            grading: None,
+            vignettes: Vignettes {
+                film: Some(FilmField {
+                    key: film_key(&look),
+                    seed: 9,
+                    frame,
+                    stored_long_edge: 6000.0,
+                    draft,
+                }),
+                ..Vignettes::OFF
+            },
+            profile: None,
+        };
+        let started = Instant::now();
+        let texture = compositor.compose(&view, &draws).expect("compose");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        drop(texture);
+        let stats = compositor.film_stats().expect("a film frame");
+        assert_eq!(stats.uncovered, 0);
+        (started.elapsed(), stats.reused)
+    };
+    let middle = (photo_w / 2.0, photo_h / 2.0);
+    let report = |name: &str, frames: Vec<(Duration, bool)>, settled: (Duration, bool)| {
+        let mut times: Vec<f64> = frames.iter().map(|(t, _)| ms(*t)).collect();
+        let reused = frames.iter().filter(|(_, r)| *r).count();
+        times.sort_by(f64::total_cmp);
+        println!(
+            "  {name}: {} frames, median {:.1} ms, worst {:.1} ms ({reused} reused the film); \
+             settled frame {:.1} ms{}",
+            times.len(),
+            times[times.len() / 2],
+            times[times.len() - 1],
+            ms(settled.0),
+            if settled.1 { " (reused)" } else { "" },
+        );
+    };
+    println!("{width}x{height} viewport, 6000x4000 photo, Portra 400:");
+    for (name, s) in [("1:1", 1.0), ("100%", 0.5)] {
+        compose(s, middle, false);
+        // A drag: 40 device pixels a frame, then a short nudge of 8.
+        for (gesture, step, steps) in [("drag", 40.0, 20), ("nudge", 8.0, 8)] {
+            let start = middle;
+            let frames = (1..=steps)
+                .map(|i| compose(s, (start.0 + s * step * f64::from(i), start.1), true))
+                .collect();
+            let end = (start.0 + s * step * f64::from(steps), start.1);
+            report(
+                &format!("pan at {name}, {gesture}"),
+                frames,
+                compose(s, end, false),
+            );
+            compose(s, middle, false);
+        }
+    }
+    // Fit → 1:1 and back, eased over 12 frames, as a click or Z.
+    let ease = |from: f64, to: f64| -> Vec<f64> {
+        (1..=12)
+            .map(|i| {
+                let t = f64::from(i) / 12.0;
+                from * (to / from).powf(t)
+            })
+            .collect()
+    };
+    compose(fit, middle, false);
+    let frames = ease(fit, 1.0)
+        .into_iter()
+        .map(|s| compose(s, middle, true))
+        .collect();
+    report("zoom Fit → 1:1", frames, compose(1.0, middle, false));
+    let frames = ease(1.0, fit)
+        .into_iter()
+        .map(|s| compose(s, middle, true))
+        .collect();
+    report("zoom 1:1 → Fit", frames, compose(fit, middle, false));
+    // Scroll or pinch: 10 steps of 10 % from Fit.
+    let frames = (1..=10)
+        .map(|i| compose(fit / 1.1f64.powi(i), middle, true))
+        .collect();
+    report(
+        "scroll zoom in from Fit",
+        frames,
+        compose(fit / 1.1f64.powi(10), middle, false),
+    );
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+}

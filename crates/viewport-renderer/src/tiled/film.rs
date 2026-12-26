@@ -30,14 +30,123 @@ pub(super) enum FilmPass<'a> {
     },
 }
 
-/// The last film output, reused while the film's input and settings stay
-/// the same (a slider after the film: LUT, curves, grading, grain).
+/// The last film outputs: the last at full quality and the last draft.
+/// One is reused as it is while the film's input and settings stay the
+/// same (a slider after the film: LUT, curves, grading, grain). While the
+/// view moves, a draft can show the full-quality output moved and scaled
+/// instead (see [`FilmOutput::placed`]).
+#[derive(Default)]
 pub(super) struct FilmCache {
+    full: Option<FilmOutput>,
+    draft: Option<FilmOutput>,
+}
+
+pub(super) struct FilmOutput {
     input: FilmInput,
+    /// The look it renders: the film's settings and the pass before it,
+    /// wherever the view is.
+    look: FilmLook,
+    /// The view's screen → stored map.
+    screen_to_stored: Option<[f64; 6]>,
+    geometry: FilmGeometry,
     /// Film input pixels no drawn plane covered.
     uncovered: usize,
     path: FilmPath,
     plane: wgpu::TextureView,
+}
+
+/// What a film output looks like apart from where the view is: the film's
+/// settings and the pass before the film with its place left out (the lens
+/// correction and the masks are in the stored frame, so they move with
+/// the photo).
+#[derive(PartialEq)]
+struct FilmLook {
+    key: u64,
+    seed: u32,
+    before: ComposeView,
+}
+
+impl FilmLook {
+    fn new(view: &ComposeView, geometry: &FilmGeometry) -> Self {
+        Self {
+            key: geometry.field.key,
+            seed: geometry.field.seed,
+            before: ComposeView {
+                width: 0,
+                height: 0,
+                screen_to_stored: image_domain::SourceMap::IDENTITY,
+                clip: None,
+                lut: None,
+                curves: None,
+                grading: None,
+                vignettes: before_film(&view.vignettes),
+                ..*view
+            },
+        }
+    }
+}
+
+impl FilmOutput {
+    /// This output placed in `view` for the draft `geometry` (while the
+    /// view moves; a small one drafts at full quality), as the
+    /// uniform of the pass after the film: when it shows the same look,
+    /// only moved and scaled (a pan or a zoom), covers all that is drawn,
+    /// and its pixels on screen are no bigger than the draft's would be.
+    /// A draft then shows it at once instead of rendering (#336).
+    fn placed(&self, view: &ComposeView, geometry: &FilmGeometry) -> Option<[f32; 8]> {
+        if !geometry.field.draft || self.look != FilmLook::new(view, geometry) {
+            return None;
+        }
+        let [a, b, c, d, e, f] = self.screen_to_stored?;
+        let [na, nb, nc, nd, ne, nf] = view.screen_to_stored.affine()?;
+        let det = na * nd - nb * nc;
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        // This output's screen → the view's screen.
+        let to_view = |(x, y): (f64, f64)| {
+            let (sx, sy) = (a * x + b * y + e - ne, c * x + d * y + f - nf);
+            ((nd * sx - nb * sy) / det, (na * sy - nc * sx) / det)
+        };
+        let (ox, oy) = to_view((0.0, 0.0));
+        let (xx, xy) = to_view((1.0, 0.0));
+        let (yx, yy) = to_view((0.0, 1.0));
+        let (sx, shear_x, shear_y, sy) = (xx - ox, xy - oy, yx - ox, yy - oy);
+        let ratio = sx.abs().max(1e-12);
+        if sx <= 0.0
+            || (sy - sx).abs() > 1e-6 * ratio
+            || shear_x.abs() > 1e-6 * ratio
+            || shear_y.abs() > 1e-6 * ratio
+        {
+            return None;
+        }
+        let ours = &self.geometry;
+        let scale = ours.scale * ratio;
+        if scale > geometry.scale * (1.0 + 1e-6) {
+            return None;
+        }
+        let corner = to_view((
+            ours.frame_origin.0 + ours.window[0] as f64 * ours.scale,
+            ours.frame_origin.1 + ours.window[1] as f64 * ours.scale,
+        ));
+        let (w, h) = (ours.window[2] as f64, ours.window[3] as f64);
+        let [x0, y0, x1, y1] = view.drawn_rect();
+        // A pixel's slack: frames round to whole pixels.
+        let covers = corner.0 <= x0 + 1.0
+            && corner.1 <= y0 + 1.0
+            && corner.0 + w * scale >= x1 - 1.0
+            && corner.1 + h * scale >= y1 - 1.0;
+        covers.then_some([
+            2.0,
+            scale as f32,
+            corner.0 as f32,
+            corner.1 as f32,
+            w as f32,
+            h as f32,
+            0.0,
+            0.0,
+        ])
+    }
 }
 
 /// What a film output was rendered from: the film's settings and window,
@@ -611,79 +720,106 @@ impl TiledCompositor {
             .film_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cache = &mut *cache;
         // A draft first looks for the full-quality output: a slider after
         // the film leaves it as it was.
-        let full = full_quality(view, geometry, renderer)
-            .map(|full| (FilmInput::new(view, draws, &full), full))
-            .filter(|(input, _)| cache.as_ref().is_some_and(|c| c.input == *input));
-        let (input, geometry) = match full {
-            Some((input, full)) => (input, full),
-            None => (FilmInput::new(view, draws, geometry), *geometry),
+        let mut wanted: Vec<FilmGeometry> =
+            full_quality(view, geometry, renderer).into_iter().collect();
+        wanted.push(*geometry);
+        let exact = wanted.iter().find_map(|wanted| {
+            let input = FilmInput::new(view, draws, wanted);
+            [cache.full.as_ref(), cache.draft.as_ref()]
+                .into_iter()
+                .flatten()
+                .find(|output| output.input == input)
+                .map(|output| (output, wanted.uniform(), *wanted))
+        });
+        // While the view moves, the full-quality output moved and scaled,
+        // when it covers the view and is no coarser than a draft.
+        let placed = || {
+            let output = cache.full.as_ref()?;
+            let uniform = output.placed(view, geometry)?;
+            Some((output, uniform, output.geometry))
         };
-        let geometry = &geometry;
-        let reused = cache.as_ref().is_some_and(|c| c.input == input);
+        let found = exact.or_else(placed).map(|(output, uniform, shown)| {
+            (
+                output.path,
+                output.uncovered,
+                output.plane.clone(),
+                uniform,
+                shown,
+            )
+        });
+        let reused = found.is_some();
         let mut before = Duration::ZERO;
         let mut film = Duration::ZERO;
-        if !reused {
-            *cache = None;
-            let pass = self.compose_pass(
-                &before_film_view(view, geometry),
-                draws,
-                false,
-                Some(FilmPass::Before),
-            )?;
-            let read = Instant::now();
-            before = read - started;
-            let on_gpu = match self.film_on_gpu(&pass, geometry, renderer) {
-                Ok(on_gpu) => on_gpu,
-                // A look that cannot render shows without its film.
-                Err(_) => {
-                    drop(cache);
-                    return self.compose_pass(view, draws, readable, None);
-                }
-            };
-            let (plane, uncovered, path) = match on_gpu {
-                Some((plane, uncovered)) => (plane, uncovered, FilmPath::Gpu),
-                None => {
-                    // Through the CPU: film-gpu in tiles of its own, or
-                    // film-model.
-                    let (rgb, uncovered) = self.read_film_input(&pass)?;
-                    let (output, path) = match render_film(
-                        renderer,
-                        Some((&self.device, &self.queue)),
-                        &geometry.request(&rgb),
-                    ) {
-                        Ok(output) => output,
-                        Err(_) => {
-                            drop(cache);
-                            return self.compose_pass(view, draws, readable, None);
-                        }
-                    };
-                    drop(rgb);
-                    let plane =
-                        self.upload_film_output(&output, geometry.window[2], geometry.window[3]);
-                    (plane, uncovered, path)
-                }
-            };
-            drop(pass);
-            film = read.elapsed();
-            *cache = Some(FilmCache {
-                input,
-                uncovered,
-                path,
-                plane,
-            });
-        }
-        let cached = cache.as_ref().expect("a film output");
-        let (path, uncovered, plane) = (cached.path, cached.uncovered, &cached.plane);
+        let (path, uncovered, plane, uniform, geometry) = match found {
+            Some(found) => found,
+            None => {
+                let slot = if geometry.draft > 1 {
+                    &mut cache.draft
+                } else {
+                    &mut cache.full
+                };
+                *slot = None;
+                let pass = self.compose_pass(
+                    &before_film_view(view, geometry),
+                    draws,
+                    false,
+                    Some(FilmPass::Before),
+                )?;
+                let read = Instant::now();
+                before = read - started;
+                let on_gpu = match self.film_on_gpu(&pass, geometry, renderer) {
+                    Ok(on_gpu) => on_gpu,
+                    // A look that cannot render shows without its film.
+                    Err(_) => return self.compose_pass(view, draws, readable, None),
+                };
+                let (plane, uncovered, path) = match on_gpu {
+                    Some((plane, uncovered)) => (plane, uncovered, FilmPath::Gpu),
+                    None => {
+                        // Through the CPU: film-gpu in tiles of its own, or
+                        // film-model.
+                        let (rgb, uncovered) = self.read_film_input(&pass)?;
+                        let (output, path) = match render_film(
+                            renderer,
+                            Some((&self.device, &self.queue)),
+                            &geometry.request(&rgb),
+                        ) {
+                            Ok(output) => output,
+                            Err(_) => return self.compose_pass(view, draws, readable, None),
+                        };
+                        drop(rgb);
+                        let plane = self.upload_film_output(
+                            &output,
+                            geometry.window[2],
+                            geometry.window[3],
+                        );
+                        (plane, uncovered, path)
+                    }
+                };
+                drop(pass);
+                film = read.elapsed();
+                *slot = Some(FilmOutput {
+                    input: FilmInput::new(view, draws, geometry),
+                    look: FilmLook::new(view, geometry),
+                    screen_to_stored: view.screen_to_stored.affine(),
+                    geometry: *geometry,
+                    uncovered,
+                    path,
+                    plane: plane.clone(),
+                });
+                (path, uncovered, plane, geometry.uniform(), *geometry)
+            }
+        };
         let filmed = Instant::now();
         let frame = self.compose_pass(
             &after_film_view(view),
             draws,
             readable,
             Some(FilmPass::After {
-                uniform: geometry.uniform(),
-                plane,
+                uniform,
+                plane: &plane,
             }),
         )?;
         *self
