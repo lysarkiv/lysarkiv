@@ -704,7 +704,7 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
             "preset_import.close",
             "Close the Preset Import Review",
             "Closes the review without writing anything. During the import it stops \
-             before the next preset: the presets written stay, as one Library undo \
+             before the next preset: the presets written stay, as one archive undo \
              step, and ui.settle waits until the import has stopped.",
         ),
         ui.when(|app| app.global::<PresetImportState>().get_open()),

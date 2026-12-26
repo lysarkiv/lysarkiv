@@ -337,10 +337,16 @@ fn run() -> Result<(), Box<dyn Error>> {
         return print_commands();
     }
     #[cfg(target_os = "macos")]
-    data_migration::migrate(launch::running_from_app_bundle())?;
+    let migration_note = data_migration::migrate(launch::running_from_app_bundle())?;
+    #[cfg(not(target_os = "macos"))]
+    let migration_note = None;
     let default_catalog = edits::default_catalog_path();
     let (catalog_path, launch_note) =
         catalogs::startup(options.catalog_path.clone(), default_catalog.clone())?;
+    let launch_note = match (migration_note, launch_note) {
+        (Some(first), Some(second)) => Some(format!("{first}\n\n{second}")),
+        (first, second) => first.or(second),
+    };
     if let Some(parent) = catalog_path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())

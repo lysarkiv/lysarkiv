@@ -7,33 +7,80 @@ use std::path::{Path, PathBuf};
 
 use develop_settings::presets::{user_data_dir_override, user_data_dirs};
 
+/// Returns a note for the user when old data stayed in the old folder.
 #[cfg(target_os = "macos")]
-pub fn migrate(bundled: bool) -> io::Result<()> {
+pub fn migrate(bundled: bool) -> io::Result<Option<String>> {
     if user_data_dir_override().is_some() || crate::catalogs::lock::inherited_value().is_some() {
-        return Ok(());
+        return Ok(None);
     }
+    let mut note = None;
     if let Some((current, legacy)) = user_data_dirs() {
-        migrate_dir(&legacy, &current, |legacy, current| {
-            let default = legacy.join("catalog.sqlite3");
-            let _lock = if present(&default)? {
-                Some(
-                    crate::catalogs::lock::CatalogLock::acquire(&default)
-                        .map_err(io::Error::other)?,
-                )
-            } else {
-                None
-            };
-            rename_exclusive(legacy, current)
-        })?;
+        note = if present(&current)? || !present(&legacy)? {
+            if present(&current)? && present(&legacy)? {
+                eprintln!(
+                    "lysarkiv: using {}; the old data folder {} also exists and was not moved.",
+                    current.display(),
+                    legacy.display()
+                );
+            }
+            None
+        } else if old_app_running() {
+            Some(format!(
+                "Photo Workflow Lab is still running, so Lysarkiv is using its data folder {} for now. Quit Photo Workflow Lab and reopen Lysarkiv to move the data to {}.",
+                legacy.display(),
+                current.display()
+            ))
+        } else {
+            migrate_dir(&legacy, &current, move_unless_open)?
+        };
     }
     if bundled {
         migrate_native_preferences(
             &NSUserDefaults::standardUserDefaults(),
-            &NSString::from_str("io.github.tkjaer.photo-workflow-lab"),
+            &NSString::from_str(LEGACY_BUNDLE_ID),
             &NSString::from_str("io.github.lysarkiv.lysarkiv"),
         );
     }
-    Ok(())
+    Ok(note)
+}
+
+#[cfg(target_os = "macos")]
+const LEGACY_BUNDLE_ID: &str = "io.github.tkjaer.photo-workflow-lab";
+
+#[cfg(target_os = "macos")]
+fn old_app_running() -> bool {
+    use objc2_app_kit::NSRunningApplication;
+    NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+        LEGACY_BUNDLE_ID,
+    ))
+    .count()
+        > 0
+}
+
+/// Moves the folder only while no archive in it is open elsewhere: the
+/// default archive and every saved recent or last archive inside it.
+#[cfg(target_os = "macos")]
+fn move_unless_open(legacy: &Path, current: &Path) -> io::Result<()> {
+    let mut archives = vec![legacy.join("catalog.sqlite3")];
+    if let Ok(text) = crate::catalogs::preferences::read_text(&legacy.join("preferences"))
+        && let Ok(saved) = crate::catalogs::preferences::Preferences::parse(&text, |path| path)
+    {
+        archives.extend(saved.recent);
+        archives.extend(saved.last);
+    }
+    let mut locked = std::collections::HashSet::new();
+    let mut locks = Vec::new();
+    for archive in archives {
+        if !archive.starts_with(legacy) || !archive.is_file() {
+            continue;
+        }
+        if locked.insert(archive.canonicalize()?) {
+            locks.push(
+                crate::catalogs::lock::CatalogLock::acquire(&archive).map_err(io::Error::other)?,
+            );
+        }
+    }
+    rename_exclusive(legacy, current)
 }
 
 #[cfg(target_os = "macos")]
@@ -41,9 +88,9 @@ fn migrate_dir(
     legacy: &Path,
     current: &Path,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Option<String>> {
     if present(current)? || !present(legacy)? {
-        return Ok(());
+        return Ok(None);
     }
     if let Err(error) = rename(legacy, current)
         && !present(current)?
@@ -56,8 +103,13 @@ fn migrate_dir(
             legacy.display(),
             current.display()
         );
+        return Ok(Some(format!(
+            "Could not move the data folder {} to {}: {error}. Lysarkiv is using the old folder for now; nothing was moved or deleted.",
+            legacy.display(),
+            current.display()
+        )));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn present(path: &Path) -> io::Result<bool> {
@@ -240,13 +292,47 @@ mod tests {
         fs::create_dir(&old).unwrap();
         let archive = old.join("catalog.sqlite3");
         fs::write(&archive, b"old").unwrap();
-        migrate_dir(&old, &new, |_, _| {
+        let note = migrate_dir(&old, &new, |_, _| {
             Err(io::ErrorKind::PermissionDenied.into())
         })
         .unwrap();
+        assert!(note.is_some_and(|note| note.contains("using the old folder")));
         assert!(!new.exists());
         assert_eq!(relocated_archive(archive.clone(), &old, &new), archive);
         assert_eq!(fs::read(archive).unwrap(), b"old");
+    }
+
+    #[test]
+    fn an_archive_open_elsewhere_keeps_the_data_in_the_old_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join("old");
+        let new = temp.path().join("new");
+        let archive = old.join("archives/Work.sqlite3");
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        fs::write(&archive, b"work").unwrap();
+        fs::write(old.join("catalog.sqlite3"), b"default").unwrap();
+        fs::write(
+            old.join("preferences"),
+            format!(
+                "preferences=1\ncatalog.recent={}\n",
+                serde_json::to_string(&[&archive]).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let open_elsewhere = crate::catalogs::lock::CatalogLock::acquire(&archive).unwrap();
+        let note = migrate_dir(&old, &new, move_unless_open).unwrap();
+        assert!(note.is_some_and(|note| note.contains("using the old folder")));
+        assert!(!new.exists());
+        assert_eq!(fs::read(&archive).unwrap(), b"work");
+
+        drop(open_elsewhere);
+        assert_eq!(migrate_dir(&old, &new, move_unless_open).unwrap(), None);
+        assert!(!old.exists());
+        assert_eq!(
+            fs::read(new.join("archives/Work.sqlite3")).unwrap(),
+            b"work"
+        );
     }
 
     #[test]
