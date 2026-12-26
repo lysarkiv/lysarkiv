@@ -3,9 +3,18 @@
 //! An `exp` without branches or library calls, so loops over spectra
 //! vectorise. It is within 2 ulp of `f64::exp` (see the tests), far below
 //! the model's tolerances.
+//!
+//! It needs `mul_add` and `round` to be single instructions. That is so on
+//! aarch64, and on x86_64 only when FMA and SSE4.1 are enabled at compile
+//! time (not in the baseline targets). Elsewhere each would be a library
+//! call, slower than one `f64::exp`, so `exp` is `f64::exp` there.
 
 /// `e^x` in f64. Infinities, NaN, overflow and underflow come out as from
 /// `f64::exp` (subnormal results may differ in their last bits).
+#[cfg(any(
+    target_arch = "aarch64",
+    all(target_feature = "fma", target_feature = "sse4.1")
+))]
 #[inline(always)]
 pub(crate) fn exp(x: f64) -> f64 {
     const LN2_HI: f64 = 6.931_471_803_691_238e-1;
@@ -42,6 +51,16 @@ pub(crate) fn exp(x: f64) -> f64 {
     let n2 = n - n1;
     let scale = |k: f64| f64::from_bits(((k as i64 + 1023) as u64) << 52);
     p * scale(n1) * scale(n2)
+}
+
+/// `e^x` in f64: `f64::exp`, as this target has no fast `mul_add`.
+#[cfg(not(any(
+    target_arch = "aarch64",
+    all(target_feature = "fma", target_feature = "sse4.1")
+)))]
+#[inline(always)]
+pub(crate) fn exp(x: f64) -> f64 {
+    x.exp()
 }
 
 #[cfg(test)]
