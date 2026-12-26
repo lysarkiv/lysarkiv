@@ -19,7 +19,7 @@ const MAX_BODIES: usize = 571;
 
 #[test]
 fn the_generated_ui_stays_within_its_size_limits() {
-    let ui = photo_workflow_desktop_ui::GENERATED_UI;
+    let ui = lysarkiv_ui::GENERATED_UI;
     assert!(
         ui.bytes <= MAX_BYTES,
         "the generated UI module is {} bytes, over its limit of {MAX_BYTES}",

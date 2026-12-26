@@ -9,8 +9,8 @@ use crate::{help, icon};
 
 const APP_NAME: &str = "Lysarkiv";
 const BUNDLE_ID: &str = "io.github.lysarkiv.lysarkiv";
-const PACKAGE: &str = "photo-workflow-desktop";
-const EXECUTABLE: &str = "photo-workflow-desktop";
+const PACKAGE: &str = "lysarkiv";
+const EXECUTABLE: &str = "lysarkiv";
 const MINIMUM_MACOS: &str = "11.0";
 /// Read by the desktop app's log header; see `apps/desktop/src/launch.rs`.
 const GIT_HASH_ENV: &str = "LYSARKIV_BUILD_GIT_HASH";
@@ -255,7 +255,7 @@ mod tests {
             "<key>CFBundleDisplayName</key>\n\t<string>Lysarkiv</string>",
             "<key>CFBundleName</key>\n\t<string>Lysarkiv</string>",
             "<key>CFBundleIdentifier</key>\n\t<string>io.github.lysarkiv.lysarkiv</string>",
-            "<key>CFBundleExecutable</key>\n\t<string>photo-workflow-desktop</string>",
+            "<key>CFBundleExecutable</key>\n\t<string>lysarkiv</string>",
             "<key>CFBundleShortVersionString</key>\n\t<string>0.1.0</string>",
             "<key>CFBundleVersion</key>\n\t<string>abc&lt;123&gt;&amp;</string>",
             "<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>",
@@ -287,7 +287,7 @@ mod tests {
         )
         .unwrap();
         for file in [
-            "Contents/MacOS/photo-workflow-desktop",
+            "Contents/MacOS/lysarkiv",
             "Contents/Resources/Help/user-guide.html",
             "Contents/Resources/Help/keyboard-shortcuts.html",
             "Contents/Resources/Help/img/develop.jpg",

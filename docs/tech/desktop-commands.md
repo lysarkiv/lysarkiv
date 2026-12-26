@@ -4,7 +4,7 @@ Every user action in the desktop app is a command in one registry
 (`apps/desktop/src/commands/`): a stable dotted id (`develop.set`,
 `cull.flag`, `view.zoom`, `nav.step`, `crop.rotate`, `settings.paste`,
 `export.start`, ...), typed JSON parameters, a label and documentation, the
-menu it sits in, its keys, and an enabled predicate. `photo-workflow-desktop
+menu it sits in, its keys, and an enabled predicate. `lysarkiv
 --commands` prints the whole list as JSON.
 
 - **One dispatch path.** Native menu items call `Commands.run(id, params)`

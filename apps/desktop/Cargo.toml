@@ -1,12 +1,12 @@
 [package]
-name = "photo-workflow-desktop"
+name = "lysarkiv"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "photo-workflow-desktop"
+name = "lysarkiv"
 path = "src/main.rs"
 test = false
 
@@ -38,7 +38,7 @@ lightroom-import = { path = "../../crates/lightroom-import" }
 preset-import = { path = "../../crates/preset-import" }
 # The Info panel's metadata and labels (#191).
 photo-metadata = { path = "../../crates/photo-metadata" }
-photo-workflow-desktop-ui = { path = "../../crates/desktop-ui" }
+lysarkiv-ui = { path = "../../crates/desktop-ui" }
 preview-service = { path = "../../crates/preview-service" }
 # Control-channel screenshots (#30); already in the graph.
 png.workspace = true
@@ -78,7 +78,7 @@ objc2-foundation = { workspace = true, features = ["NSPathUtilities", "NSUserDef
 
 [dev-dependencies]
 # This crate with its check hooks, for the UI checks only.
-photo-workflow-desktop = { path = ".", features = ["check-hooks"] }
+lysarkiv = { path = ".", features = ["check-hooks"] }
 image.workspace = true
 # The compare check's develop pool on a headless GPU adapter (#103); both
 # are already in the graph.

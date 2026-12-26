@@ -39,7 +39,7 @@ resolver = "3"
 # The generated UI's debug info costs about 1.5 GB at its single rustc's
 # peak in dev and test builds (#338), enough to swap a 16 GB laptop.
 # Backtraces still name its functions; app crates keep full debug info.
-[profile.dev.package.photo-workflow-desktop-ui]
+[profile.dev.package.lysarkiv-ui]
 debug = false
 
 # `cargo xtask control-demo` (#312): optimised like release, so full-size
@@ -54,7 +54,7 @@ debug = "line-tables-only"
 
 # The generated UI's line tables cost about 1.3 GB and 30 s to build (#338);
 # backtraces still name its functions.
-[profile.demo.package.photo-workflow-desktop-ui]
+[profile.demo.package.lysarkiv-ui]
 debug = false
 
 [workspace.package]

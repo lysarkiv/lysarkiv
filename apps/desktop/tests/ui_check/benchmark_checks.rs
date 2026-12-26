@@ -128,7 +128,7 @@ fn bench_sync(ui: &mut Harness, library: &RefCell<LibraryController>) {
 /// Measures the Library on a large folder with the software renderer
 /// (a pessimistic stand-in for the GPU-composited window):
 /// `PHOTO_WORKFLOW_LIBRARY_BENCH=/path/to/folder cargo test --release \
-///  -p photo-workflow-desktop library_bench -- --ignored --nocapture`.
+///  -p lysarkiv library_bench -- --ignored --nocapture`.
 /// The catalog and cache go to a temp dir; the folder is only read. After
 /// the cold and warm passes it syncs an edit to every photo
 /// ([`bench_sync`]) and scrolls the developed thumbnails after a relaunch.

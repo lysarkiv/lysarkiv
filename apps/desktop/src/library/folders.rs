@@ -1437,7 +1437,7 @@ mod tests {
     /// The tree's cost on a large catalog (#227): 100,000 photos in 5,000
     /// folders under one catalogued folder, as `reload_folders` reads and
     /// builds it, and a folder's and the volume's photos as sources read
-    /// them. Run with `cargo test --release -p photo-workflow-desktop --
+    /// them. Run with `cargo test --release -p lysarkiv --
     /// --ignored --nocapture measures_the_folder_tree`.
     #[test]
     #[ignore = "a measurement: about a minute to set up"]

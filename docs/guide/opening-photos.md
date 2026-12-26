@@ -12,7 +12,7 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   straight in Develop:
 
   ```sh
-  photo-workflow-desktop [--catalog ARCHIVE_PATH] [RAW_PATH | FOLDER]
+  lysarkiv [--catalog ARCHIVE_PATH] [RAW_PATH | FOLDER]
   ```
 
   **File ▸ Open Files…**, and opening a RAW by path, open the photo's

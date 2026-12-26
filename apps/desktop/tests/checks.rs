@@ -1,7 +1,7 @@
 use develop_settings::WhiteBalanceMode;
 use edits::EditController;
 use library::LibraryController;
-use photo_workflow_desktop::*;
+use lysarkiv::*;
 
 mod ui_check;
 
@@ -20,7 +20,7 @@ mod ui_check;
 #[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
 static TEST_MODE: extern "C" fn() = {
     extern "C" fn enable() {
-        photo_workflow_desktop::test_support::enable();
+        lysarkiv::test_support::enable();
     }
     enable
 };
@@ -37,7 +37,7 @@ compile_error!("the checks' test mode constructor needs an init section for this
 /// preferences, browser or Finder.
 fn assert_test_mode() {
     assert!(
-        photo_workflow_desktop::test_support::enabled(),
+        lysarkiv::test_support::enabled(),
         "test mode is off: the init-section constructor in tests/checks.rs did not run"
     );
 }

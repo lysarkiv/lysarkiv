@@ -14,15 +14,15 @@ You need macOS, a recent stable Rust (edition 2024) and Git.
 
 ```sh
 # Develop one RAW file (the reviewed Pentax fixture without a path):
-cargo run --release --locked -p photo-workflow-desktop -- \
+cargo run --release --locked -p lysarkiv -- \
   fixtures/raw/pentax-k10d-iso100.pef
 
 # Open a folder in the Library with a throwaway archive:
-cargo run --release --locked -p photo-workflow-desktop -- \
+cargo run --release --locked -p lysarkiv -- \
   --catalog /tmp/try.sqlite3 fixtures/raw
 
 # The command-line options:
-cargo run --release --locked -p photo-workflow-desktop -- --help
+cargo run --release --locked -p lysarkiv -- --help
 
 # Formatting and the tests:
 cargo fmt --check
@@ -33,7 +33,7 @@ cargo test --release --locked -q --workspace --no-fail-fast
 
 The desktop has three Rust compilation boundaries:
 
-- `crates/desktop-ui` (`photo-workflow-desktop-ui`) owns the Slint sources,
+- `crates/desktop-ui` (`lysarkiv-ui`) owns the Slint sources,
   icon generator and build script. Its generated code is compiled once per
   profile and dependency feature set, then reused by the app and tests.
   Rust-only app changes do not rerun the Slint compiler or rebuild this crate.
@@ -53,19 +53,19 @@ The desktop has three Rust compilation boundaries:
 The headless hooks (synthetic photos and profiles, pinned motion) are plain
 library functions that do nothing until a check calls them. Test mode
 (isolated preferences, no Trash, no browser or Finder) is a runtime switch,
-`photo_workflow_desktop::test_support::enable()`, which `tests/checks.rs`
+`lysarkiv::test_support::enable()`, which `tests/checks.rs`
 turns on as its binary loads. It does this with a constructor in the init
 section on macOS, Linux and Android (ELF) and Windows; other targets fail to
 compile. The check wrapper, `Harness::start` and the `test_mode_is_on` test
 assert that test mode is on. There is no Cargo feature for it, so the app
 binary that `cargo test` builds behaves like the shipped one.
-`diagnostics-overlay` stays on `photo-workflow-desktop`.
+`diagnostics-overlay` stays on `lysarkiv`.
 
 ```sh
-cargo test --release --locked -p photo-workflow-desktop --test checks
-cargo test --release --locked -p photo-workflow-desktop white_balance_pick
+cargo test --release --locked -p lysarkiv --test checks
+cargo test --release --locked -p lysarkiv white_balance_pick
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p photo-workflow-desktop --all-targets \
+cargo clippy -p lysarkiv --all-targets \
   --features diagnostics-overlay -- -D warnings
 ```
 
@@ -108,7 +108,7 @@ either by committing one as a fixture with a pinned develop, or by pinning
 its corpus entry's develop (#281). A cold run downloads 24 files (453 MB);
 a cached one takes about 25 s.
 
-`photo-workflow-desktop --commands` prints every command (id, label, menu,
+`lysarkiv --commands` prints every command (id, label, menu,
 keys and parameters) as JSON; see [Desktop
 commands](tech/desktop-commands.md#desktop-commands-32).
 
@@ -248,7 +248,7 @@ Library ↔ Develop switch).
 Developers can compile a project diagnostics overlay into the optimized app:
 
 ```sh
-cargo run --release --locked -p photo-workflow-desktop \
+cargo run --release --locked -p lysarkiv \
   --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
 ```
 
@@ -266,7 +266,7 @@ overlay:
 
 ```sh
 SLINT_DEBUG_PERFORMANCE=refresh_lazy,overlay \
-  cargo run --release --locked -p photo-workflow-desktop \
+  cargo run --release --locked -p lysarkiv \
   --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
 ```
 

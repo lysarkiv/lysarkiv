@@ -110,14 +110,11 @@ mod tests {
     #[test]
     fn app_bundle_executables_are_recognised_by_their_layout() {
         for (path, expected) in [
-            (
-                "/Applications/Lysarkiv.app/Contents/MacOS/photo-workflow-desktop",
-                true,
-            ),
-            ("/repo/target/release/photo-workflow-desktop", false),
-            ("/x.app/Contents/Resources/photo-workflow-desktop", false),
-            ("/x/Contents/MacOS/photo-workflow-desktop", false),
-            ("photo-workflow-desktop", false),
+            ("/Applications/Lysarkiv.app/Contents/MacOS/lysarkiv", true),
+            ("/repo/target/release/lysarkiv", false),
+            ("/x.app/Contents/Resources/lysarkiv", false),
+            ("/x/Contents/MacOS/lysarkiv", false),
+            ("lysarkiv", false),
         ] {
             assert_eq!(
                 is_app_bundle_executable(Path::new(path)),

@@ -261,7 +261,7 @@ fn app_process(command: &str) -> bool {
         .unwrap_or_default()
         .to_string_lossy();
     executable.starts_with("photo_workflow")
-        || executable.starts_with("photo-workflow-desktop")
+        || executable.starts_with("lysarkiv")
         || executable == "control-demo"
         || (executable == "xtask" && args.next() == Some("control-demo"))
 }
@@ -565,20 +565,16 @@ mod tests {
 
     #[test]
     fn scope_ignores_other_worktrees_and_cargo_arguments() {
-        assert!(app_process(
-            "/repo/target/demo/photo-workflow-desktop --catalog x"
-        ));
-        assert!(app_process(
-            "target/release/deps/photo_workflow_desktop-abc --test"
-        ));
+        assert!(app_process("/repo/target/demo/lysarkiv --catalog x"));
+        assert!(app_process("target/release/deps/lysarkiv-abc --test"));
         assert!(app_process("target/debug/xtask control-demo"));
-        assert!(!app_process("cargo clippy -p photo-workflow-desktop"));
+        assert!(!app_process("cargo clippy -p lysarkiv"));
         assert!(!app_process(
             "target/debug/xtask verify-health run demo -- control-demo"
         ));
         let output = "p12\nfcwd\nn/repo/work\nftxt\nn/repo/work/target/demo/app\np13\nfcwd\nn/repo/work-other\np14\nftxt\nn/repo/work/target/debug/app\n";
         assert_eq!(scoped_pids(output, Path::new("/repo/work")), [12, 12, 14]);
-        let parsed = processes("12 UE 01:00 /repo/photo_workflow_desktop --test\n");
+        let parsed = processes("12 UE 01:00 /repo/lysarkiv --test\n");
         assert_eq!(parsed[0].pid, 12);
         assert!(parsed[0].state.contains(['U', 'E']));
     }
@@ -587,17 +583,17 @@ mod tests {
     fn transient_u_and_exiting_processes_are_not_kernel_stuck() {
         let sample = |text: &str| processes(text);
         let first = sample(
-            "10 U 00:01 /a/photo_workflow_desktop-x\n\
-             11 E 00:01 /a/photo-workflow-desktop\n\
-             12 U 00:05 /a/photo_workflow_desktop-y\n\
-             13 UE 00:09 /a/photo-workflow-desktop\n\
+            "10 U 00:01 /a/lysarkiv-x\n\
+             11 E 00:01 /a/lysarkiv\n\
+             12 U 00:05 /a/lysarkiv-y\n\
+             13 UE 00:09 /a/lysarkiv\n\
              14 U 00:09 /a/photo_workflow_old\n",
         );
         let second = sample(
-            "10 R 00:02 /a/photo_workflow_desktop-x\n\
-             11 E 00:02 /a/photo-workflow-desktop\n\
-             12 U 00:06 /a/photo_workflow_desktop-y\n\
-             13 UE 00:10 /a/photo-workflow-desktop\n\
+            "10 R 00:02 /a/lysarkiv-x\n\
+             11 E 00:02 /a/lysarkiv\n\
+             12 U 00:06 /a/lysarkiv-y\n\
+             13 UE 00:10 /a/lysarkiv\n\
              14 U 00:00 /a/photo_workflow_reused_pid\n\
              15 U 00:00 /a/photo_workflow_new\n",
         );

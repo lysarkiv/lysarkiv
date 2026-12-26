@@ -46,7 +46,7 @@ git clone https://github.com/tkjaer/photo-workflow-lab.git
 cd photo-workflow-lab
 
 # Open a folder in the grid, with a throwaway archive:
-cargo run --release --locked -p photo-workflow-desktop -- \
+cargo run --release --locked -p lysarkiv -- \
   --catalog /tmp/try.sqlite3 fixtures/raw
 
 # Or build a local app bundle and install it in ~/Applications:

@@ -2,7 +2,7 @@
 
 The Develop UI overhaul (#158) chooses its component styles from a
 gallery. Thomas picks each from screenshots. `apps/style-lab` (binary
-`pwl-style-lab`, run through `cargo xtask style-lab`) draws candidate
+`lysarkiv-style-lab`, run through `cargo xtask style-lab`) draws candidate
 variants A, B and C side by side, A always being today's look:
 
 - font;
@@ -60,7 +60,7 @@ Temp 5600 K, …).
   - keyboard-only focus rings, which appear after Tab or an arrow key,
     never on a click.
 
-  `pwl-style-lab measure` drives a headless Develop bench (`LabBench`) at
+  `lysarkiv-style-lab measure` drives a headless Develop bench (`LabBench`) at
   120 Hz. It drags Exposure in two sweeps over 40 % of its track and back
   in a second, then collapses and expands Colour. It records:
   - the CPU time to dispatch each move and repaint what changed;

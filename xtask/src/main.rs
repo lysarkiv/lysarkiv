@@ -142,7 +142,7 @@ fn style_lab(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Erro
                 "--locked",
                 "-q",
                 "-p",
-                "photo-workflow-style-lab",
+                "lysarkiv-style-lab",
                 "--",
             ])
             .args(arguments)

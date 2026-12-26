@@ -68,14 +68,14 @@ use library::LibraryController;
 use slint::{ComponentHandle, VecModel};
 use state::AppState;
 
-pub use photo_workflow_desktop_ui::*;
+pub use lysarkiv_ui::*;
 
-const USAGE: &str = "usage: photo-workflow-desktop [--catalog ARCHIVE_PATH] [--control DIR] \
+const USAGE: &str = "usage: lysarkiv [--catalog ARCHIVE_PATH] [--control DIR] \
                      [--presets-root DIR] [RAW_PATH | FOLDER] | --commands";
 const HELP: &str = "\
-Usage: photo-workflow-desktop [--catalog ARCHIVE_PATH] [--control DIR] [--presets-root DIR]
+Usage: lysarkiv [--catalog ARCHIVE_PATH] [--control DIR] [--presets-root DIR]
                              [RAW_PATH | FOLDER]
-       photo-workflow-desktop --commands
+       lysarkiv --commands
 
 Open a camera RAW file in the zoomable Develop view (a binned draft appears
 first, then regional 1:2 and 1:1 tiles as you zoom), or a FOLDER in the

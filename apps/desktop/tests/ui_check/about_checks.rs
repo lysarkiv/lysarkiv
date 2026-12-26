@@ -4,7 +4,7 @@ use slint::{ComponentHandle, Model};
 
 use super::{Harness, menu_item};
 use crate::about;
-use photo_workflow_desktop_ui::about::AboutPage;
+use lysarkiv_ui::about::AboutPage;
 
 #[test]
 fn about_opens_from_the_menu_with_ordered_credits_and_licence() {

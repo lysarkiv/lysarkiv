@@ -9,7 +9,7 @@ tooling.
 
 Keys are given as on macOS: **Cmd** is Ctrl and **Option** is Alt on other
 platforms. Every menu item and key runs a named command (`cull.flag`,
-`view.zoom`, …); `photo-workflow-desktop --commands` prints them all, with
+`view.zoom`, …); `lysarkiv --commands` prints them all, with
 their menus and keys, as JSON.
 
 <!-- Topic links also keep the former in-page anchors working. -->
