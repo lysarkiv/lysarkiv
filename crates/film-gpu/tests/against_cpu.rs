@@ -276,6 +276,51 @@ fn gpu_tiles_match_the_gpu_whole_frame() {
     assert!(bmax < LIMIT && rmax < LIMIT);
 }
 
+/// A window of the frame with the margin around the part kept gives that
+/// part of the GPU's whole-frame render, grain included, and matches the
+/// CPU's window.
+#[test]
+fn a_window_matches_the_whole_frame() {
+    let Some(d) = data() else { return };
+    let Some(mut g) = gpu() else { return };
+    let (w, h) = (1600, 1100);
+    let img = chart(w, h);
+    let plan = d
+        .look("kodak_portra_400", "kodak_portra_endura", "grain", 0.0)
+        .plan(&d.table, &d.filters)
+        .unwrap();
+    let opts = RenderOptions {
+        pixel_pitch_um: pixel_pitch_um(3000, 2000, 35.0),
+        seed: 5,
+    };
+    let m = plan.margin(opts.pixel_pitch_um);
+    let (x0, y0, ww, wh) = (211, 137, 401 + 2 * m, 203 + 2 * m);
+    assert!(x0 + ww <= w && y0 + wh <= h, "margin {m}");
+    let mut window = Vec::new();
+    for y in y0..y0 + wh {
+        window.extend_from_slice(&img[(y * w + x0) * 3..(y * w + x0 + ww) * 3]);
+    }
+    g.set_plan(&plan).expect("look");
+    let whole = g.render(&img, w, h, &opts).unwrap();
+    let ours = g.render_window(&window, ww, wh, (x0, y0), &opts).unwrap();
+    let cpu = plan
+        .render_window(&window, ww, wh, (x0, y0), &opts)
+        .unwrap();
+    let inner = |v: &[f32], stride: usize, ox: usize, oy: usize| {
+        let mut out = Vec::new();
+        for y in oy + m..oy + wh - m {
+            out.extend_from_slice(&v[(y * stride + ox + m) * 3..(y * stride + ox + ww - m) * 3]);
+        }
+        out
+    };
+    let (max, mean, _) = delta_e(&inner(&ours, ww, 0, 0), &inner(&whole, w, x0, y0));
+    let (cmax, cmean, _) = delta_e(&ours, &cpu);
+    println!(
+        "GPU window vs GPU whole ΔE00 max {max:.1e}, mean {mean:.1e}; vs CPU window max {cmax:.1e}, mean {cmean:.1e}"
+    );
+    assert!(max < LIMIT && cmax < LIMIT);
+}
+
 /// A preview renders at its own (coarser) pixel pitch; with
 /// `match_preview_grain` its grain must look like the full-size render
 /// shrunk to the preview's size. Uniform grey at three levels: the standard

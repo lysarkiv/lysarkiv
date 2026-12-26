@@ -23,6 +23,7 @@ mod defringe;
 mod dimensions;
 mod error;
 mod exposure;
+mod film;
 mod frame_request;
 mod frame_session;
 mod geometry;
@@ -79,6 +80,7 @@ pub use defringe::{
 pub use dimensions::Dimensions;
 pub use error::DomainError;
 pub use exposure::{EditParameters, ExposureEv};
+pub use film::{FILM_LONG_EDGE_MM, FilmEdit, FilmField};
 pub use frame_request::FrameRequest;
 pub use frame_session::{FrameSession, FrameSessionError};
 pub use geometry::{CropRect, Geometry};

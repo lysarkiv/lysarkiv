@@ -25,6 +25,7 @@ use raw_loader::{
 };
 use viewport_renderer::{PixelAt, final_pass_at_rgb8, final_pass_rgb8, linear_stage};
 
+use crate::film_finish::FilmFinish;
 use crate::geometry::{
     area_map, displayed_coordinate, fit_dimensions, output_rows, stored_rect, weight_sums,
 };
@@ -748,12 +749,33 @@ fn develop_to_rgb8(
         .lut
         .and_then(|lut| lut.prepare(final_pass.tone_curve));
     // The grain (#265) for output pixels of `shown_step` plane pixels.
-    let grain =
-        vignettes.grain_plan((shown_step.0 * shown_step.1).sqrt() * f64::from(source.factor()));
+    let footprint = (shown_step.0 * shown_step.1).sqrt() * f64::from(source.factor());
+    let grain = vignettes.grain_plan(footprint);
+    // The film stage (#479): the strips keep each pixel up to the film.
+    let film = FilmFinish::new(
+        &final_pass,
+        &vignettes,
+        plan.output,
+        plan.to_frame,
+        footprint,
+    )?;
     let write_row = |row: usize, pixels: &[[f32; 3]]| -> Result<(), RenderError> {
         let row = (row - top as usize) as u32;
         let displayed =
             |x: u32| displayed_coordinate(plan.orientation, x, row, shown.width(), shown.height());
+        if let Some(film) = &film {
+            let shown_pixels = pixels[left as usize..][..shown.width() as usize].iter();
+            return film.put(
+                &final_pass,
+                shown_pixels.enumerate().map(|(x, pixel)| {
+                    let stored = source.developed_point((
+                        f64::from(plan.region.x) + (x as f64 + 0.5) * shown_step.0,
+                        f64::from(plan.region.y) + (f64::from(row) + 0.5) * shown_step.1,
+                    ));
+                    (displayed(x as u32), *pixel, Some(stored))
+                }),
+            );
+        }
         let bytes: Vec<[u8; 3]> = pixels[left as usize..][..shown.width() as usize]
             .iter()
             .enumerate()
@@ -1041,10 +1063,17 @@ fn develop_to_rgb8(
 
     run_strips(strips, control, develop_strip)?;
 
+    let display = Duration::from_nanos(display_nanos.load(Ordering::Relaxed));
+    if let Some(film) = film {
+        if control.cancelled() {
+            return Err(RenderError::Cancelled);
+        }
+        let (rgb, filmed) = film.finish(&final_pass, &vignettes, workers(control), |_| grain)?;
+        return Ok((rgb, display + filmed));
+    }
     let rgb = target
         .into_inner()
         .map_err(|_| RenderError::WorkerPanicked)?;
-    let display = Duration::from_nanos(display_nanos.load(Ordering::Relaxed));
     Ok((rgb, display))
 }
 
@@ -1181,6 +1210,14 @@ impl StripSource<'_> {
 
 /// Runs `develop_strip` for every strip on `control`'s workers, stopping at
 /// the first error or a cancel.
+/// The worker threads a render runs on.
+fn workers(control: &RenderControl<'_>) -> usize {
+    control.workers.map_or_else(
+        || thread::available_parallelism().map_or(1, usize::from),
+        usize::from,
+    )
+}
+
 pub(crate) fn run_strips(
     strips: usize,
     control: &RenderControl<'_>,
@@ -1188,13 +1225,7 @@ pub(crate) fn run_strips(
 ) -> Result<(), RenderError> {
     let next = AtomicUsize::new(0);
     let cancelled = AtomicBool::new(false);
-    let workers = control
-        .workers
-        .map_or_else(
-            || thread::available_parallelism().map_or(1, usize::from),
-            usize::from,
-        )
-        .clamp(1, strips.max(1));
+    let workers = workers(control).clamp(1, strips.max(1));
     thread::scope(|scope| -> Result<(), RenderError> {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
@@ -1334,7 +1365,31 @@ fn develop_rotated_to_rgb8(
             .affine()
             .map(|_| to_stored.scale_at((0.0, 0.0)) * factor),
     );
+    // The film stage (#479): the rows keep each pixel up to the film.
+    let film = FilmFinish::new(
+        &final_pass,
+        &vignettes,
+        output,
+        plan.to_frame,
+        to_stored.scale_at((out_width as f64 / 2.0, out_height as f64 / 2.0)) * factor,
+    )?;
     let finish_row = |row: usize, sums: Vec<[f32; 3]>| -> Result<(), RenderError> {
+        if let Some(film) = &film {
+            return film.put(
+                &final_pass,
+                sums.iter().enumerate().map(|(x, sum)| {
+                    let mut pixel = sum.map(|value| value * norm);
+                    if let Some(matrix) = late_linear {
+                        pixel = linear_stage(matrix, pixel);
+                    }
+                    let centre = (x as f64 + 0.5, row as f64 + 0.5);
+                    let stored = to_stored
+                        .apply(centre)
+                        .map(|point| source.developed_point(point));
+                    ((x as u32, row as u32), pixel, stored)
+                }),
+            );
+        }
         let started = Instant::now();
         let bytes: Vec<u8> = sums
             .iter()
@@ -1551,10 +1606,19 @@ fn develop_rotated_to_rgb8(
 
     run_strips(strips, control, develop_strip)?;
 
+    let display = Duration::from_nanos(display_nanos.load(Ordering::Relaxed));
+    if let Some(film) = film {
+        if control.cancelled() {
+            return Err(RenderError::Cancelled);
+        }
+        let (rgb, filmed) = film.finish(&final_pass, &vignettes, workers(control), |centre| {
+            grain.map(|grain| grain.at(|| to_stored.scale_at(centre) * factor))
+        })?;
+        return Ok((rgb, display + filmed));
+    }
     let rgb = target
         .into_inner()
         .map_err(|_| RenderError::WorkerPanicked)?;
-    let display = Duration::from_nanos(display_nanos.load(Ordering::Relaxed));
     Ok((rgb, display))
 }
 
@@ -1658,6 +1722,8 @@ pub enum RenderError {
     SourceProcess,
     Cancelled,
     WorkerPanicked,
+    /// The film stage (#479) failed: its data could not be read.
+    Film(String),
 }
 
 impl fmt::Display for RenderError {
@@ -1685,6 +1751,7 @@ impl fmt::Display for RenderError {
             ),
             Self::Cancelled => write!(formatter, "cancelled"),
             Self::WorkerPanicked => write!(formatter, "a develop worker panicked"),
+            Self::Film(reason) => write!(formatter, "{reason}"),
         }
     }
 }

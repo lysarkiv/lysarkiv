@@ -38,6 +38,9 @@
 //! exists, even for a full-size export. Peak memory is the retained mosaic,
 //! the 8-bit output and a few strips per worker.
 
+mod film_finish;
+#[cfg(feature = "film")]
+pub mod film_stage;
 mod geometry;
 mod render;
 mod spots;

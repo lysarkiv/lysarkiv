@@ -1,4 +1,5 @@
 mod brush_layers;
+pub mod film;
 mod histogram;
 mod pass_timing;
 mod reference;

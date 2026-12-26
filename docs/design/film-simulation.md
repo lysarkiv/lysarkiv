@@ -485,6 +485,10 @@ flowchart LR
 - **Crop:** film sizes (grain, halation) are relative to the whole frame,
   like a real negative, so cropping doesn't make grain bigger. The film
   stage works on the uncropped frame; crop applies after it, as now.
+  *As built (#479):* sizes follow the whole developed frame (35 mm across
+  its long edge), but the film renders the cropped frame, so halation does
+  not reach in from outside the crop. See
+  [Film stage](../tech/film-stage.md#film-stage-rendering-a-film-look-479).
 - **Presets:** a preset can carry a film look (stock, paper, settings, and
   the data hashes), like it carries a LUT reference.
 - **Process version (#199):** the edit records the model version (the

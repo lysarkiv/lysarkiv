@@ -28,6 +28,7 @@
 //! shape, the mask and the local exposure live in [`crate::mask`], for
 //! masked local adjustments (#198) to share.
 
+use crate::film::FilmField;
 use crate::grain::{GrainField, GrainPlan, GrainPlans};
 use crate::local::{MaskFields, OverlayField};
 use crate::mask::{
@@ -398,6 +399,20 @@ impl PostCropField {
         }
     }
 
+    /// Display-referred `rgb` at a frame point after the film stage
+    /// (#479), which takes the place of the display step: Paint as
+    /// [`Self::apply_display`]; the Exposure style's offset on the
+    /// display-linear values, since the film has already developed the
+    /// scene.
+    pub fn apply_after_film(&self, rgb: [f32; 3], point: (f64, f64)) -> [f32; 3] {
+        match self.exposure() {
+            Some(exposure) => exposure
+                .apply(rgb.map(srgb_to_linear), point)
+                .map(linear_to_srgb),
+            None => self.apply_display(rgb, point),
+        }
+    }
+
     /// `rgb` painted at `mask`: in linear light, darkening scales towards
     /// black and lightening blends towards white; Highlights spares bright
     /// pixels from darkening. Beyond an amount of ±1 the result passes
@@ -517,6 +532,9 @@ pub struct Vignettes {
     /// vignette and before the overlay; each view resolves it for its
     /// pixels' sizes ([`Self::grain_plans`]).
     pub grain: Option<GrainField>,
+    /// The film stage (#479) over the cropped frame, after the tone and
+    /// colour controls; the final pass splits around it.
+    pub film: Option<FilmField>,
 }
 
 impl Vignettes {
@@ -527,6 +545,7 @@ impl Vignettes {
         preview: FalloffPreview::Off,
         overlay: None,
         grain: None,
+        film: None,
     };
 
     /// The grain for pixels `footprint` stored pixels wide; `None` without
@@ -540,6 +559,11 @@ impl Vignettes {
     pub fn grain_plans(&self, footprint: Option<f64>) -> Option<GrainPlans> {
         self.grain_field()
             .map(|grain| GrainPlans::new(grain, footprint))
+    }
+
+    /// The film stage, unless the falloff view shows instead of the photo.
+    pub fn film_field(&self) -> Option<FilmField> {
+        self.film.filter(|_| self.preview == FalloffPreview::Off)
     }
 
     /// The grain's field, as [`Self::grain_plan`] shows it.

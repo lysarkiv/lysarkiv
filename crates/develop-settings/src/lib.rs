@@ -18,6 +18,7 @@ mod document;
 mod error;
 pub mod files;
 pub mod film;
+mod film_keys;
 mod guides;
 mod history;
 pub mod luts;
@@ -33,6 +34,7 @@ mod transfer;
 pub use document::EditDocument;
 pub use error::SettingsError;
 pub use film::{FilmData, FilmLook, FilmModel, FilmStatus};
+pub use film_keys::{film_key, film_look_for_key};
 pub use guides::{GuideBase, PerspectiveGuide, PerspectiveGuides};
 pub use history::{Amended, DEFAULT_HISTORY_CAPACITY, EditHistory, HistoryEntry};
 pub use image_domain::{

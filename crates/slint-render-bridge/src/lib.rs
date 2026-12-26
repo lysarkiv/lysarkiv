@@ -31,7 +31,7 @@ pub fn select_wgpu_backend_with_attributes(
     {
         settings.backends = wgpu::Backends::METAL;
     }
-    settings.device_required_limits = wgpu::Limits::default();
+    settings.device_required_limits = buffer_limits(settings.backends);
     slint::BackendSelector::new()
         .require_wgpu_30(WGPUConfiguration::Automatic(settings))
         .with_winit_window_attributes_hook(move |attributes| {
@@ -39,6 +39,37 @@ pub fn select_wgpu_backend_with_attributes(
         })
         .select()
         .map_err(|error| BridgeError::Backend(error.to_string()))
+}
+
+/// The default limits with the biggest buffers every adapter of
+/// `backends` allows, so the film stage (#479) renders a big export in
+/// fewer tiles. Slint chooses the adapter itself, so the smallest over all
+/// of them is one it can always grant; the defaults when there is none.
+fn buffer_limits(backends: wgpu::Backends) -> wgpu::Limits {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = backends;
+    let adapters = pollster::block_on(wgpu::Instance::new(descriptor).enumerate_adapters(backends));
+    let defaults = wgpu::Limits::default();
+    let smallest = adapters
+        .iter()
+        .map(wgpu::Adapter::limits)
+        .reduce(|a, b| wgpu::Limits {
+            max_buffer_size: a.max_buffer_size.min(b.max_buffer_size),
+            max_storage_buffer_binding_size: a
+                .max_storage_buffer_binding_size
+                .min(b.max_storage_buffer_binding_size),
+            ..a
+        });
+    match smallest {
+        Some(adapter) => wgpu::Limits {
+            max_buffer_size: adapter.max_buffer_size.max(defaults.max_buffer_size),
+            max_storage_buffer_binding_size: adapter
+                .max_storage_buffer_binding_size
+                .max(defaults.max_storage_buffer_binding_size),
+            ..defaults
+        },
+        None => defaults,
+    }
 }
 
 /// Clears the transparency Slint requests for its windows. None of our
@@ -105,5 +136,24 @@ mod tests {
         let requested = WindowAttributes::default().with_transparent(true);
         assert!(!opaque_window_attributes(requested).transparent);
         assert!(!opaque_window_attributes(WindowAttributes::default()).transparent);
+    }
+
+    #[test]
+    fn buffer_limits_are_never_below_the_defaults() {
+        let started = std::time::Instant::now();
+        let limits = buffer_limits(wgpu::Backends::PRIMARY);
+        let defaults = wgpu::Limits::default();
+        assert!(limits.max_buffer_size >= defaults.max_buffer_size);
+        assert!(limits.max_storage_buffer_binding_size >= defaults.max_storage_buffer_binding_size);
+        assert_eq!(
+            limits.max_texture_dimension_2d,
+            defaults.max_texture_dimension_2d
+        );
+        println!(
+            "buffer limits: {} MB per buffer, {} MB per binding, in {:.1?}",
+            limits.max_buffer_size >> 20,
+            limits.max_storage_buffer_binding_size >> 20,
+            started.elapsed()
+        );
     }
 }

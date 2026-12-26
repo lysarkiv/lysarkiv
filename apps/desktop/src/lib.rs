@@ -16,6 +16,7 @@ mod diagnostics;
 pub mod edits;
 pub mod export;
 pub mod film;
+mod film_stage;
 pub mod guides;
 pub mod help;
 mod import_profiles;
@@ -329,6 +330,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         println!("{HELP}");
         return Ok(());
     };
+    film_stage::install();
     if options.list_commands {
         return print_commands();
     }
@@ -1121,6 +1123,7 @@ impl Editor {
         self.presets.borrow_mut().refresh();
         self.profiles.borrow_mut().set_root(root);
         *self.films.borrow_mut() = root.map(film::store::FilmStore::in_dir).unwrap_or_default();
+        film_stage::use_store(&self.films.borrow());
         if let Some(app) = self.app.upgrade() {
             camera_profile::store::publish(&app, self);
             film::publish(&app, self);

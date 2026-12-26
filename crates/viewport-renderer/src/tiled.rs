@@ -55,6 +55,8 @@ use crate::texture_pool::{Pool, PoolKey, TextureKey, TexturePool, TexturePoolSta
 use crate::unroll;
 use crate::{OUTPUT_FORMAT, RenderError};
 
+mod film;
+pub use film::film_reach;
 mod spots;
 
 pub use spots::{SpotContext, SpotPatchPlane};
@@ -83,7 +85,7 @@ const LETTERBOX: [u8; 4] = [14, 15, 13, 255];
 /// Masks tool's overlay (#198), then Calibration and the Colour Mixer
 /// (#249), then the Tone Curve (#248): one vec4 saying whether it is on and
 /// its table, then the camera profile (#254), then Colour Grading (#267),
-/// then film grain (#265).
+/// then film grain (#265), then the film stage (#479).
 const FRAME_BYTES: u64 = 400
     + 4 * (image_domain::MASK_UNIFORM_LEN
         + image_domain::OVERLAY_FLOATS
@@ -92,7 +94,8 @@ const FRAME_BYTES: u64 = 400
         + image_domain::CURVE_UNIFORM_LEN
         + image_domain::PROFILE_UNIFORM_LEN
         + image_domain::GRADING_UNIFORM_LEN
-        + image_domain::GRAIN_UNIFORM_LEN) as u64;
+        + image_domain::GRAIN_UNIFORM_LEN
+        + FILM_UNIFORM_LEN) as u64;
 /// Where the overlay starts in the frame uniform, in floats.
 const OVERLAY_AT: usize = 100 + image_domain::MASK_UNIFORM_LEN;
 /// Where Calibration and the Colour Mixer (#249) start, in floats.
@@ -105,6 +108,13 @@ const PROFILE_AT: usize = CURVES_AT + 4 + image_domain::CURVE_UNIFORM_LEN;
 const GRADING_AT: usize = PROFILE_AT + image_domain::PROFILE_UNIFORM_LEN;
 /// Where film grain (#265) starts in the frame uniform, in floats.
 const GRAIN_AT: usize = GRADING_AT + image_domain::GRADING_UNIFORM_LEN;
+/// Where the film stage (#479) starts in the frame uniform, in floats.
+const FILM_AT: usize = GRAIN_AT + image_domain::GRAIN_UNIFORM_LEN;
+/// The film stage's floats: its mode (0 off, 1 before the film, 2 after
+/// it) and the film window's place ([`crate::film::FilmGeometry::uniform`]).
+const FILM_UNIFORM_LEN: usize = 8;
+/// The film's input, read back for the film stage (#479).
+const FILM_INPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 /// Camera profiles' tables (#254) kept on the GPU, by profile.
 const PROFILE_TEXTURES: usize = 2;
 /// LUT tables (#81) kept on the GPU, by table.
@@ -592,6 +602,13 @@ pub struct TiledCompositor {
     luts: Mutex<Vec<(usize, wgpu::TextureView)>>,
     /// Bound while a frame has no camera profile (#254).
     no_profile: wgpu::TextureView,
+    /// The compose pass writing the film's input (#479).
+    film_pipeline: wgpu::RenderPipeline,
+    /// Bound while a frame has no film (#479).
+    no_film: wgpu::TextureView,
+    /// The last film render's timings (#479).
+    film_stats: Mutex<Option<film::FilmStats>>,
+    film_cache: Mutex<Option<film::FilmCache>>,
     /// The camera profiles' tables uploaded (#254), most recent last, by
     /// the address of their interned profile.
     profiles: Mutex<Vec<(usize, wgpu::TextureView)>>,
@@ -800,6 +817,16 @@ impl TiledCompositor {
             },
             count: None,
         };
+        let plane_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         // The brush masks' rasters (#198, step 5).
         let brush_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -827,16 +854,9 @@ impl TiledCompositor {
                     count: None,
                 },
                 brush_entry(3),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                plane_entry(4),
+                // The film's output (#479).
+                plane_entry(5),
             ],
         });
         let linear_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -866,16 +886,23 @@ impl TiledCompositor {
                 &[format],
             )
         };
+        let compose_source = concat!(
+            include_str!("display.wgsl"),
+            include_str!("mask.wgsl"),
+            include_str!("profile.wgsl"),
+            include_str!("tiled.wgsl")
+        );
         let compose_pipeline = pipeline(
             "tiled develop compose",
-            concat!(
-                include_str!("display.wgsl"),
-                include_str!("mask.wgsl"),
-                include_str!("profile.wgsl"),
-                include_str!("tiled.wgsl")
-            ),
+            compose_source,
             &frame_layout,
             OUTPUT_FORMAT,
+        );
+        let film_pipeline = pipeline(
+            "tiled develop compose before the film",
+            compose_source,
+            &frame_layout,
+            FILM_INPUT_FORMAT,
         );
         let linear_pipeline = pipeline(
             "linear develop stage",
@@ -1012,6 +1039,7 @@ impl TiledCompositor {
         let no_lut = lut_texture(&device, &queue, 2, &[[0.0; 4]; 8]);
         let no_brush = brush_layers::placeholder(&device);
         let no_profile = profile_texture(&device, &queue, &[[0.0; 4]]);
+        let no_film = profile_texture(&device, &queue, &[[0.0; 4]]);
         let limits = device.limits();
         let alignment = u64::from(limits.min_uniform_buffer_offset_alignment);
         let draw_stride = DRAW_BYTES.div_ceil(alignment) * alignment;
@@ -1082,6 +1110,10 @@ impl TiledCompositor {
             luts: Mutex::new(Vec::new()),
             no_profile,
             profiles: Mutex::new(Vec::new()),
+            film_pipeline,
+            no_film,
+            film_stats: Mutex::new(None),
+            film_cache: Mutex::new(None),
         })
     }
 
@@ -2414,6 +2446,21 @@ impl TiledCompositor {
         draws: &[TileDraw<'_>],
         readable: bool,
     ) -> Result<Arc<wgpu::Texture>, RenderError> {
+        if let Some((geometry, renderer)) = film::film_view(view) {
+            return self.compose_film(view, draws, readable, &geometry, renderer.as_ref());
+        }
+        self.compose_pass(view, draws, readable, None)
+    }
+
+    /// One compose pass: the whole final pass, or (#479) the part before
+    /// the film into a film input, or the part after it.
+    fn compose_pass(
+        &self,
+        view: &ComposeView,
+        draws: &[TileDraw<'_>],
+        readable: bool,
+        film: Option<film::FilmPass<'_>>,
+    ) -> Result<Arc<wgpu::Texture>, RenderError> {
         self.validate(view.width, view.height)?;
         let map = view.frame_map();
         let mut frame = [0.0_f32; FRAME_BYTES as usize / 4];
@@ -2452,6 +2499,16 @@ impl TiledCompositor {
         if let Some(grain) = view.vignettes.grain_field() {
             frame[GRAIN_AT..GRAIN_AT + image_domain::GRAIN_UNIFORM_LEN]
                 .copy_from_slice(&grain.uniform(view.grain_footprint()));
+        }
+        let before_film = matches!(film, Some(film::FilmPass::Before));
+        let mut film_plane = None;
+        match film {
+            Some(film::FilmPass::Before) => frame[FILM_AT] = 1.0,
+            Some(film::FilmPass::After { uniform, plane }) => {
+                frame[FILM_AT..FILM_AT + FILM_UNIFORM_LEN].copy_from_slice(&uniform);
+                film_plane = Some(plane);
+            }
+            None => {}
         }
         let profile_view = view
             .profile
@@ -2567,11 +2624,17 @@ impl TiledCompositor {
                         profile_view.as_ref().unwrap_or(&self.no_profile),
                     ),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(
+                        film_plane.unwrap_or(&self.no_film),
+                    ),
+                },
             ],
         });
         let mut usage =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        if readable {
+        if readable || before_film {
             usage |= wgpu::TextureUsages::COPY_SRC;
         }
         let output = self.frames.acquire(
@@ -2579,10 +2642,18 @@ impl TiledCompositor {
             TextureKey {
                 width: view.width,
                 height: view.height,
-                format: OUTPUT_FORMAT,
+                format: if before_film {
+                    FILM_INPUT_FORMAT
+                } else {
+                    OUTPUT_FORMAT
+                },
                 usage,
             },
-            "Develop viewport frame",
+            if before_film {
+                "Develop film input"
+            } else {
+                "Develop viewport frame"
+            },
         )?;
         let target = output.create_view(&wgpu::TextureViewDescriptor::default());
         // One submit carries the frame and the stage runs recorded since the
@@ -2590,14 +2661,22 @@ impl TiledCompositor {
         let mut pending = self.pending();
         {
             let [r, g, b, _] = self.letterbox();
-            let letterbox = wgpu::Color {
-                r: f64::from(r) / 255.0,
-                g: f64::from(g) / 255.0,
-                b: f64::from(b) / 255.0,
-                a: 1.0,
+            let clear = if before_film {
+                wgpu::Color::TRANSPARENT
+            } else {
+                wgpu::Color {
+                    r: f64::from(r) / 255.0,
+                    g: f64::from(g) / 255.0,
+                    b: f64::from(b) / 255.0,
+                    a: 1.0,
+                }
             };
-            let mut pass = begin_pass(self.encoder(&mut pending), &target, letterbox);
-            pass.set_pipeline(&self.compose_pipeline);
+            let mut pass = begin_pass(self.encoder(&mut pending), &target, clear);
+            pass.set_pipeline(if before_film {
+                &self.film_pipeline
+            } else {
+                &self.compose_pipeline
+            });
             for (index, (draw, [x, y, width, height])) in planned.iter().enumerate() {
                 let offset = (index * stride) as u32;
                 pass.set_scissor_rect(*x, *y, *width, *height);
@@ -3350,7 +3429,7 @@ pub struct ReferencePlane<'a> {
 /// CPU reference for [`TiledCompositor::compose`], evaluated in f32 on the
 /// same packed f16 data. GPU results agree within one code value.
 pub fn compose_reference(view: &ComposeView, planes: &[ReferencePlane<'_>]) -> Vec<u8> {
-    compose_reference_rows(view, planes, 0..view.height)
+    compose_reference_parallel(view, planes, 1)
 }
 
 /// Rows `rows` of [`compose_reference`].
@@ -3373,48 +3452,11 @@ fn compose_reference_rows(
                 output.extend_from_slice(&pixel);
                 continue;
             }
-            for plane in planes {
-                let placement = plane.placement;
-                let level = placement.level_at(view.screen_to_stored(centre));
-                let [x0, y0, x1, y1] = placement.core;
-                if level.0 < x0 || level.1 < y0 || level.0 >= x1 || level.1 >= y1 {
-                    continue;
-                }
-                let samples = placement.samples(view);
-                let mut sum = [0_f32; 3];
-                let mut count = 0_u32;
-                for j in 0..samples {
-                    for i in 0..samples {
-                        let screen = (
-                            f64::from(x) + (f64::from(i) + 0.5) / f64::from(samples),
-                            f64::from(y) + (f64::from(j) + 0.5) / f64::from(samples),
-                        );
-                        // A warp's samples without a source are skipped.
-                        let Some(stored) = view.screen_to_stored.apply(screen) else {
-                            continue;
-                        };
-                        let value = reference_bilinear(plane, placement.level_at(stored));
-                        for channel in 0..3 {
-                            sum[channel] += value[channel];
-                        }
-                        count += 1;
-                    }
-                }
-                if count == 0 {
-                    sum = reference_bilinear(plane, level);
-                    count = 1;
-                }
-                let mut linear = sum.map(|channel| channel / count as f32);
-                if let Some(m) = plane.correction {
-                    linear = std::array::from_fn(|row| {
-                        m[row * 3] * linear[0]
-                            + m[row * 3 + 1] * linear[1]
-                            + m[row * 3 + 2] * linear[2]
-                    });
-                }
+            if let Some(mut linear) = reference_linear(view, planes, x, y) {
                 let stored = view.screen_to_stored.apply(centre);
                 if let Some(grey) = view.vignettes.preview_grey(stored, centre) {
                     pixel = [quantize(grey), quantize(grey), quantize(grey), 255];
+                    output.extend_from_slice(&pixel);
                     continue;
                 }
                 if let (Some(lens), Some(stored)) = (view.vignettes.lens, stored) {
@@ -3474,9 +3516,15 @@ pub fn compose_reference_parallel(
     planes: &[ReferencePlane<'_>],
     threads: usize,
 ) -> Vec<u8> {
+    if let Some((geometry, renderer)) = film::film_view(view)
+        && let Some(frame) =
+            film::compose_reference_film(view, planes, &geometry, renderer.as_ref(), threads)
+    {
+        return frame;
+    }
     let threads = threads.clamp(1, view.height.max(1) as usize) as u32;
     if threads == 1 {
-        return compose_reference(view, planes);
+        return compose_reference_rows(view, planes, 0..view.height);
     }
     let rows = view.height.div_ceil(threads);
     std::thread::scope(|scope| {
@@ -3493,6 +3541,58 @@ pub fn compose_reference_parallel(
         }
         output
     })
+}
+
+/// The scene-linear pixel the finest plane covering screen pixel `(x, y)`
+/// gives (supersampled as the GPU samples it, with its correction), or
+/// `None` where no plane does.
+fn reference_linear(
+    view: &ComposeView,
+    planes: &[ReferencePlane<'_>],
+    x: u32,
+    y: u32,
+) -> Option<[f32; 3]> {
+    let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+    for plane in planes.iter().rev() {
+        let placement = plane.placement;
+        let level = placement.level_at(view.screen_to_stored(centre));
+        let [x0, y0, x1, y1] = placement.core;
+        if level.0 < x0 || level.1 < y0 || level.0 >= x1 || level.1 >= y1 {
+            continue;
+        }
+        let samples = placement.samples(view);
+        let mut sum = [0_f32; 3];
+        let mut count = 0_u32;
+        for j in 0..samples {
+            for i in 0..samples {
+                let screen = (
+                    f64::from(x) + (f64::from(i) + 0.5) / f64::from(samples),
+                    f64::from(y) + (f64::from(j) + 0.5) / f64::from(samples),
+                );
+                // A warp's samples without a source are skipped.
+                let Some(stored) = view.screen_to_stored.apply(screen) else {
+                    continue;
+                };
+                let value = reference_bilinear(plane, placement.level_at(stored));
+                for channel in 0..3 {
+                    sum[channel] += value[channel];
+                }
+                count += 1;
+            }
+        }
+        if count == 0 {
+            sum = reference_bilinear(plane, level);
+            count = 1;
+        }
+        let linear = sum.map(|channel| channel / count as f32);
+        return Some(match plane.correction {
+            Some(m) => std::array::from_fn(|row| {
+                m[row * 3] * linear[0] + m[row * 3 + 1] * linear[1] + m[row * 3 + 2] * linear[2]
+            }),
+            None => linear,
+        });
+    }
+    None
 }
 
 fn reference_bilinear(plane: &ReferencePlane<'_>, level: (f64, f64)) -> [f32; 3] {

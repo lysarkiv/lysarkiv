@@ -4246,6 +4246,8 @@ dependencies = [
  "camera-profiles",
  "develop-pyramid",
  "develop-settings",
+ "film-gpu",
+ "film-model",
  "image",
  "image-domain",
  "libc",
@@ -4253,7 +4255,9 @@ dependencies = [
  "moxcms",
  "photo-metadata",
  "raw-loader",
+ "sha2",
  "viewport-renderer",
+ "wgpu",
 ]
 
 [[package]]
@@ -4692,6 +4696,7 @@ dependencies = [
 name = "slint-render-bridge"
 version = "0.1.0"
 dependencies = [
+ "pollster",
  "slint",
  "wgpu",
 ]

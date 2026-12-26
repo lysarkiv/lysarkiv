@@ -2737,6 +2737,133 @@ fn a_spot_moved_mid_glide_lands_like_the_jump_and_reruns_only_its_tiles() {
     eased.view.shutdown();
 }
 
+/// A stand-in film (#479) that reads its whole margin: each pixel mixes
+/// the input `reach` pixels away on each side (clamped to the window), and
+/// "grain" hashed from frame positions.
+struct ReachingFilm {
+    reach: usize,
+}
+
+impl viewport_renderer::film::FilmRenderer for ReachingFilm {
+    fn margin(&self, _: u64, _: f64) -> Result<usize, viewport_renderer::film::FilmError> {
+        Ok(self.reach)
+    }
+
+    fn render_cpu(
+        &self,
+        request: &viewport_renderer::film::FilmRequest<'_>,
+    ) -> Result<Vec<f32>, viewport_renderer::film::FilmError> {
+        let (w, h, r) = (
+            request.width as i64,
+            request.height as i64,
+            self.reach as i64,
+        );
+        let at = |x: i64, y: i64, c: usize| {
+            request.input[((y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) * 3) as usize + c]
+        };
+        let mut out = Vec::with_capacity(request.input.len());
+        for y in 0..h {
+            for x in 0..w {
+                let (gx, gy) = (request.origin.0 as i64 + x, request.origin.1 as i64 + y);
+                let grain = ((gx * 7919 + gy * 104_729) % 17) as f32 / 17.0 * 0.04;
+                for c in 0..3 {
+                    let sum = at(x, y, c)
+                        + at(x - r, y, c)
+                        + at(x + r, y, c)
+                        + at(x, y - r, c)
+                        + at(x, y + r, c);
+                    let mean = sum / 5.0;
+                    out.push((mean / (mean + 0.4)).sqrt() + grain);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn render_gpu(
+        &self,
+        _: Option<(&wgpu::Device, &wgpu::Queue)>,
+        request: &viewport_renderer::film::FilmRequest<'_>,
+    ) -> Result<Vec<f32>, viewport_renderer::film::FilmError> {
+        self.render_cpu(request)
+    }
+}
+
+/// Zoomed in with a film look (#479), the film reads its whole margin from
+/// developed tiles, even where it reaches past the visible tiles: no film
+/// input pixel is left black, and a visible pixel comes out the same
+/// wherever the pan puts it, as in a whole-frame render.
+#[test]
+fn a_zoomed_film_reads_its_margin_from_tiles_at_every_pan() {
+    use viewport_renderer::film::install_film_renderer;
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let name = "pentax-k10d-iso100.pef";
+    let mut harness = Harness::open_on(
+        compositor.clone(),
+        name,
+        GPU_CACHE_BYTES,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    // Wider than a tile, so the margin always needs tiles past the
+    // visible ones.
+    install_film_renderer(Some(Arc::new(ReachingFilm { reach: 520 })));
+    harness.first_frame();
+    let edits = EditParameters::with_process(harness.view.process(), ExposureEv::new(0.0).unwrap())
+        .with_film(Some(image_domain::FilmEdit { key: 7 }));
+    harness.set_edits(edits);
+    harness.view.toggle_at((300.0, 500.0));
+    let mut frames = Vec::new();
+    for pan in [(0.0, 0.0), (37.0, 23.0), (-210.0, 140.0)] {
+        harness.view.pan(pan.0, pan.1);
+        let frame = harness.settle();
+        assert_eq!(frame.report.target, LevelKey::FULL);
+        let stats = compositor.film_stats().expect("a film frame");
+        assert_eq!(stats.uncovered, 0, "film input not drawn at pan {pan:?}");
+        let map = harness
+            .view
+            .screen_to_stored()
+            .and_then(|map| map.affine())
+            .expect("an affine view");
+        assert_eq!((map[0], map[3]), (1.0, 1.0), "1:1");
+        frames.push(((map[4], map[5]), harness.pixels(&frame)));
+    }
+    install_film_renderer(None);
+    harness.view.shutdown();
+    let (width, height) = (VIEWPORT.0 as i64, VIEWPORT.1 as i64);
+    let ((ax, ay), first) = &frames[0];
+    for ((bx, by), other) in &frames[1..] {
+        // Screen (x, y) in the first frame shows what (x + dx, y + dy) does
+        // in the other.
+        let (dx, dy) = ((ax - bx) as i64, (ay - by) as i64);
+        assert_eq!(((ax - bx).fract(), (ay - by).fract()), (0.0, 0.0));
+        let mut worst = 0_u8;
+        let mut compared = 0_usize;
+        for y in 0..height {
+            for x in 0..width {
+                let (ox, oy) = (x + dx, y + dy);
+                if !(0..width).contains(&ox) || !(0..height).contains(&oy) {
+                    continue;
+                }
+                let a = ((y * width + x) * 4) as usize;
+                let b = ((oy * width + ox) * 4) as usize;
+                for c in 0..3 {
+                    worst = worst.max(first[a + c].abs_diff(other[b + c]));
+                }
+                compared += 1;
+            }
+        }
+        assert!(compared > 0);
+        assert!(
+            worst <= 1,
+            "a visible pixel changed by {worst} with the pan ({dx}, {dy})"
+        );
+    }
+}
+
 fn write_png(path: &std::path::Path, rgba: &[u8]) {
     let file = std::fs::File::create(path).expect("snapshot file");
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), VIEWPORT.0, VIEWPORT.1);

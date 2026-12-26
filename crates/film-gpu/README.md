@@ -32,10 +32,15 @@ the look's input space in, output space and encoding out.
   repeated renders (slider changes) allocate nothing. `stats()` reports the
   last render's tiles, passes, times and scratch size.
 - **Limits:** with wgpu's default limits (8 storage buffers a stage,
-  128 MiB a binding; what the app's device asks for today) everything
+  128 MiB a binding) everything
   works, but frames over about 30 MP need more tiles. Asking the adapter
   for its own limits (`max_storage_buffer_binding_size`,
-  `max_buffer_size`) lets a 24 MP frame render in one piece.
+  `max_buffer_size`) lets a 24 MP frame render in one piece; the app asks
+  for the biggest buffers every adapter allows (#479).
+- **Windows:** `render_window(input, w, h, origin, opts)` renders a
+  window of a bigger frame (the input already holds its margins) with
+  grain drawn at frame positions, so a preview window matches the same
+  crop of the whole frame (#479).
 - **Errors:** out-of-memory and validation errors from the device come
   back as `GpuError::Device` (not wgpu's default panic), so the caller can
   fall back to the CPU. After an error the scratch buffers are dropped and
