@@ -1,0 +1,248 @@
+use develop_settings::film::{FilmData, FilmLook, FilmStatus};
+use serde_json::{Value, json};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use crate::{AppWindow, Editor, FilmControlRow, FilmPackRow, FilmState};
+
+mod pack;
+mod solve;
+pub mod store;
+
+use store::{Choice, FilmStore};
+
+pub(crate) const MODEL_CREDIT: &str =
+    "film-model is based on spektrafilm by Andrea Volpato (GPL-3.0).";
+
+pub(crate) struct Control {
+    pub range: usize,
+    pub label: &'static str,
+    pub unit: &'static str,
+    pub default: f32,
+    pub print: bool,
+    pub value: fn(&mut FilmLook) -> &mut f32,
+}
+
+pub(crate) const CONTROLS: &[Control] = &[
+    Control {
+        range: 0,
+        label: "Camera exposure",
+        unit: " EV",
+        default: 0.0,
+        print: false,
+        value: |look| &mut look.exposure_ev,
+    },
+    Control {
+        range: 1,
+        label: "Print exposure",
+        unit: " EV",
+        default: 0.0,
+        print: true,
+        value: |look| &mut look.print_exposure_ev,
+    },
+    Control {
+        range: 2,
+        label: "Yellow filter",
+        unit: " CC",
+        default: 0.0,
+        print: true,
+        value: |look| &mut look.filtration_y,
+    },
+    Control {
+        range: 3,
+        label: "Magenta filter",
+        unit: " CC",
+        default: 0.0,
+        print: true,
+        value: |look| &mut look.filtration_m,
+    },
+    Control {
+        range: 7,
+        label: "Grain amount",
+        unit: "%",
+        default: 100.0,
+        print: false,
+        value: |look| &mut look.grain_amount,
+    },
+    Control {
+        range: 8,
+        label: "Grain size",
+        unit: "%",
+        default: 100.0,
+        print: false,
+        value: |look| &mut look.grain_size,
+    },
+    Control {
+        range: 5,
+        label: "Halation",
+        unit: "%",
+        default: 100.0,
+        print: false,
+        value: |look| &mut look.halation,
+    },
+    Control {
+        range: 6,
+        label: "Diffusion",
+        unit: "%",
+        default: 0.0,
+        print: false,
+        value: |look| &mut look.diffusion,
+    },
+];
+
+fn model<T: Clone + 'static>(values: impl IntoIterator<Item = T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(values.into_iter().collect::<Vec<_>>()))
+}
+
+fn selection(
+    choices: &mut Vec<FilmData>,
+    selected: Option<&FilmData>,
+    empty: &str,
+    empty_id: &str,
+) -> i32 {
+    choices.insert(0, FilmData::new(empty_id, empty));
+    let Some(selected) = selected else {
+        return 0;
+    };
+    if let Some(index) = choices
+        .iter()
+        .position(|data| data.sha256 == selected.sha256)
+    {
+        return index as i32;
+    }
+    choices.push(FilmData::new("", format!("Missing: {}", selected.name)));
+    choices.len() as i32 - 1
+}
+
+pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) {
+    let state = app.global::<FilmState>();
+    state.set_has_look(look.is_some());
+    state.set_enabled(look.is_some_and(|look| look.enabled));
+    state.set_stock_card(look.map_or("", |look| look.stock.name.as_str()).into());
+    state.set_paper_card(
+        look.map_or("", |look| {
+            look.paper
+                .as_ref()
+                .map_or("Scan", |paper| paper.name.as_str())
+        })
+        .into(),
+    );
+    state.set_status(
+        look.and_then(|look| store.status(look).message())
+            .unwrap_or_default()
+            .into(),
+    );
+    state.set_look_credit(
+        look.map(|look| store.look_credits(look).join("\n"))
+            .unwrap_or_default()
+            .into(),
+    );
+    let mut stocks = store.choices(Choice::Stock);
+    let mut tables = store.choices(Choice::Table);
+    let mut papers = look
+        .map(|look| store.papers(&look.stock))
+        .unwrap_or_default();
+    state.set_can_choose_paper(look.is_some_and(|look| look.paper.is_some()) || !papers.is_empty());
+    state.set_has_stocks(!stocks.is_empty());
+    state.set_has_tables(!tables.is_empty());
+    let stock_index = selection(&mut stocks, look.map(|look| &look.stock), "Choose film", "");
+    let paper_index = selection(
+        &mut papers,
+        look.and_then(|look| look.paper.as_ref()),
+        "Scan",
+        "scan",
+    );
+    let table_index = selection(
+        &mut tables,
+        look.map(|look| &look.table),
+        "Choose table",
+        "",
+    );
+    state.set_stocks(model(
+        stocks.iter().map(|item| SharedString::from(&item.name)),
+    ));
+    state.set_stock_ids(model(
+        stocks.iter().map(|item| SharedString::from(&item.sha256)),
+    ));
+    state.set_stock_index(stock_index);
+    state.set_papers(model(
+        papers.iter().map(|item| SharedString::from(&item.name)),
+    ));
+    state.set_paper_ids(model(
+        papers.iter().map(|item| SharedString::from(&item.sha256)),
+    ));
+    state.set_paper_index(paper_index);
+    state.set_tables(model(
+        tables.iter().map(|item| SharedString::from(&item.name)),
+    ));
+    state.set_table_ids(model(
+        tables.iter().map(|item| SharedString::from(&item.sha256)),
+    ));
+    state.set_table_index(table_index);
+    state.set_controls(model(look.cloned().into_iter().flat_map(|mut look| {
+        CONTROLS.iter().map(move |control| {
+            let (id, min, max) = FilmLook::RANGES[control.range];
+            FilmControlRow {
+                id: id.into(),
+                label: control.label.into(),
+                unit: control.unit.into(),
+                min,
+                max,
+                default_value: control.default,
+                value: *(control.value)(&mut look),
+                adjustable: !control.print || look.paper.is_some(),
+            }
+        })
+    })));
+}
+
+pub(crate) fn publish(app: &AppWindow, editor: &Editor) {
+    let store = editor.films.borrow();
+    let state = app.global::<FilmState>();
+    state.set_available(store.available());
+    state.set_model_credit(MODEL_CREDIT.into());
+    state.set_packs(model(store.film_credits().into_iter().map(|pack| {
+        FilmPackRow {
+            name: pack.name.into(),
+            id: pack.id.into(),
+            credits: pack.credits.join("\n").into(),
+            file_credits: model(pack.files.into_iter().map(SharedString::from)),
+        }
+    })));
+    sync(
+        app,
+        &store,
+        editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .film
+            .as_ref(),
+    );
+}
+
+pub(crate) fn inspect(editor: &Editor, in_develop: bool) -> Value {
+    let store = editor.films.borrow();
+    let edits = editor.edits.borrow();
+    let look = in_develop
+        .then(|| edits.document().live().adjustments.film.as_ref())
+        .flatten();
+    let status = look.map(|look| store.status(look));
+    json!({
+        "look": look,
+        "status": status.as_ref().map(|status| match status {
+            FilmStatus::Off => "off",
+            FilmStatus::Ready => "ready",
+            FilmStatus::NotAvailable => "not_available",
+            FilmStatus::OtherModel(_) => "other_model",
+            FilmStatus::Missing(_) => "missing",
+        }),
+        "message": status.and_then(|status| status.message()),
+        "stocks": store.choices(Choice::Stock),
+        "papers": look.map(|look| store.papers(&look.stock)),
+        "tables": store.choices(Choice::Table),
+        "credits": look.map(|look| store.look_credits(look)),
+        "packs": store.film_credits(),
+    })
+}

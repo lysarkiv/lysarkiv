@@ -51,6 +51,7 @@ archive, so it survives a relaunch.
 | **Colour** | **Vibrance**, **Saturation**, and the **Mixer** disclosure: the [Colour Mixer](#colour-mixer-and-calibration) (Hue, Saturation and Luminance for eight colour bands). |
 | **Black & White** | The **Black & White** button (or **Photo ▸ Black & White**) converts the photo; a filter menu (Neutral, Red, Orange, Yellow, Green, Blue) sets the mix, and the eight colour sliders fine-tune it. |
 | **LUT** | Applies a `.cube` 3D LUT as a look (collapsed until opened). See [LUTs](luts.md#luts). |
+| **Film** | Chooses a film stock and paper or scan, using installed film packs. See [Film](film.md#film). |
 | **Sharpening** | **Amount**, **Radius**, **Detail**, **Masking**. From process 11, photos shot above ISO 100 are masked by themselves so that flat areas' noise is not sharpened (the mask preview shows it even at Masking 0); Masking can ask for more. |
 | **Noise Reduction** | **Luminance**: **Amount**, **Detail**, **Contrast**; and **Colour**: **Amount**, **Detail**, **Smoothness**, each under its own small heading (process 17; collapsed at first, the heading names what is changed, such as "Luminance 40 · Colour 60"). See **Noise reduction** below. |
 | **Presence** | **Texture** (medium-scale detail: positive brings it out, negative smooths it, e.g. skin) and **Clarity** (large-scale midtone contrast without halos at strong edges). Its **Detail** disclosure adds Texture's **Threshold** and Clarity's **Size**. |

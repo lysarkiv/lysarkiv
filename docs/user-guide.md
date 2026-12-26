@@ -52,6 +52,7 @@ their menus and keys, as JSON.
   - <a name="before-and-after"></a>[Before and after](guide/before-and-after.md#before-and-after)
   - <a name="camera-profiles"></a>[Camera profiles](guide/camera-profiles.md#camera-profiles)
   - <a name="luts"></a>[LUTs](guide/luts.md#luts)
+  - <a name="film"></a>[Film](guide/film.md#film)
   - <a name="tone-curve"></a>[Tone Curve](guide/tone-curve.md#tone-curve)
   - <a name="colour-grading"></a>[Colour Grading](guide/colour-grading.md#colour-grading)
   - <a name="presets"></a>[Presets](guide/presets.md#presets)

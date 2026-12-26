@@ -1211,6 +1211,14 @@ impl EditController {
         })
     }
 
+    pub(crate) fn set_film(
+        &mut self,
+        film: Option<develop_settings::film::FilmLook>,
+        label: &str,
+    ) -> Change {
+        self.record(|document| document.set_film(film, label))
+    }
+
     /// The camera profile (#254); default for none.
     pub fn profile(&self) -> &develop_settings::ProfileAdjustments {
         &self.document.live().adjustments.profile

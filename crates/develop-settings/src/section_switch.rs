@@ -126,7 +126,8 @@ impl Adjustments {
 
     /// Render the defaults for off sections without changing stored edits.
     pub fn for_render(&self) -> Cow<'_, Self> {
-        if self.disabled_sections.is_empty() {
+        let film_off = self.film.as_ref().is_some_and(|film| !film.enabled);
+        if self.disabled_sections.is_empty() && !film_off {
             return Cow::Borrowed(self);
         }
         let mut effective = self.clone();
@@ -134,6 +135,9 @@ impl Adjustments {
             switch.reset(&mut effective);
         }
         effective.disabled_sections.clear();
+        if film_off {
+            effective.film = None;
+        }
         Cow::Owned(effective)
     }
 }

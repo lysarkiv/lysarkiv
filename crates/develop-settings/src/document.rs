@@ -189,6 +189,17 @@ impl EditDocument {
         self.commit(label)
     }
 
+    /// Sets or removes the film recipe as one undoable edit.
+    pub fn set_film(
+        &mut self,
+        film: Option<crate::film::FilmLook>,
+        label: impl Into<String>,
+    ) -> bool {
+        self.live = self.committed.clone();
+        self.live.adjustments.film = film;
+        self.commit(label)
+    }
+
     /// Chooses the camera profile (#254), or none, as one committed step
     /// labelled `label`. Returns `false` when nothing changed.
     pub fn set_profile(&mut self, profile: ProfileAdjustments, label: impl Into<String>) -> bool {

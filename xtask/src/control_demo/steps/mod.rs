@@ -200,6 +200,7 @@ registry! {
         presets_height: ("presets_height", Develop, ["presets-height"]);
         presets_favourites: ("presets_favourites", Develop, ["presets-favourites"]);
         film_look: ("film_look", Develop, ["film-look"]);
+        film_panel: ("film panel", Develop, ["film-panel"]);
         preset_import: ("preset_import", Develop, ["presets-help"]);
         preset_profiles: ("preset profiles", Develop, ["preset-profiles"]);
         looks: ("looks", Develop, ["looks"]);

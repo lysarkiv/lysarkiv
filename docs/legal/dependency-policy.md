@@ -516,6 +516,17 @@ The findings of #336 (`docs/design/film-simulation.md`, section 6), recorded whe
 | Distribution | Keep every upstream licence file unchanged, record changes in `CHANGELOG.txt`, and credit "spektrafilm by Andrea Volpato, https://github.com/andreavolpato/spektrafilm, Licensed CC BY-SA 4.0" (and "Modified by …" when changed) on every copy and in the app's credits; credit Fotufilm, Negs and Athanor the same way. spektrafilm's preamble also asks, beyond the licence: don't use "spektrafilm" or the author's name in product branding without asking (a factual "uses spektrafilm profiles" is welcome), don't sell the LUTs as a pack, don't train commercial AI models on them. Film names only describe stocks: no logos, no suggestion of endorsement. Rendered photos carry no obligation. An exported film LUT would be a direct derivative: CC BY-SA 4.0 with the credit lines in its header |
 | Decision | Conditional. Fine for development and for packs a user installs. Before the app goes public: send the courtesy notes to Andrea Volpato (crate name, the tables' and filter curves' licence, optionally "or later") and Noah Haasis, and confirm the tables' and filter curves' licence (or replace the files) before the starter pack is bundled or any pack is made public |
 
+### Film pack ZIP reader
+
+| Field | Review |
+|---|---|
+| Package/component | `zip` 4.6.1 from [zip-rs](https://github.com/zip-rs/zip2); pinned exactly, only `deflate-flate2` enabled |
+| Purpose | Read locally chosen ZIP packs without a platform unzip tool; installed folders don't need the reader |
+| License and bundled material | MIT; the app bundles no film data |
+| Maintenance and security | Use the upstream issue tracker and RustSec advisories when updating. The app accepts one relative root, regular files only, and bounds entry count and uncompressed size before passing the bytes to the film loader. The reader never extracts a user ZIP to disk |
+| Alternatives and boundary | A system unzip tool would add a platform dependency and duplicate path policy. ZIP handling stays in the desktop film pack reader; no archive handle leaves it |
+| Decision | Use for user-installed film packs only |
+
 ## Updating dependencies
 
 A dependency update should include:

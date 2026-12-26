@@ -8,6 +8,8 @@ Film panel and film store #481.
 **What an edit stores.** `adjustments.film` (`develop_settings::FilmLook`,
 settings schema 29) holds one film look, or nothing:
 
+- `enabled`: `false` when Film is switched off; omitted when on. An off
+  recipe is kept in the edit and excluded from the render settings and key.
 - `model`: the film model the look was made with, the spektrafilm commit
   our port matches and the `film-model` crate's version
   (`{"spektrafilm": "28bf883", "version": "0.1.0"}` today,
@@ -33,6 +35,13 @@ newer build therefore never change an existing photo. The photo keeps
 rendering with the data and model it names, or shows that the data is
 missing.
 
+The store computes a pack's preset pin by hashing `film-pack-v1` and a
+NUL byte, then the raw SHA-256 digests of `pack.toml` and `SOURCES.toml`,
+in that order. The source list records each data file's hash. Resolving
+this pin returns the pack directory; resolving a profile or table pin
+returns that file inside its pack. A table's `.toml` sits beside its
+`.npy` file.
+
 On load a hash must be 64 hex digits (it is lower-cased) and the model
 must name a commit and a version, or the document fails, like a LUT id.
 Names are cut to 256 characters. Settings must be finite and are clamped
@@ -46,6 +55,7 @@ look:
 | Status | When | Message (`FilmStatus::message`) |
 |---|---|---|
 | Ready | The build's film stage renders this model and has every file | none |
+| Off | Film is switched off for this photo | none |
 | Not available | No film stage (a build without the `film` feature) | "Film simulation is not available in this build." |
 | Other model | The stage does not render the model the look names | "This film look was made with another film model (…)." |
 | Missing | Some of the data is not installed | "Kodak Portra 400 is not installed.", naming every missing file |
@@ -54,7 +64,8 @@ Each message ends with "The photo shows without its film look; the film
 settings are kept." In every case but Ready the photo renders without the
 film stage and its settings stay untouched. The build's film stage is
 installed with `develop_settings::film::install_stage`. Nothing installs
-one yet, so every film look is "not available" until #479.
+one yet, so an enabled look is "not available" until #479. The Film panel
+can already tell whether its pinned data is missing from the local store.
 
 The render key adds `film_skipped` (`not_available`, `other_model` or
 `missing`) while a film look does not render. A build that renders it

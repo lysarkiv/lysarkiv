@@ -1,0 +1,238 @@
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use develop_settings::film::FilmLook;
+use slint::ComponentHandle;
+
+use super::develop::{editing, on_editor, when};
+use super::{CommandSpec, ParamKind, ParamSpec, Registry};
+use crate::film::{self, CONTROLS};
+use crate::{AppWindow, Editor, FilmState};
+
+fn current(editor: &Editor) -> Option<FilmLook> {
+    editor
+        .edits
+        .borrow()
+        .document()
+        .committed()
+        .adjustments
+        .film
+        .clone()
+}
+
+fn change(editor: &Editor, look: Option<FilmLook>, label: &str) -> Result<(), String> {
+    let look = look
+        .map(FilmLook::sanitized)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    editor.finish_crop();
+    let change = editor.edits.borrow_mut().set_film(look, label);
+    editor.apply(Ok(change));
+    Ok(())
+}
+
+fn refresh(editor: &Editor, app: &AppWindow) {
+    film::publish(app, editor);
+    if editing(app) {
+        editor.render(app);
+    }
+}
+
+pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
+    for (id, label, help, pack) in [
+        (
+            "film.pack.install",
+            "Add Film Pack…",
+            "Checks and copies a film pack folder or ZIP to the per-user Film store. Without a path, opens a picker.",
+            true,
+        ),
+        (
+            "film.file.add",
+            "Add Film File…",
+            "Checks and copies a profile (.json) or a table (.npy with a matching .toml). Without a path, opens a picker.",
+            false,
+        ),
+    ] {
+        let spec = CommandSpec::new(id, label, help).param(ParamSpec::optional(
+            "path",
+            ParamKind::Text,
+            "The film data to install.",
+        ));
+        let spec = if pack {
+            spec.param(ParamSpec::optional(
+                "folder",
+                ParamKind::Bool,
+                "Open a folder picker instead of a ZIP picker. Ignored with path.",
+            ))
+        } else {
+            spec
+        };
+        let weak_editor = Rc::downgrade(editor);
+        registry.register(
+            spec,
+            when(app, |app| app.global::<FilmState>().get_available()),
+            move |_, params: &super::Params| {
+                let Some(editor) = weak_editor.upgrade() else {
+                    return Ok(());
+                };
+                let Some(app) = editor.app.upgrade() else {
+                    return Ok(());
+                };
+                let path = params.text("path").map(PathBuf::from);
+                let folder = params.bool("folder").unwrap_or(false);
+                crate::library::picker::run(&app, {
+                    let weak_app = app.as_weak();
+                    async move {
+                        let path = match path {
+                            Some(path) => Some(path),
+                            None if folder => crate::library::picker::pick_folder().await?,
+                            None => crate::library::picker::pick_film_file(pack).await?,
+                        };
+                        if let Some(path) = path {
+                            let result = if pack {
+                                editor.films.borrow().install(&path)
+                            } else {
+                                editor.films.borrow().add_file(&path)
+                            };
+                            result.map_err(|error| format!("Could not add film data: {error}"))?;
+                            if let Some(app) = weak_app.upgrade() {
+                                refresh(&editor, &app);
+                            }
+                        }
+                        Ok(())
+                    }
+                })
+            },
+        );
+    }
+
+    registry.register(
+        CommandSpec::new(
+            "film.pack.remove",
+            "Remove Film Data",
+            "Removes an installed pack or file without changing photos that refer to it.",
+        )
+        .param(ParamSpec::required(
+            "id",
+            ParamKind::Text,
+            "The pack id from ui.inspect film.packs.",
+        )),
+        when(app, |app| app.global::<FilmState>().get_available()),
+        on_editor(editor, |editor, params| {
+            let id = params.text("id").ok_or("Choose the film data to remove.")?;
+            let result = editor.films.borrow().remove(id);
+            if let Some(app) = editor.app.upgrade() {
+                refresh(editor, &app);
+            }
+            result.map_err(|error| error.to_string())
+        }),
+    );
+    registry.register(
+        CommandSpec::new("develop.film.stock", "Choose Film Stock", "Chooses a stock, its normal spectral table and its usual paper if installed. Positive slide film starts in Scan.")
+            .param(ParamSpec::required("sha256", ParamKind::Text, "Stock SHA-256 from ui.inspect film.stocks.")),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let hash = params.text("sha256").ok_or("Choose a film stock.")?;
+            let old = current(editor);
+            if old.as_ref().is_some_and(|look| look.stock.sha256 == hash) {
+                return Ok(());
+            }
+            let look = editor.films.borrow().new_look(hash).map_err(|error| error.to_string())?;
+            change(editor, Some(look), "Choose film stock")
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.film.paper",
+            "Choose Film Output",
+            "Chooses Print on an installed paper, or Scan.",
+        )
+        .param(ParamSpec::required(
+            "sha256",
+            ParamKind::Text,
+            "Paper SHA-256 from ui.inspect film.papers, or \"scan\".",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let mut look = current(editor).ok_or("Choose a film stock first.")?;
+            let id = params.text("sha256").ok_or("Choose a paper or Scan.")?;
+            editor
+                .films
+                .borrow()
+                .set_paper(&mut look, (id != "scan").then_some(id))
+                .map_err(|error| error.to_string())?;
+            change(editor, Some(look), "Choose film output")
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.film.table",
+            "Choose Spectral Table",
+            "Chooses the table that turns the photo's colours into spectra.",
+        )
+        .param(ParamSpec::required(
+            "sha256",
+            ParamKind::Text,
+            "Table SHA-256 from ui.inspect film.tables.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let mut look = current(editor).ok_or("Choose a film stock first.")?;
+            let hash = params.text("sha256").ok_or("Choose a spectral table.")?;
+            editor
+                .films
+                .borrow()
+                .set_table(&mut look, hash)
+                .map_err(|error| error.to_string())?;
+            change(editor, Some(look), "Choose film table")
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
+            "develop.film.enable",
+            "Toggle Film",
+            "Turns the current film look on or off, keeping its settings.",
+        )
+        .param(ParamSpec::required(
+            "enabled",
+            ParamKind::Bool,
+            "Whether to apply the look.",
+        )),
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let mut look = current(editor).ok_or("Choose a film stock first.")?;
+            look.enabled = params
+                .bool("enabled")
+                .ok_or("Choose whether to turn Film on or off.")?;
+            let label = if look.enabled {
+                "Turn on Film"
+            } else {
+                "Turn off Film"
+            };
+            change(editor, Some(look), label)
+        }),
+    );
+    let spec = CONTROLS.iter().fold(
+        CommandSpec::new("develop.film.set", "Adjust Film", "Changes one or more film controls in a single undo step. Print controls apply only with paper selected. Diffusion is saved but has no effect until the film model has a diffusion filter."),
+        |spec, control| {
+            let (id, min, max) = FilmLook::RANGES[control.range];
+            spec.param(ParamSpec::optional(id, ParamKind::Number { min: min.into(), max: max.into() }, control.label))
+        },
+    );
+    registry.register(
+        spec,
+        when(app, editing),
+        on_editor(editor, |editor, params| {
+            let mut look = current(editor).ok_or("Choose a film stock first.")?;
+            for control in CONTROLS {
+                if let Some(value) = params.number(FilmLook::RANGES[control.range].0) {
+                    if control.print && look.paper.is_none() {
+                        return Err("Choose a paper to change print controls.".to_owned());
+                    }
+                    *(control.value)(&mut look) = value as f32;
+                }
+            }
+            change(editor, Some(look), "Adjust Film")
+        }),
+    );
+}

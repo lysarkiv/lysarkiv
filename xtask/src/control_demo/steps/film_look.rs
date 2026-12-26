@@ -6,8 +6,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 }
 
 /// A film look (#478) is a group of its own: Copy Settings and Save
-/// Preset list Film, ticked by default like the LUT. There is no Film
-/// panel yet (#481), so the open photo has no film look to show.
+/// Preset list Film, ticked by default like the LUT.
 fn film_look(client: &mut Client) -> Result<(), Box<dyn Error>> {
     const FILM: &str = "settings.group.film";
     client.execute("settings.copy", json!({}))?;
