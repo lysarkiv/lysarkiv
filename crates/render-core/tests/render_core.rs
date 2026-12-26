@@ -3398,75 +3398,76 @@ fn a_pef_and_raf_render_with_tungsten_and_exposure_edits() {
             "{name}: balancing for a warmer light renders cooler"
         );
     }
+}
 
-    #[test]
-    fn a_linear_mask_darkens_or_warms_only_the_selected_area() {
-        use develop_settings::{Mask, MaskEdits, MaskMode, MaskPoint, MaskShape};
+#[test]
+fn a_linear_mask_darkens_or_warms_only_the_selected_area() {
+    use develop_settings::{Mask, MaskEdits, MaskMode, MaskPoint, MaskShape};
 
-        let Some(path) = fixture(PEF) else { return };
-        let render = |mask: Option<Mask>| {
-            let mut settings = DevelopSettings::default();
-            settings.adjustments.masks.extend(mask);
-            render_ok(
-                &path,
-                &RenderRequest {
-                    long_edge: Some(240),
-                    ..RenderRequest::for_settings(&settings).unwrap()
-                },
-            )
-        };
-        let linear = |edits| Mask {
-            edits,
-            ..Mask::new(
-                "Sky",
-                MaskShape::Linear {
-                    start: MaskPoint::new(0.5, 0.0),
-                    end: MaskPoint::new(0.5, 0.5),
-                },
-            )
-        };
-        let mut darkening = linear(MaskEdits {
-            exposure: -2.0,
-            ..MaskEdits::default()
-        });
-        let plain = render(None);
-        let dark = render(Some(darkening.clone()));
-        assert!(darkening.add_component(
-            MaskMode::Intersect,
-            MaskShape::Luminance {
-                low: 50.0,
-                high: 100.0,
-                feather: 20.0,
-            }
-        ));
-        let narrowed = render(Some(darkening));
-        let warm = render(Some(linear(MaskEdits {
-            temperature: 100.0,
-            ..MaskEdits::default()
-        })));
-        let width = plain.dimensions.width() as usize;
-        let bottom = plain.dimensions.height() as usize * 3 / 4 * width * 3;
-        let channels = |rendered: &Rendered| {
-            rendered.rgb[width * 3..width * 6]
-                .chunks_exact(3)
-                .fold([0.0; 3], |[r, g, b], p| {
-                    [
-                        r + f64::from(p[0]),
-                        g + f64::from(p[1]),
-                        b + f64::from(p[2]),
-                    ]
-                })
-                .map(|sum| sum / width as f64)
-        };
-        let mean = |rendered: &Rendered| channels(rendered).iter().sum::<f64>() / 3.0;
-        assert!(mean(&dark) + 10.0 < mean(&plain));
-        assert!(mean(&dark) < mean(&narrowed) && mean(&narrowed) <= mean(&plain));
-        let [r, g, b] = channels(&plain);
-        let [warm_r, warm_g, warm_b] = channels(&warm);
-        assert!(warm_r - warm_b > r - b + 8.0);
-        assert!((warm_g - g).abs() < 8.0);
-        for masked in [dark, narrowed, warm] {
-            assert_eq!(masked.rgb[bottom..], plain.rgb[bottom..]);
+    let _guard = one_heavy_test_at_a_time();
+    let Some(path) = fixture(PEF) else { return };
+    let render = |mask: Option<Mask>| {
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.masks.extend(mask);
+        render_ok(
+            &path,
+            &RenderRequest {
+                long_edge: Some(240),
+                ..RenderRequest::for_settings(&settings).unwrap()
+            },
+        )
+    };
+    let linear = |edits| Mask {
+        edits,
+        ..Mask::new(
+            "Sky",
+            MaskShape::Linear {
+                start: MaskPoint::new(0.5, 0.0),
+                end: MaskPoint::new(0.5, 0.5),
+            },
+        )
+    };
+    let mut darkening = linear(MaskEdits {
+        exposure: -2.0,
+        ..MaskEdits::default()
+    });
+    let plain = render(None);
+    let dark = render(Some(darkening.clone()));
+    assert!(darkening.add_component(
+        MaskMode::Intersect,
+        MaskShape::Luminance {
+            low: 50.0,
+            high: 100.0,
+            feather: 20.0,
         }
+    ));
+    let narrowed = render(Some(darkening));
+    let warm = render(Some(linear(MaskEdits {
+        temperature: 100.0,
+        ..MaskEdits::default()
+    })));
+    let width = plain.dimensions.width() as usize;
+    let bottom = plain.dimensions.height() as usize * 3 / 4 * width * 3;
+    let channels = |rendered: &Rendered| {
+        rendered.rgb[width * 3..width * 6]
+            .chunks_exact(3)
+            .fold([0.0; 3], |[r, g, b], p| {
+                [
+                    r + f64::from(p[0]),
+                    g + f64::from(p[1]),
+                    b + f64::from(p[2]),
+                ]
+            })
+            .map(|sum| sum / width as f64)
+    };
+    let mean = |rendered: &Rendered| channels(rendered).iter().sum::<f64>() / 3.0;
+    assert!(mean(&dark) + 10.0 < mean(&plain));
+    assert!(mean(&dark) < mean(&narrowed) && mean(&narrowed) <= mean(&plain));
+    let [r, g, b] = channels(&plain);
+    let [warm_r, warm_g, warm_b] = channels(&warm);
+    assert!(warm_r - warm_b > r - b + 8.0);
+    assert!((warm_g - g).abs() < 8.0);
+    for masked in [dark, narrowed, warm] {
+        assert_eq!(masked.rgb[bottom..], plain.rgb[bottom..]);
     }
 }
