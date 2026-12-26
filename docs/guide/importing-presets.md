@@ -83,13 +83,6 @@ cannot be written), a red banner at the bottom of the window says why,
 in the Library and in Develop alike, until you dismiss it (**×**) or the
 next preset action works. The log has it too.
 
-From the command line, `pwl presets import <file or folder> --dry-run`
-prints a review without changing profile references, and without
-`--dry-run` imports the presets
-(`--group NAME`, `--to FOLDER`, `--verbose` for every field); see
-[Command line](help-and-the-command-line.md#command-line) and
-[`apps/render-cli`](../../apps/render-cli/README.md).
-
 #### Import from Lightroom / Camera Raw
 
 **File › Import from Lightroom / Camera Raw…** brings over everything you

@@ -58,12 +58,8 @@ The bundle uses the Lysarkiv icon, built from
 when packaging. It is unsigned and for local use; launched from Finder it opens the
 Library (**File ▸ Import Photos…**, Shift-Cmd-I). Without `--catalog` the archive is
 `~/Library/Application Support/Lysarkiv/catalog.sqlite3`.
-The bundle also holds the command line tool, `pwl`, in
-`Contents/MacOS/pwl` (**Help ▸ Command Line Tool…** links it into
-`~/.local/bin`), and the User Guide for offline reading (**Help ▸ Photo
-Workflow Lab User Guide**).
-See [Development](docs/development.md) for tests, the app bundle,
-benchmarks and the headless `pwl` renderer.
+The bundle includes the offline guide (**Help ▸ Lysarkiv User Guide**).
+See [Development](docs/development.md) for tests, bundling and benchmarks.
 
 ## The workflow
 

@@ -477,9 +477,6 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
                     "--package",
                     PACKAGE,
                 ])
-                // pwl too, beside the app as in the bundle, for Help ▸
-                // Command Line Tool… (#255).
-                .args(["--package", "photo-workflow-render-cli"])
                 .status()?;
             if status.success() {
                 Ok(())

@@ -1,5 +1,7 @@
 ### DNG rendering, process 14 (#284)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Apple ProRAW records how Apple renders it: a `ProfileGainTableMap` (a
 local tone map, DNG 1.6, or `ProfileGainTableMap2` in IFD0, DNG 1.7) and
 an embedded camera profile with a `ProfileToneCurve`. #279 developed the

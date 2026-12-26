@@ -45,7 +45,7 @@ png.workspace = true
 # The open photo's decoded mosaic, handed from Develop to the Library's
 # thumbnail renderer (#108).
 raw-loader = { path = "../../crates/raw-loader" }
-# File > Export… (#62) renders through the same core as `pwl export`.
+# Shared final rendering and JPEG export (#62).
 render-core = { path = "../../crates/render-core" }
 # Command params and the command list (#32), already used by develop-settings.
 serde.workspace = true

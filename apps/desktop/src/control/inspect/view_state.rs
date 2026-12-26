@@ -38,9 +38,7 @@ pub(in crate::control) fn add(inspected: &mut Value, host: &Host, app: &AppWindo
             },
         }),
     );
-    // The Help menu (#255): the guide's pages, the bundled pwl, the
-    // Command Line Tool dialog and the last page opened; and the
-    // problem banner's message, or null.
+    // The guide's pages and the last page opened from Help.
     inspected["help"] = crate::help::inspect(app);
     inspected["settings"] = crate::preferences::inspect();
     inspected["catalog"] = crate::catalogs::inspect(app);

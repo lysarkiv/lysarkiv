@@ -1,5 +1,7 @@
 ### Lens profile corrections (#92)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Fujifilm RAFs record the lens's geometric distortion next to its vignetting
 profile (`GeometricDistortionParams`, parsed by #84's bounded FujiIFD
 reader). Process 7 corrects it as a geometry warp, in the *corrected* frame

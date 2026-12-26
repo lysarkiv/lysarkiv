@@ -9,8 +9,8 @@
 //! catalog import reads a photo's develop settings through it too
 //! ([`read_develop_text`]).
 //!
-//! The desktop app's Import Presets… and the `pwl presets import` command
-//! both use [`plan`] (the dry run) then [`apply`]. A file's format is read
+//! The desktop app's Import Presets… uses [`plan`] (the review) then
+//! [`apply`]. A file's format is read
 //! from its content, not its extension (#255), and Lysarkiv's own presets are
 //! planned alongside Lightroom's ([`read_preset`]).
 

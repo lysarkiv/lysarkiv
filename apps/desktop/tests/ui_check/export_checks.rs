@@ -93,6 +93,32 @@ pub(super) fn export_dialog_validates_exports_in_the_background_and_remembers() 
     assert!(left_out.is_empty(), "{left_out:?}");
     let exposures: Vec<f32> = jobs.iter().map(|job| job.edits.exposure.stops()).collect();
     assert_eq!(exposures, [1.0, 0.0, 0.0]);
+
+    // The Library export reads the current named version without changing it.
+    {
+        let mut edits = catalog_sqlite::EditCatalog::open(&catalog).unwrap();
+        let photo = edits.photo_for_source(&sources[0]).unwrap();
+        let original = edits.current_version(&photo).unwrap();
+        let mut archive = catalog_sqlite::Library::open(&catalog).unwrap();
+        let bright = archive
+            .create_version(&original.id, Some("Bright"))
+            .unwrap()
+            .version;
+        let mut document = edits.load_version(&bright.id).unwrap();
+        let exposure = develop_settings::control(ControlId::EXPOSURE.as_str()).unwrap();
+        document.preview(exposure, 2.0).unwrap();
+        assert!(document.commit_control(exposure));
+        edits.save_version(&bright.id, &document).unwrap();
+
+        let (jobs, left_out) = export::jobs(&ui.app, &library, &ui.editor);
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert_eq!(jobs[0].version.as_deref(), Some("Bright"));
+        assert_eq!(jobs[0].edits.exposure.stops(), 2.0);
+        assert_eq!(edits.current_version(&photo).unwrap().id, bright.id);
+        assert_eq!(edits.load_version(&bright.id).unwrap(), document);
+        archive.make_current(&original.id).unwrap();
+    }
+
     ui.shortcut(&[Key::Control, Key::Shift], 'E');
     ui.render();
     assert!(state.get_dialog_open());

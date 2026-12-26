@@ -344,6 +344,9 @@ handlers, including when started by a Slint timer.
 
 ### Headless render CLI dependency review
 
+Historical review: the CLI was removed in #503 at the Lysarkiv rename.
+The desktop control channel still uses `png` for screenshots.
+
 | Field | Review |
 |---|---|
 | Package/component | Exact workspace requirement `png` 0.18.1, plus project path dependencies `develop-settings`, `raw-loader` (rawler 0.7.2) and `render-core`. `render-core` (#62) depends on the project crates `develop-pyramid`, `develop-settings`, `image-domain`, `raw-loader` and `viewport-renderer` (wgpu 30.0.2 graph, compiled but unused at run time: only its CPU operators are called), and for export on `image` and `moxcms` (see the JPEG export review) |

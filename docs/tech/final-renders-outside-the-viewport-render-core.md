@@ -1,9 +1,8 @@
 ### Final renders outside the viewport: render-core (#62)
 
 `crates/render-core` is the one RAW + develop settings → output pixels path
-for everything that is not the interactive viewport: `pwl render`, and JPEG
-export from the CLI (`pwl export`) and the desktop app's File ▸ Export…
-(#62). Its entry point is
+for final JPEG exports from the desktop app's **File ▸ Export…** (#62).
+The former `pwl` tool also used it. Its entry point is
 
 ```rust
 render_core::render_with(path: &Path, request: &RenderRequest, control: &RenderControl)
@@ -38,7 +37,7 @@ operators as the viewport reference:
 
 A new setting therefore lands by extending `EditParameters`, assigning it a
 stage in `StageParams::from_edits` and implementing its operator once in the
-shared crate; the export, `pwl render`, the Develop view and the CPU reference
+shared crate; the export, the Develop view and the CPU reference
 then all apply it. `crates/render-core/tests/render_core.rs` pins a 1:1
 render to `render_reference` for every process version.
 
@@ -51,7 +50,7 @@ kernel's reach, is in. No whole-frame floating-point RGB exists; a full-size GFX
 8-core M2, against 1.6 GB and 16 s for the previous whole-frame CLI path.
 
 `render_core::export` encodes that render and nothing else, so an export
-equals `pwl render` for the same settings and size (pinned by
+matches a direct render for the same settings and size (pinned by
 `crates/render-core/tests/export.rs`): `image`'s baseline JPEG encoder at
 4:4:4 with the chosen quality (default 90), an sRGB IEC 61966-2-1 ICC profile
 built in code by `moxcms`. `MetadataMode` selects what to embed: full Exif,
@@ -90,8 +89,7 @@ under the destination as needed and applies the overwrite policy to the
 full path. A batch never replaces or skips against its own output, even
 under another name for the same file (`Trip/P.jpg` and `trip/P.jpg` on
 case-insensitive APFS): it keeps each written file's device and inode and
-numbers around a match. The CLI's `pwl export --name` takes the same
-templates.
+numbers around a match.
 
 The desktop app's export profiles (`apps/desktop/src/export/profiles.rs`)
 are app-wide: `Export Profiles.json` in the per-user data folder (next to
@@ -151,6 +149,4 @@ Standard). The dialog's line under the profile sums the chosen profile
 up, e.g. "2000 px, JPEG 90, Sharpen for Screen (Standard)"; `ui.inspect`'s
 `export` has `sharpen` and `profile_summary`, and `export.start` and the
 profile commands take `sharpen`, `sharpen_level`, `sharpen_amount`,
-`sharpen_radius` and `sharpen_threshold`. `pwl export` takes
-`--output-sharpen off|low|standard|high` and
-`--output-sharpen-amount/-radius/-threshold`.
+`sharpen_radius` and `sharpen_threshold`.

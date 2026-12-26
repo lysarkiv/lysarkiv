@@ -1,5 +1,7 @@
 ### LUTs (#81)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 A photo can carry one 3D LUT (a "look"), read from an Adobe/Resolve
 `.cube` file and applied last, in the final pass. `image_domain::lut` is
 the model: the parser (`Lut3d::parse_cube`), tetrahedral interpolation

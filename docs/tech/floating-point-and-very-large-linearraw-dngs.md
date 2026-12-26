@@ -1,5 +1,7 @@
 ### Floating-point and very large LinearRaw DNGs (#285)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 #279 left two kinds of LinearRaw DNG unsupported: float samples (HDR
 merges) and frames over rawler 0.7's allocation limits (500 million
 samples, 50,000 a side). The second is the case that matters: about 200 of

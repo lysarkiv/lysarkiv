@@ -1,5 +1,7 @@
 ### Colour Mixer and Calibration (#249)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Two colour stages to match Lightroom and VSCO looks, both in the final
 pass on exposed scene-linear RGB (linear sRGB primaries, D65), before the
 tone controls:

@@ -1,5 +1,7 @@
 # Design proposal: presets and camera recipes (#188)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 **Status:** approved after Thomas's review on 2026-11-21. Step 1 (the
 model, the per-user storage with its LUT shelf, and the `develop.preset.*`
 commands) and step 2 (the Presets section in Develop, the Save dialog and

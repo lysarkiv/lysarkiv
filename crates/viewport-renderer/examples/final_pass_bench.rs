@@ -2,7 +2,7 @@
 //! synthetic scene and edit (the latest process, so with its tone curve),
 //! once without a LUT and once with a generated LUT of 33 and 65 points on
 //! the Display (sRGB) and F-Log2 inputs, at full strength. One thread, so
-//! the numbers are per core; export, `pwl render` and previews spread the
+//! the numbers are per core; export and previews spread the
 //! pass over every core. Prints, per case, the median nanoseconds per
 //! pixel, the extra cost over no LUT, and an FNV-1a hash of the output
 //! bytes, so a change to the LUT path can show its bytes are unchanged.

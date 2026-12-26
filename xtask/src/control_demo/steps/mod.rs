@@ -208,7 +208,6 @@ registry! {
         preset_profiles: ("preset profiles", Develop, ["preset-profiles"]);
         looks: ("looks", Develop, ["looks"]);
         preset_formats: ("preset_formats", Develop, ["presets-help"]);
-        help_menu: ("help_menu", Develop, ["presets-help"]);
         clipping: ("clipping", Develop, []);
         spots: ("spots", Develop, []);
         masks: ("masks", Develop, []);

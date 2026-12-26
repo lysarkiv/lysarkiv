@@ -1,5 +1,7 @@
 ### Texture and Clarity (#128)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Built as recommended above. Detail ▸ **Presence** holds two sliders,
 −100 to 100, under their own heading below Sharpening. Both are terms of
 `SpatialLook` (`Texture`, `Clarity`; `SpatialLook::with_presence`), with a

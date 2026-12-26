@@ -1,5 +1,7 @@
 # Viability Checkpoint and Next Milestones
 
+This checkpoint predates the Lysarkiv name and the removal of `pwl` (#503).
+
 ## Decision
 
 As of 2026-08-19, the initial technical viability work supports a

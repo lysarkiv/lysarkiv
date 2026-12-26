@@ -641,7 +641,7 @@ fn iptc_only(jpeg: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The export renders exactly what `pwl render` renders for the same
+/// The export matches the direct render for the same
 /// settings and size; the JPEG is that render, lossily encoded.
 #[test]
 fn export_pixels_are_the_render_pixels() {

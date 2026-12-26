@@ -1,5 +1,7 @@
 ### Perspective and lens distortion (#121)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Vertical and Horizontal (keystone) perspective and a manual Distortion
 (barrel/pincushion) slider extend the geometry above from an affine map to
 one *inverse* map, output → source, that every consumer samples through:

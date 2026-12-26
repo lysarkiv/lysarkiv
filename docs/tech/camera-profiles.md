@@ -1,5 +1,7 @@
 ### Camera profiles (#254)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 A camera profile is the colour rendering Lightroom and Camera Raw start
 from: Adobe Standard, the camera-matching ones (Camera PROVIA/STANDARD …)
 and third-party packs such as VSCO's. They are DNG camera profiles,

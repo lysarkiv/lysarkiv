@@ -1,5 +1,7 @@
 ### Masked local adjustments (#198)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Step 1 of [the local adjustments design](../design/local-adjustments.md): the
 engine and the schema, without the Masks tool (step 2). A mask is a weight
 from 0 to 1 at every point plus five edits that apply in proportion to it.

@@ -1,15 +1,11 @@
 ### Importing Lightroom presets (#175, step 1)
 
-Lightroom Classic and Camera Raw develop presets become normal PWL
+Lightroom Classic and Camera Raw develop presets become normal Lysarkiv
 presets (#175's path 2; the camera profiles of path 1 and the look
 builder are later steps). The conversion is the library crate
-`crates/preset-import`, with two front doors that share it: the desktop
-app's **Import Lightroom Presets…** (`apps/desktop/src/presets/import.rs`,
-`ui/preset-import.slint`) and the CLI's `pwl presets import <path>
-[--dry-run] [--group NAME] [--to FOLDER] [--verbose]`
-(`apps/render-cli`). The CLI is the batch converter Thomas asked about,
-so no separate binary has to be kept in step with settings versions:
-both are built from the same `develop-settings`.
+`crates/preset-import`, used by the desktop's **Import Presets…**
+(`apps/desktop/src/presets/import.rs`, `ui/preset-import.slint`). The
+former `pwl` importer used the same library and was removed in #503.
 
 **Reading, never running.** An `.lrtemplate` is a Lua table
 (`s = { id = …, internalName = …, title = …, type = "Develop", value = {

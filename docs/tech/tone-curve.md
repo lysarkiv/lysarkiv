@@ -1,5 +1,7 @@
 ### Tone Curve (#248)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Lightroom's Tone Curve, so a Lightroom or VSCO preset's curves can be typed
 in as they are: a parametric curve (four region amounts and three splits),
 a master point curve ("RGB") and a point curve per channel.

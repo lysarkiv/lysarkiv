@@ -49,10 +49,3 @@ cameras that have a profile of the same name. A Lightroom preset's or
 catalog's **CameraProfile** maps here too, and an Adobe **Look** (such
 as Adobe Color) is kept by name; other creative profiles and Lightroom's
 `.xmp` camera profiles are not supported yet.
-
-From the command line, `pwl render --profile "Adobe Standard"` (or a
-`.dcp` path; `pwl export` takes the same) chooses one. `--profile
-embedded` chooses a DNG's embedded profile and `--profile none` (or
-`off`) chooses **None**, Lysarkiv's own colour even for a DNG that embeds a
-profile. `--camera-profiles DIRS` reads profiles from other folders.
-Both warn for a photo whose camera has no such profile.

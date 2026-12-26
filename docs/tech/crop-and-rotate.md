@@ -1,5 +1,7 @@
 ### Crop and rotate (#61)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 `adjustments.geometry` (`image_domain::Geometry`) frames the developed photo
 without touching a pixel of the develop: an optional crop
 (`image_domain::CropRect`), a straighten angle within ±45° (positive turns

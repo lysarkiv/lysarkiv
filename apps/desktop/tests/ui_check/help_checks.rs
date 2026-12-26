@@ -1,6 +1,4 @@
-//! The Help menu (#255) on the real window: the User Guide and Keyboard
-//! Shortcuts (recorded, never opened under the checks) and the Command
-//! Line Tool dialog, labelled and inside a 13" screen.
+//! Offline Help and keyboard focus after closing preset import.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -9,13 +7,12 @@ use serde_json::{Value, json};
 use slint::ComponentHandle;
 use slint::platform::Key;
 
-use super::{HEIGHT, Harness, WIDTH, grid_ids, three_fixtures, wait_for_grid};
-use crate::control::widgets;
+use super::{Harness, grid_ids, three_fixtures, wait_for_grid};
 use crate::library;
-use crate::{HelpState, PresetImportState, install_library};
+use crate::{PresetImportState, install_library};
 
 #[test]
-fn the_help_menu_opens_the_guide_and_the_command_line_tool() {
+fn the_help_menu_opens_the_guide_and_shortcuts() {
     let workspace = std::env::temp_dir().join(format!("pwl255-help-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -24,7 +21,7 @@ fn the_help_menu_opens_the_guide_and_the_command_line_tool() {
         catalog: catalog.clone(),
         cache_dir: workspace.join("cache"),
     };
-    let mut ui = Harness::start(&catalog);
+    let ui = Harness::start(&catalog);
     let library = super::test_library(&ui, paths);
     library.borrow_mut().set_caps_lock_probe(|| false);
     let installed = install_library(&ui.app, &library, &ui.editor);
@@ -42,60 +39,17 @@ fn the_help_menu_opens_the_guide_and_the_command_line_tool() {
         "{opened}"
     );
     run("help.shortcuts").expect("the shortcuts");
-
-    // The dialog: where pwl is (this test binary has none beside it),
-    // the link Install makes, and Close.
-    run("help.cli").expect("the dialog");
-    let app = ui.app.clone_strong();
-    let state = app.global::<HelpState>();
-    assert!(state.get_cli_open());
-    let report = inspect(&ui);
-    assert_eq!(report["cli"]["open"], true);
-    assert!(
-        report["cli"]["link"]
-            .as_str()
-            .is_some_and(|link| link.ends_with(".local/bin/pwl")),
-        "{report:#}"
-    );
-    ui.render();
-    ui.snapshot("help-cli");
-    let problems = widgets::unlabelled(&ui.app);
-    assert!(problems.is_empty(), "{problems:#?}");
-    let inside = |ui: &Harness, width: f32, height: f32| {
-        for id in ["help.cli.dialog", "help.cli.install", "help.cli.close"] {
-            let (x, y, w, h) = widgets::find(&ui.app, id).expect(id).rect();
-            assert!(
-                x >= 0.0 && y >= 0.0 && x + w <= width + 0.5 && y + h <= height + 0.5,
-                "{id} at {x} {y} {w} {h} is outside {width}x{height}"
-            );
-        }
-    };
-    inside(&ui, WIDTH as f32, HEIGHT as f32);
-    ui.app
-        .window()
-        .set_size(slint::LogicalSize::new(1440.0, 891.0));
-    inside(&ui, 1440.0, 891.0);
-    ui.app
-        .window()
-        .set_size(slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32));
-    ui.render();
-    if report["pwl"].is_null() {
-        assert!(widgets::find(&ui.app, "help.cli.missing").is_ok());
-        assert!(run("help.cli.install").is_err(), "no pwl to link");
-    }
-    run("help.cli.close").expect("close");
-    assert!(!state.get_cli_open());
+    assert_eq!(inspect(&ui)["last_opened"], opened);
 
     drop(installed);
     library.borrow_mut().shutdown();
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Closing the Command Line Tool dialog or the preset import review gives
-/// the keyboard back to the grid: an arrow moves the selection at once,
+/// Closing the preset import review gives the keyboard back for an arrow key,
 /// without a click first.
 #[test]
-fn closing_the_help_dialogs_gives_the_keyboard_back() {
+fn closing_the_preset_import_review_gives_the_keyboard_back() {
     let fixtures = three_fixtures();
     let presets =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/preset-import/tests/fixtures");
@@ -118,7 +72,6 @@ fn closing_the_help_dialogs_gives_the_keyboard_back() {
     let commands = Rc::clone(&ui.editor.commands);
     let run = |id: &str, params: Value| commands.execute(id, &params);
     let app = ui.app.clone_strong();
-    let help = app.global::<HelpState>();
     let review = app.global::<PresetImportState>();
 
     run("library.open_folder", json!({ "path": fixtures })).expect("open folder");
@@ -129,23 +82,6 @@ fn closing_the_help_dialogs_gives_the_keyboard_back() {
     ui.press_key(Key::Home);
     assert_eq!(selected().as_ref(), Some(&ids[0]));
 
-    // Esc in the dialog closes it; the next arrow is the grid's.
-    run("help.cli", Value::Null).expect("the dialog");
-    ui.render();
-    ui.press_key(Key::Escape);
-    assert!(!help.get_cli_open(), "Esc closes the dialog");
-    ui.render();
-    ui.press_key(Key::RightArrow);
-    assert_eq!(selected().as_ref(), Some(&ids[1]), "the arrow after Esc");
-
-    // Close (the button's command) too.
-    run("help.cli", Value::Null).expect("the dialog again");
-    ui.render();
-    run("help.cli.close", Value::Null).expect("close");
-    ui.render();
-    ui.press_key(Key::RightArrow);
-    assert_eq!(selected().as_ref(), Some(&ids[2]), "the arrow after Close");
-
     // And the preset import review that Import Presets… opens.
     run("preset_import.open", json!({ "path": presets })).expect("the review");
     crate::presets::pump_import(true);
@@ -154,7 +90,7 @@ fn closing_the_help_dialogs_gives_the_keyboard_back() {
     ui.press_key(Key::Escape);
     assert!(!review.get_open(), "Esc closes the review");
     ui.render();
-    ui.press_key(Key::LeftArrow);
+    ui.press_key(Key::RightArrow);
     assert_eq!(
         selected().as_ref(),
         Some(&ids[1]),
@@ -166,8 +102,8 @@ fn closing_the_help_dialogs_gives_the_keyboard_back() {
     ui.render();
     run("preset_import.close", Value::Null).expect("close the review");
     ui.render();
-    ui.press_key(Key::LeftArrow);
-    assert_eq!(selected().as_ref(), Some(&ids[0]), "the arrow after Cancel");
+    ui.press_key(Key::RightArrow);
+    assert_eq!(selected().as_ref(), Some(&ids[2]), "the arrow after Cancel");
 
     drop(installed);
     library.borrow_mut().shutdown();

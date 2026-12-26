@@ -45,9 +45,8 @@ Commands:
       `target/bundle/Lysarkiv.app` for local use on this Mac.
       --install also replaces `~/Applications/Lysarkiv.app`.
       Arguments after `--` go to the app's `cargo build`, e.g.
-      `-- --features diagnostics-overlay`. The bundle holds `pwl` (the
-      command line tool) in Contents/MacOS and the User Guide, rendered
-      for offline reading, in Contents/Resources/Help.
+      `-- --features diagnostics-overlay`. The bundle includes the User
+      Guide for offline reading in Contents/Resources/Help.
   help-html [DIR]
       Render the User Guide as the bundle's offline help into DIR
       (target/help by default), to preview it without a bundle.
@@ -85,7 +84,7 @@ Commands:
       --only lightroom-offline runs only the Lightroom import of a root on a
       volume that is not connected (#227 step 5), adopted when a disk image
       of that name mounts; --only presets-help runs only the preset imports
-      (formats read by content, the problem banner) and the Help menu
+      (formats read by content and the problem banner)
       (#175, #255); --only looks runs only Import from Lightroom / Camera
       Raw…, the Profile section's notes and the LUTs panel (#368), on
       synthetic files; --only nef runs only the Nikon Z 50 NEF step (#274);

@@ -42,11 +42,7 @@ photo in Develop, as JPEGs with their develop settings:
 
 The export runs in the background; the strip at the bottom shows progress
 and cancels it. The choices, and the profile last exported with, are
-remembered for the archive. The same render is available from the command
-line as `pwl export` (`--name` takes the same templates,
-`--keywords hierarchy|leaves` and `--output-sharpen` the same sharpening;
-see
-[`apps/render-cli`](../../apps/render-cli/README.md)).
+remembered for the archive.
 
 ### Metadata privacy
 

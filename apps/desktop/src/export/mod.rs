@@ -1,6 +1,6 @@
 //! File ▸ Export… (#62): exports the Library selection, or the photo open
 //! in Develop, as sRGB JPEGs through `render-core`, the same render as
-//! `pwl export`, with each photo's stored develop settings.
+//! the shared renderer, with each photo's stored develop settings.
 //!
 //! The batch runs on one background thread at the utility QoS class (below
 //! the interactive Develop view) with at most [`max_workers`] strip workers,

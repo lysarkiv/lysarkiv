@@ -153,11 +153,6 @@ The bundle holds, besides the app:
   renders [`apps/desktop/assets/icon/lysarkiv.svg`](../apps/desktop/assets/icon/lysarkiv.svg)
   at macOS icon sizes (16–1024 px) using `resvg`. No generated icon files
   are checked in.
-- `Contents/MacOS/pwl`, the command line tool (below), built in its own
-  release `cargo build` of `photo-workflow-render-cli`. **Help ▸ Command
-  Line Tool…** shows its path and links it as `~/.local/bin/pwl` (a
-  symbolic link, so it follows a rebuilt bundle; never with `sudo`, and
-  never over a file that is not a link).
 - `Contents/Resources/Help`, the User Guide rendered from
   `docs/user-guide.md` to HTML (with GitHub's heading anchors, the images
   in `docs/img`, and links to other repository files pointing at GitHub),
@@ -204,38 +199,6 @@ Each rebuild changes the ad-hoc code signature, so macOS may ask again for
 folder access. The bundle is for local use only: distributing binaries stays
 blocked until the Slint and rawler obligations in the
 [dependency policy](legal/dependency-policy.md) are resolved.
-
-## Headless rendering: `pwl`
-
-A headless CLI renders the same develop as the app (the RAW develop with
-the photo's settings, the base tone curve and sRGB display) through
-`crates/render-core`, the shared final-render path, to a PNG, with fit, 1:1
-crop, EXIF orientation and the crop and straighten settings, for
-window-free checks and reproducible bug reports. `pwl export` writes the
-same pixels as sRGB JPEGs with an embedded sRGB ICC profile and minimal
-EXIF, as the app's **File ▸ Export…** does. See
-[`apps/render-cli`](../apps/render-cli/README.md):
-
-The bundle ships it as `Contents/MacOS/pwl`; a build of the workspace puts
-it in `target/<profile>/pwl`, beside the app, where **Help ▸ Command Line
-Tool…** finds it too. `pwl --help` lists the commands, and
-`pwl <command> --help` (`render`, `export`, `presets`) a command's options.
-`pwl presets import` reads each file's format from its content, as the
-app's **Import Presets…** does.
-
-```sh
-cargo run --release --locked -p photo-workflow-render-cli -- render \
-  fixtures/raw/pentax-k10d-iso100.pef --set exposure=0.5 --size 2048 -o /tmp/k10d.png
-cargo run --release --locked -p photo-workflow-render-cli -- export \
-  fixtures/raw/pentax-k10d-iso100.pef --size 2048 --quality 90 -d /tmp/pwl-export
-```
-
-`pwl render` and `pwl export` can take `--catalog ARCHIVE_PATH` to read
-the current version of each original already in that archive. With it,
-`pwl export --name '{original}-{version}'` uses the saved version name.
-The archive is read-only and develop overrides such as `--set` are not
-accepted in this mode. Without `--catalog` these commands work on files
-alone as before.
 
 ## Control channel and screenshots
 
@@ -355,7 +318,6 @@ On 1,002 RAW files the Library draws its first thumbnail in about 0.1 s
 ```text
 apps/
   desktop/               The desktop app: Library, Loupe, Develop, Compare, Survey
-  render-cli/            Headless `pwl render` and `pwl export` through render-core
 
 crates/
   image-domain/          Image/color types, process version, identities, and admission

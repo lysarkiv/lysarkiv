@@ -65,7 +65,7 @@ import { ImportHeading, ImportSheet, ImportSource, ImportState, ImportStatus, Im
 import { SmartDialog, SmartRuleRow, SmartState } from "smart.slint";
 import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 import { HeadingIcons } from "icon.slint";
-import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
+import { HelpState, ProblemBanner, ProblemState } from "help.slint";
 import { PhotoMenu, PhotoMenuState } from "photo-menu.slint";
 import { PanelLayoutState, PanelSection, SectionMenu } from "section-menu.slint";
 
@@ -184,7 +184,7 @@ export component AppWindow inherits Window {
         || MigrateState.open || CollectionState.dialog != "" || VersionsState.action != ""
         || KeywordState.dialog != "" || SmartState.open || OfflinePreviewsState.open
         || VolumeQuestionState.open || RemovePhotosState.open || LightroomState.confirm != ""
-        || ImportState.open || RelinkState.open || HelpState.cli-open || CatalogState.info-open;
+        || ImportState.open || RelinkState.open || CatalogState.info-open;
 
     public function focus-current() {
         // Settings shows over the view: a dialog closing over it gives the
@@ -984,7 +984,7 @@ export component AppWindow inherits Window {
                 activated => { Commands.run("compare.link", self.checked ? "{\"linked\":true}" : "{\"linked\":false}"); }
             }
         }
-        // Help (#255): the bundled User Guide, offline, and pwl. No
+        // Help (#255): the bundled User Guide, offline. No
         // shortcuts: Cmd+? needs Shift and a Danish keyboard's ? key.
         Menu {
             title: "Help";
@@ -997,12 +997,6 @@ export component AppWindow inherits Window {
                 title: "Keyboard Shortcuts";
                 enabled: Commands.is-enabled("help.shortcuts");
                 activated => { Commands.run("help.shortcuts", ""); }
-            }
-            MenuSeparator { }
-            MenuItem {
-                title: "Command Line Tool…";
-                enabled: Commands.is-enabled("help.cli");
-                activated => { Commands.run("help.cli", ""); }
             }
         }
     }
@@ -1367,10 +1361,6 @@ export component AppWindow inherits Window {
         height: root.height;
     }
 
-    if HelpState.cli-open: CliHelpDialog {
-        width: root.width;
-        height: root.height;
-    }
     if CatalogState.info-open: CatalogInfo {
         width: root.width;
         height: root.height;

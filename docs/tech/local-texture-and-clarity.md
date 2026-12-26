@@ -1,5 +1,7 @@
 ### Local Texture and Clarity (#198, step 4)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Step 4 of [the design](../design/local-adjustments.md): a mask's **Texture**
 and **Clarity** (`mask.texture`, `mask.clarity`, −100…100, in the panel's
 Presence group between Colour and the radial shape) for softening skin in a

@@ -3787,21 +3787,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "photo-workflow-render-cli"
-version = "0.1.0"
-dependencies = [
- "camera-profiles",
- "catalog-sqlite",
- "develop-settings",
- "image",
- "image-domain",
- "png",
- "preset-import",
- "raw-loader",
- "render-core",
-]
-
-[[package]]
 name = "photo-workflow-style-lab"
 version = "0.1.0"
 dependencies = [

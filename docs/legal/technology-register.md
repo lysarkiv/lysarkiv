@@ -4,6 +4,8 @@
 
 This register records the engineering basis and provenance of material technologies used by Lysarkiv. It is intended to support maintenance, dependency review, reproducibility, and any later legal review.
 
+The `pwl` CLI entries describe historical use before its removal in #503.
+
 It is not a freedom-to-operate opinion, patent search, claim chart, or representation that any component is legally cleared.
 
 ## Status values

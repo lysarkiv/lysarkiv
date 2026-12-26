@@ -1507,6 +1507,31 @@ mod tests {
     }
 
     #[test]
+    fn registry_ids_apply_edits_and_reject_non_finite_values() {
+        let mut edits = Adjustments::default();
+        for (id, value) in [
+            ("light.exposure", -1.25),
+            ("light.contrast", 25.0),
+            ("color.vibrance", -40.0),
+            ("lens.defringe_purple_amount", 8.0),
+            ("lens.defringe_green_hue_max", 170.0),
+        ] {
+            let spec = control(id).unwrap();
+            assert_eq!(spec.set(&mut edits, value).unwrap(), value);
+            assert!(spec.set(&mut edits, f32::NAN).is_err());
+        }
+        assert_eq!(edits.light.exposure_ev, -1.25);
+        assert_eq!(edits.light.contrast, 25.0);
+        assert_eq!(edits.color.vibrance, -40.0);
+        let defringe = edits.lens.defringe();
+        assert_eq!(
+            (defringe.purple_amount, defringe.green_hue_max),
+            (8.0, 170.0)
+        );
+        assert!(control("detail.dehaze").is_none());
+    }
+
+    #[test]
     fn tone_controls_format_signed_whole_numbers_and_reach_the_render() {
         let ids = [
             "light.contrast",
