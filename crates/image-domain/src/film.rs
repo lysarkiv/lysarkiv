@@ -33,6 +33,12 @@ pub struct FilmField {
     /// (within a pixel budget) and is stretched to the screen; the settled
     /// frame renders it at full quality.
     pub draft: bool,
+    /// What the pixels before the film show, as a generation the caller
+    /// moves when it opens another photo or the edits change. A draft that
+    /// shows the last full-quality film moved with the view (#336) needs
+    /// the same content: the view alone does not show the photo or its
+    /// edits.
+    pub content: u64,
 }
 
 impl FilmField {
@@ -55,6 +61,7 @@ mod tests {
             frame: [0.0, 0.0, 100.0, 50.0],
             stored_long_edge: 7000.0,
             draft: false,
+            content: 0,
         };
         assert_eq!(field.pitch_um(1.0), 5.0);
         assert_eq!(field.pitch_um(4.0), 20.0);

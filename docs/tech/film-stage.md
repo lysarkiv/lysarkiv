@@ -70,16 +70,27 @@ what is visible, so when zoomed in the session also asks for and draws
 the tiles under it (`viewport_renderer::film::film_reach`), and keeps the
 coarse plane underneath until they are all there. Otherwise the film
 would read black past the visible tiles, and the edges would change with
-the pan. That is read back and
-rendered with film-gpu on the compositor's own device, or film-model on
-the CPU when the GPU refuses (`GpuError::Device`, or a window too big for
-the device). The second pass is the normal final pass with the film's
+the pan. film-gpu renders it on the compositor's own device without it
+leaving the GPU (#336): a small pass turns the float texture into a
+storage buffer (and counts the pixels no plane covered),
+`FilmGpu::render_window_on_gpu` renders from that buffer into another,
+and the output is copied into a texture, all in one submission. A film
+renderer without that entry point gets the window read back and its
+output uploaded, as before (`FilmRenderer::render_on_gpu` refuses by
+default); so does film-model on the CPU when the GPU refuses
+(`GpuError::Device`, or a window too big for the device). A window whose
+buffers are bigger than the device can bind
+(`max_storage_buffer_binding_size`, `max_buffer_size`) takes the copied
+path before anything is made or bound, and film-gpu then renders it in
+tiles; the buffer setup also runs in a validation error scope, so a
+device that rejects it falls back too instead of panicking. Both paths
+give the same pixels. The second pass is the normal final pass with the film's
 output in place of the display step. The CPU compositor
 (`compose_on_cpu`) does the same two steps with film-model, without
 keeping the output. The crop tool shows the photo without the film.
 
-**Keeping the last output.** The last film output is kept with what it
-was made from: the film's settings and window, the pass before the film
+**Keeping the last output.** The last film output at full quality and
+the last draft are kept, each with what it was made from: the film's settings and window, the pass before the film
 and the planes it drew. A plane's texture is never written after it is
 made, so the same planes with the same view give the same input, and the
 film is skipped without reading anything back. A slider after the film
@@ -109,6 +120,23 @@ the same apart from fine detail.
   presentation gate and the control channel wait for the settled frame.
 - A draft that only moves a slider after the film keeps the full-quality
   output rather than drafting.
+- While the view pans or zooms, a draft frame shows the full-quality
+  output moved and scaled instead of rendering, when the view moved since
+  that output, the look is the same, the output covers everything drawn,
+  and its
+  pixels on screen are no bigger than the draft's would be
+  (`FilmOutput::placed`). So panning within the settled window, zooming
+  in from Fit and zooming out show the settled film at once; a pan past
+  the window, or a zoom in where the scaled output would be coarser than
+  a draft, renders a draft. Grain moves with the photo. The view then
+  settles at full quality as before. The look includes a content
+  generation (`FilmField::content`) that the session moves when it opens
+  a photo, the edits change, or the stage parameters change under them
+  (a detail preview, a camera profile bound when the photo opens), since
+  the view does not show any of these: a
+  zoom glide just after a photo switch renders a draft of the new photo.
+  With the view still, a draft is for something else (a white balance
+  drag that corrects the planes, a tile developed again), so it renders.
 - Grain stays in the draft. It is drawn at film-pixel positions in the
   frame with the photo's seed, and the draft's grid does not move while a
   slider moves, so it does not flicker or swim; it is the full grain as it
@@ -120,31 +148,46 @@ the same apart from fine detail.
   edits, so a move that arrives while a frame renders replaces any older
   one.
 
-The film's input is read back and its output uploaded in row bands on
-several threads, straight from the mapped buffer.
+On the fallback path the film's input is read back and its output
+uploaded in row bands on several threads, straight from the mapped buffer.
 
 Measured on an M2 Ultra (`preview_timing`, Portra 400, a 6000-pixel
 photo, Fit), median of 7 moves, on screen without reading the frame back.
 The last two sizes are Fit on a 5K-class display at 2×: a 3:2 photo in the
-viewport of a 2560 × 1440 and a 3008 × 1692 window.
+viewport of a 2560 × 1440 and a 3008 × 1692 window. "Before" is main
+before #336's faster film-gpu and GPU-resident film (after its drafts).
 
-| Frame on screen | Exposure, before | Exposure, dragged | Film slider, before | Film slider, dragged | Colour Grading, before | Colour Grading, now | Settled on release |
-|---|---|---|---|---|---|---|---|
-| 1920 × 1080 | 35–37 ms | 11–12 ms | 38–40 ms | 14–16 ms | 9.3 ms | 0.8 ms | 31 ms |
-| 2560 × 1600 | 65–67 ms | 18–20 ms | 68–71 ms | 21–23 ms | 18 ms | 1.1 ms | 56 ms |
-| 3720 × 2480 | 167–173 ms | 19–21 ms | 171–178 ms | 22–24 ms | 40 ms | 1.7 ms | 148 ms |
-| 4476 × 2984 | 245–251 ms | 18–19 ms | 246–256 ms | 21–22 ms | 64–67 ms | 2.1 ms | 213 ms |
+| Frame on screen | Exposure | Exposure, dragged | Film slider, dragged | Colour Grading | Settled on release |
+|---|---|---|---|---|---|
+| 1920 × 1080 | 33 → 16 ms | 11 → 5 ms | 15 → 9 ms | 0.9 → 0.8 ms | 32 → 15 ms |
+| 2560 × 1600 | 58 → 26 ms | 19 → 9 ms | 22 → 12 ms | 1.1 → 1.0 ms | 57 → 25 ms |
+| 3720 × 2480 | 150 → 58 ms | 20 → 10 ms | 23 → 13 ms | 1.8 → 1.6 ms | 151 → 57 ms |
+| 4476 × 2984 | 218 → 90 ms | 18 → 9 ms | 21 → 12 ms | 2.2 → 2.1 ms | 218 → 90 ms |
 
-"Before" is main before #336's drafts. A drag's frames now cost about
-20 ms at any size. At 4476 × 2984 the settled frame splits into the pass
-before the film and its readback (20 ms, was 43), film-gpu (155 ms: 18 ms
-copying the input in, 131 ms on the GPU, 3 ms reading it out, the rest
-setting up), uploading the film's output (26 ms) and the pass after it
-(under 1 ms). Planning a new look takes 2–3 ms. Most of what is left is
-film-gpu itself; keeping the film's input and output on the GPU would
-save about 50 ms more, but needs a film-gpu entry point that takes and
-returns GPU buffers. Nothing ran on the CPU fallback, and the window was
-always the visible frame plus the margin.
+At 4476 × 2984 the settled frame was the pass before the film and its
+readback (22 ms), film-gpu (155 ms: 18 ms copying the input in, 131 ms on
+the GPU, 3 ms reading it out), uploading the output (26 ms) and the pass
+after it. Now the copies are gone and film-gpu takes about 80 ms on the
+GPU (see film-gpu's README for how the blurs got faster). Planning a new
+look takes 2–3 ms.
+
+Panning and zooming (`pan_zoom_timing`: a 6000 × 4000 photo in a
+4476 × 2984 viewport, gesture frames as drafts, then the settled frame).
+1:1 is a photo pixel a device pixel, 100 % a photo pixel a point.
+
+| Gesture | Frames while moving, median | Settled frame |
+|---|---|---|
+| Pan at 1:1, 40 px a frame | 25 → 2 ms (12 of 20 frames reuse the film, the rest draft in 12–18 ms) | 302 → 138 ms |
+| Pan at 1:1, 8 px a frame | 25 → 2 ms | 325 → 153 ms |
+| Pan at 100 %, 40 px a frame | 20 → 2 ms | 120 → 61 ms |
+| Zoom Fit → 1:1 (12 frames) | 23 → 2 ms | 323 → 149 ms |
+| Zoom 1:1 → Fit (12 frames) | 21 → 2 ms | 214 → 91 ms |
+| Scroll zoom in from Fit (10 steps) | 22 → 2 ms | 132 → 58 ms |
+
+The settled frame after a pan still renders the film for the new window.
+Rendering a window bigger than the view, so a pan within it never
+renders, would also need the session to develop and draw the tiles under
+it; that is left for later.
 
 **Exports.** `render_core` gathers the whole output's film input (12 bytes
 a pixel: 720 MB at 60 MP) and renders the film once, on its own headless
@@ -181,9 +224,23 @@ each visible pixel is the same at three pan positions.
 checks that a draft renders a quarter of the window and looks close to
 the full frame, that the settled frame after it is byte for byte what a
 compositor that never drafted composes, and that a draft of a slider
-after the film keeps the full output. `preview-service`'s
+after the film keeps the full output, and
+`a_moving_view_shows_the_film_output_moved_or_scaled` that a pan or a
+zoom draft shows the full-quality output moved or scaled (a pan the same
+pixels), and renders when the look or the content changed, when the
+output does not cover the view, and with the view still when a white
+balance correction or a plane developed again changed what the film reads.
+`a_film_window_too_large_to_bind_goes_through_the_cpu` composes a window
+over an 8 MB storage binding limit: it goes through the CPU, with the same
+pixels, instead of panicking. render-core's `the_film_on_the_gpu_matches_the_copied_film`
+checks that the GPU-resident film gives the copied path's frame, in one
+tile and in 16, and `pan_zoom_timing` times pans and zooms.
+`preview-service`'s
 `a_dragged_slider_drafts_the_film_and_settles_at_full_quality` drags
 Exposure at a 5K-class Fit: every frame is a draft within the draft's
 budget, the view settles on its own after the settle delay or at once on
-release, and the settled frame equals the one before the drag.
+release, and the settled frame equals the one before the drag; a white
+balance drag after it renders a draft rather than the old film. `a_pan_after_a_detail_preview_shows_the_photos_film`
+pans just after a Sharpening mask preview is turned off: the film renders
+again and the frame is the settled frame of that view.
 `look-drift`'s `film` recipe renders the film when `FILM_PACKS` is set.

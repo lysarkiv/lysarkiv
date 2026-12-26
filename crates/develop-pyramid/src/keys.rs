@@ -509,6 +509,7 @@ impl FinalParams {
                 frame,
                 stored_long_edge: stored.0.max(stored.1),
                 draft: false,
+                content: 0,
             }),
         }
     }

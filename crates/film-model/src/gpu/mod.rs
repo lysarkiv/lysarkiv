@@ -33,8 +33,8 @@
 //! | 0 | `tables` | storage, read | [`Plan::table_bytes`]: curves, the exposure table, spectra, the gamut table (`f32`) |
 //! | 1 | `look` | uniform | [`Plan::uniform_bytes`]: sizes, offsets into `tables`, matrices, flags |
 //! | 2 | `pass_` | uniform | [`Dispatch::params`] ([`PASS_BYTES`]) |
-//! | 3 | `input` | storage, read | the input crop [`Program::crops`]`[0]`, interleaved RGB `f32` |
-//! | 4 | `output` | storage, read-write | the region [`Program::crops`]`[4]`, interleaved RGB `f32` |
+//! | 3 | `input` | storage, read | the input crop [`Program::crops`]`[0]`, interleaved RGB `f32` (or another layout, [`Dispatch::read_input`]) |
+//! | 4 | `output` | storage, read-write | the region [`Program::crops`]`[4]`, interleaved RGB `f32` (or another layout, [`Dispatch::write_output`]) |
 //! | 5-10 | `r0`-`r5` | storage, read | planes ([`Dispatch::reads`]) |
 //! | 11-16 | `w0`-`w5` | storage, read-write | planes ([`Dispatch::writes`]) |
 //!
@@ -133,10 +133,11 @@ pub enum Entry {
     FirH,
     /// Both FIR passes in one dispatch (what the programs use).
     Fir,
-    IirH,
-    IirV,
-    IirRun,
-    IirRunCombine,
+    /// One direction of a recursive blur down the columns, in chunks
+    /// carried from one to the next (r to w, or w in place).
+    IirScan,
+    /// Planes transposed (r to w, combined), so rows blur as columns.
+    Transpose,
     Copy,
     DiffusionReduce,
     DiffusionExpand,
@@ -175,7 +176,7 @@ use Binding::{Input, Look, Output, Pass, Read as R, Tables, Write as W};
 
 impl Entry {
     /// Every entry point, for compiling them up front.
-    pub const ALL: [Entry; 20] = [
+    pub const ALL: [Entry; 18] = [
         Entry::Expose,
         Entry::DevelopStart,
         Entry::DevelopFinish,
@@ -189,10 +190,8 @@ impl Entry {
         Entry::FirV,
         Entry::FirH,
         Entry::Fir,
-        Entry::IirH,
-        Entry::IirV,
-        Entry::IirRun,
-        Entry::IirRunCombine,
+        Entry::IirScan,
+        Entry::Transpose,
         Entry::Copy,
         Entry::DiffusionReduce,
         Entry::DiffusionExpand,
@@ -214,10 +213,8 @@ impl Entry {
             Entry::FirV => "fir_v",
             Entry::FirH => "fir_h",
             Entry::Fir => "fir",
-            Entry::IirH => "iir_h",
-            Entry::IirV => "iir_v",
-            Entry::IirRun => "iir_run",
-            Entry::IirRunCombine => "iir_run_combine",
+            Entry::IirScan => "iir_scan",
+            Entry::Transpose => "transpose",
             Entry::Copy => "copy_planes",
             Entry::DiffusionReduce => "diffusion_reduce",
             Entry::DiffusionExpand => "diffusion_expand",
@@ -237,28 +234,23 @@ impl Entry {
             Entry::GrainDraw => &[Tables, Pass, R(0), R(1), R(2), W(0), W(1), W(2)],
             Entry::Affine | Entry::GrainClumps => &[Pass, W(0), W(1), W(2)],
             Entry::Encode => &[Look, Pass, R(0), R(1), R(2), R(3), R(4), R(5), Output],
-            Entry::IirV => &[Pass, W(0), W(1), W(2), W(3), W(4), W(5)],
-            Entry::IirRunCombine => &[Pass, R(0), R(1), R(2), W(3), W(4), W(5)],
             Entry::Mix
             | Entry::GrainFinish
             | Entry::FirV
             | Entry::FirH
             | Entry::Fir
-            | Entry::IirH
-            | Entry::IirRun
+            | Entry::IirScan
+            | Entry::Transpose
             | Entry::Copy
             | Entry::DiffusionReduce
             | Entry::DiffusionExpand => PLANES_IN_OUT,
         }
     }
 
-    /// One thread per line or run of a line (workgroups of 64) rather than
-    /// per pixel (16 × 16).
+    /// Workgroups of columns (64 threads, each a chunk of a column) rather
+    /// than of pixels (16 × 16).
     pub fn per_line(self) -> bool {
-        matches!(
-            self,
-            Entry::IirH | Entry::IirV | Entry::IirRun | Entry::IirRunCombine
-        )
+        matches!(self, Entry::IirScan)
     }
 }
 

@@ -62,6 +62,32 @@ pub struct Dispatch {
     pub workgroups: [u32; 3],
 }
 
+impl Dispatch {
+    /// Where an [`Entry::Expose`] reads the input crop: pixel `(x, y)` of
+    /// it at float `offset + y row + x channels` of `input` (3 or 4
+    /// channels; the program reads a packed RGB crop).
+    pub fn read_input(&mut self, row: usize, channels: usize, offset: usize) {
+        debug_assert_eq!(self.entry, Entry::Expose);
+        self.params[PASS_U..PASS_U + 3].copy_from_slice(&[
+            row as u32,
+            channels as u32,
+            offset as u32,
+        ]);
+    }
+
+    /// Where an [`Entry::Encode`] writes the region: pixel `(x, y)` of it
+    /// at float `offset + y row + x channels` of `output` (3, or 4 with
+    /// alpha 1; the program writes a packed RGB region).
+    pub fn write_output(&mut self, row: usize, channels: usize, offset: usize) {
+        debug_assert_eq!(self.entry, Entry::Encode);
+        self.params[PASS_U + 1..PASS_U + 4].copy_from_slice(&[
+            row as u32,
+            channels as u32,
+            offset as u32,
+        ]);
+    }
+}
+
 /// Everything one region's render does on the GPU.
 #[derive(Clone, Debug)]
 pub struct Program {
@@ -131,43 +157,58 @@ pub(crate) fn iir_sections(sigma: f64) -> [f64; 3] {
     [1.0 - r, 1.0 - re, -im]
 }
 
-/// Threads a recursive blur pass should have; with fewer lines than this,
-/// lines are cut into runs.
-const IIR_THREADS: usize = 32768;
-/// Runs need two more planes per lane; above this size (pixels) lines are
-/// plentiful anyway, and memory is better spent on bigger tiles.
-const IIR_RUNS_MAX_PIXELS: usize = 8 << 20;
-/// The shortest run worth a thread.
-const IIR_MIN_RUN: usize = 64;
+/// A recursive blur's state: the real section's value, then the complex
+/// pair's two (real and imaginary parts).
+pub(crate) type IirState = [f64; 5];
 
-/// Samples after which these sections have forgotten their start: run on
-/// zero input from a unit error in any one state (real or imaginary part),
-/// the output stays below 1e-8 from then on. A wrong start is a mix of
-/// these, of the size of the signal's changes.
-pub(crate) fn iir_warm_up(c: &[f64; 3]) -> usize {
+/// One step of the sections (`y += c (x - y)` each), as the shader's
+/// `iir_step`.
+pub(crate) fn iir_step(c: &[f64; 3], s: &mut IirState, x: f64) -> f64 {
     let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
-    let (c2, c3) = ((c[1], c[2]), (c[1], -c[2]));
-    let mut worst = 0;
-    for e in 0..5 {
-        let unit = |k: usize| if e == k { 1.0 } else { 0.0 };
-        let (mut u, mut v, mut q) = (unit(0), (unit(1), unit(2)), (unit(3), unit(4)));
-        let mut last = 0;
-        for n in 1..1_000_000 {
-            u -= c[0] * u;
-            let dv = mul(c2, (u - v.0, -v.1));
-            v = (v.0 + dv.0, v.1 + dv.1);
-            let dq = mul(c3, (v.0 - q.0, v.1 - q.1));
-            q = (q.0 + dq.0, q.1 + dq.1);
-            if q.0.abs() > 1e-8 {
-                last = n;
-            } else if n > 2 * last + 64 {
-                break;
-            }
-        }
-        worst = worst.max(last + 1);
-    }
-    worst
+    s[0] += c[0] * (x - s[0]);
+    let dv = mul((c[1], c[2]), (s[0] - s[1], -s[2]));
+    s[1] += dv.0;
+    s[2] += dv.1;
+    let dq = mul((c[1], -c[2]), (s[1] - s[3], s[2] - s[4]));
+    s[3] += dq.0;
+    s[4] += dq.1;
+    s[3]
 }
+
+/// The state after `len` steps on zero input, as a matrix of the state
+/// before them: the sections are linear, so a chunk of a line started from
+/// state `s` ends at `M s` plus where it ends from zero.
+pub(crate) fn iir_carry(c: &[f64; 3], len: usize) -> [[f64; 5]; 5] {
+    let mut step = [[0.0; 5]; 5];
+    for j in 0..5 {
+        let mut s = [0.0; 5];
+        s[j] = 1.0;
+        iir_step(c, &mut s, 0.0);
+        for i in 0..5 {
+            step[i][j] = s[i];
+        }
+    }
+    let product = |a: &[[f64; 5]; 5], b: &[[f64; 5]; 5]| {
+        std::array::from_fn(|i| std::array::from_fn(|j| (0..5).map(|k| a[i][k] * b[k][j]).sum()))
+    };
+    let mut out: [[f64; 5]; 5] =
+        std::array::from_fn(|i| std::array::from_fn(|j| f64::from(i == j)));
+    let (mut power, mut n) = (step, len);
+    while n > 0 {
+        if n & 1 == 1 {
+            out = product(&out, &power);
+        }
+        power = product(&power, &power);
+        n >>= 1;
+    }
+    out
+}
+
+/// Threads per workgroup of a recursive blur pass ([`Entry::IirScan`]).
+const SCAN_THREADS: usize = 64;
+/// Columns per workgroup, side by side in memory; each is cut into
+/// `SCAN_THREADS / SCAN_COLUMNS` chunks.
+const SCAN_COLUMNS: usize = 8;
 
 struct Params(Vec<u32>);
 
@@ -191,6 +232,8 @@ fn six(a: [Slot; 3], b: [Slot; 3]) -> [Slot; 6] {
 const NONE3: [Slot; 3] = [Slot::Unused; 3];
 
 struct Builder {
+    /// Blur lane by lane where that needs fewer scratch planes.
+    lean: bool,
     stride: usize,
     origin: (usize, usize),
     free: Vec<usize>,
@@ -237,17 +280,12 @@ impl Builder {
         ]);
         set(&mut p);
         let workgroups = match entry {
-            Entry::IirH => [(lanes * rect.h).div_ceil(64) as u32, 1, 1],
-            Entry::IirV => [(lanes * rect.w).div_ceil(64) as u32, 1, 1],
-            Entry::IirRun | Entry::IirRunCombine => {
-                let (n, lines) = if p.0[PASS_U] == 1 {
-                    (rect.h, rect.w)
-                } else {
-                    (rect.w, rect.h)
-                };
-                let runs = n.div_ceil(p.0[PASS_U + 2] as usize);
-                [(lanes * lines * runs).div_ceil(64) as u32, 1, 1]
-            }
+            Entry::Fir => [
+                rect.w.div_ceil(32) as u32,
+                rect.h.div_ceil(32) as u32,
+                lanes as u32,
+            ],
+            Entry::IirScan => [rect.w.div_ceil(SCAN_COLUMNS) as u32, lanes as u32, 1],
             _ => [rect.w.div_ceil(16) as u32, rect.h.div_ceil(16) as u32, 1],
         };
         self.out.push(Dispatch {
@@ -269,18 +307,6 @@ impl Builder {
         dst: &[usize],
         sigma: &[f64],
         combine: &[Combine],
-    ) {
-        self.blur_with_runs(rect, src, dst, sigma, combine, true);
-    }
-
-    fn blur_with_runs(
-        &mut self,
-        rect: Rect,
-        src: &[usize],
-        dst: &[usize],
-        sigma: &[f64],
-        combine: &[Combine],
-        split_runs: bool,
     ) {
         for k in [Kind::Copy, Kind::Fir, Kind::Iir] {
             let lanes: Vec<usize> = (0..src.len()).filter(|&l| kind(sigma[l]) == k).collect();
@@ -335,114 +361,122 @@ impl Builder {
                 Kind::Iir => {
                     let coeffs: Vec<[f64; 3]> =
                         lanes.iter().map(|&l| iir_sections(sigma[l])).collect();
-                    let set_coeffs = |p: &mut Params| {
-                        for (i, c) in coeffs.iter().enumerate() {
-                            for (j, &v) in c.iter().enumerate() {
-                                p.f(3 + i * 3 + j, v);
-                            }
+                    let combine: Vec<Combine> = lanes.iter().map(|&l| combine[l]).collect();
+                    if self.lean && combine.iter().any(|c| !matches!(c, Combine::Set(_))) {
+                        // Two scratch planes rather than two per lane.
+                        for i in 0..n {
+                            self.iir(rect, &s[i..=i], &d[i..=i], &coeffs[i..=i], &combine[i..=i]);
                         }
-                    };
-                    let warm: Vec<usize> = coeffs.iter().map(iir_warm_up).collect();
-                    let runs = |len: usize, lines: usize| {
-                        if !split_runs || rect.w * rect.h > IIR_RUNS_MAX_PIXELS {
-                            return 1;
-                        }
-                        let wanted = IIR_THREADS.div_ceil(n * lines);
-                        let most = len / (2 * warm.iter().max().unwrap()).max(IIR_MIN_RUN);
-                        wanted.min(most)
-                    };
-                    let (runs_h, runs_v) = (runs(rect.w, rect.h), runs(rect.h, rect.w));
-                    if runs_h <= 1 && runs_v <= 1 {
-                        let tmp = self.alloc(n);
-                        self.dispatch(
-                            Entry::IirH,
-                            rect,
-                            n,
-                            six(slots(&s), NONE3),
-                            six(slots(&tmp), NONE3),
-                            set_coeffs,
-                        );
-                        self.dispatch(
-                            Entry::IirV,
-                            rect,
-                            n,
-                            [Slot::Unused; 6],
-                            six(slots(&tmp), slots(&d)),
-                            |p| {
-                                set_coeffs(p);
-                                set_combine(p);
-                            },
-                        );
-                        self.release(&tmp);
-                        continue;
+                    } else {
+                        self.iir(rect, &s, &d, &coeffs, &combine);
                     }
-                    // Short lines: each line in runs, each run first
-                    // settling its filter over the `warm` samples before
-                    // it (or after it, going backward), so more threads
-                    // work at once. Runs read one plane and write another.
-                    let (a, b) = (self.alloc(n), self.alloc(n));
-                    let pass = |b: &mut Self,
-                                vertical: bool,
-                                backward: bool,
-                                runs: usize,
-                                from: &[usize],
-                                to: [Slot; 6],
-                                entry: Entry| {
-                        let len = if vertical { rect.h } else { rect.w }.div_ceil(runs.max(1));
-                        b.dispatch(entry, rect, n, six(slots(from), NONE3), to, |p| {
-                            set_coeffs(p);
-                            p.u(0, vertical as u32);
-                            p.u(1, backward as u32);
-                            p.u(2, len as u32);
-                            for (i, &w) in warm.iter().enumerate() {
-                                p.u(8 + i, w as u32);
-                            }
-                            if entry == Entry::IirRunCombine {
-                                set_combine(p);
-                            }
-                        });
-                    };
-                    pass(
-                        self,
-                        false,
-                        false,
-                        runs_h,
-                        &s,
-                        six(slots(&a), NONE3),
-                        Entry::IirRun,
-                    );
-                    pass(
-                        self,
-                        false,
-                        true,
-                        runs_h,
-                        &a,
-                        six(slots(&b), NONE3),
-                        Entry::IirRun,
-                    );
-                    pass(
-                        self,
-                        true,
-                        false,
-                        runs_v,
-                        &b,
-                        six(slots(&a), NONE3),
-                        Entry::IirRun,
-                    );
-                    pass(
-                        self,
-                        true,
-                        true,
-                        runs_v,
-                        &a,
-                        six(NONE3, slots(&d)),
-                        Entry::IirRunCombine,
-                    );
-                    self.release(&a);
-                    self.release(&b);
                 }
             }
         }
+    }
+
+    /// The recursive blur of `src` into `dst`, combined, per lane: down
+    /// the columns, then along the rows as the columns of a transposed
+    /// copy, transposed back into `dst` (a separable blur's axes can go in
+    /// either order). A blur that sets `dst` uses it as its scratch.
+    fn iir(
+        &mut self,
+        rect: Rect,
+        src: &[usize],
+        dst: &[usize],
+        coeffs: &[[f64; 3]],
+        combine: &[Combine],
+    ) {
+        let n = src.len();
+        debug_assert!(src.iter().all(|p| !dst.contains(p)));
+        let sets = combine.iter().all(|c| matches!(c, Combine::Set(_)));
+        let tmp = if sets { dst.to_vec() } else { self.alloc(n) };
+        let flipped = self.alloc(n);
+        let set_coeffs = |p: &mut Params| {
+            for (i, c) in coeffs.iter().enumerate() {
+                for (j, &v) in c.iter().enumerate() {
+                    p.f(3 + i * 3 + j, v);
+                }
+            }
+        };
+        let scan = |b: &mut Self, rect: Rect, from: Option<&[usize]>, to: &[usize]| {
+            let chunk = rect.h.div_ceil(SCAN_THREADS / SCAN_COLUMNS);
+            for backward in [false, true] {
+                let reads = match from {
+                    Some(from) if !backward => six(slots(from), NONE3),
+                    _ => [Slot::Unused; 6],
+                };
+                b.dispatch(Entry::IirScan, rect, n, reads, six(slots(to), NONE3), |p| {
+                    set_coeffs(p);
+                    p.u(1, backward as u32);
+                    p.u(2, chunk as u32);
+                    p.u(3, (from.is_none() || backward) as u32);
+                    for (i, c) in coeffs.iter().enumerate() {
+                        let m = iir_carry(c, chunk);
+                        for (k, &v) in m.iter().flatten().enumerate() {
+                            p.f(16 + 25 * i + k, v);
+                        }
+                    }
+                });
+            }
+        };
+        scan(self, rect, Some(src), &tmp);
+        let stride = self.stride;
+        let at = (rect.y * stride + rect.x) as u32;
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            w: rect.w,
+            h: rect.h,
+        };
+        self.dispatch(
+            Entry::Transpose,
+            whole,
+            n,
+            six(slots(&tmp), NONE3),
+            six(slots(&flipped), NONE3),
+            |p| {
+                p.u(0, at);
+                p.u(1, stride as u32);
+                p.u(2, 0);
+                p.u(3, rect.h as u32);
+                for i in 0..n {
+                    p.u(4 + i, 0);
+                    p.f(i, 1.0);
+                }
+            },
+        );
+        if !sets {
+            self.release(&tmp);
+        }
+        self.stride = rect.h;
+        let rows = Rect {
+            x: 0,
+            y: 0,
+            w: rect.h,
+            h: rect.w,
+        };
+        scan(self, rows, None, &flipped);
+        self.dispatch(
+            Entry::Transpose,
+            rows,
+            n,
+            six(slots(&flipped), NONE3),
+            six(slots(dst), NONE3),
+            |p| {
+                p.u(0, 0);
+                p.u(1, rect.h as u32);
+                p.u(2, at);
+                p.u(3, stride as u32);
+                for (i, c) in combine.iter().enumerate() {
+                    let (mode, scale) = c.mode();
+                    p.u(4 + i, mode);
+                    p.f(i, scale);
+                }
+            },
+        );
+        self.stride = stride;
+        self.release(&flipped);
     }
 
     /// `spatial::core_and_tail`: `(1 - w) gaussian(sigma) + w
@@ -516,9 +550,7 @@ impl Builder {
                 } else {
                     s
                 };
-                // The extra run buffers are full-size allocations even on
-                // the smaller grid and could force a large export into tiles.
-                builder.blur_with_runs(rect, src, dst, &[s; 3][..nf], &combine, !coarse);
+                builder.blur(rect, src, dst, &[s; 3][..nf], &combine);
                 add = true;
             }
         };
@@ -639,6 +671,19 @@ impl Plan {
         region: Region,
         opts: &RenderOptions,
     ) -> Result<Program> {
+        self.gpu_program_with(width, height, region, opts, false)
+    }
+
+    /// The same, with `lean` blurring lane by lane where that needs fewer
+    /// scratch planes (slower, but bigger tiles fit).
+    pub fn gpu_program_with(
+        &self,
+        width: usize,
+        height: usize,
+        region: Region,
+        opts: &RenderOptions,
+        lean: bool,
+    ) -> Result<Program> {
         let pitch = opts.pixel_pitch_um;
         if !(pitch.is_finite() && pitch > 0.0) {
             return Err(Error::parameter("the pixel pitch must be above zero"));
@@ -677,6 +722,7 @@ impl Plan {
         };
         let nf = self.film_channels;
         let mut b = Builder {
+            lean,
             stride: c0.w,
             origin: (c0.x, c0.y),
             free: Vec::new(),
@@ -692,7 +738,10 @@ impl Plan {
             nf,
             [Slot::Unused; 6],
             six(slots(&raw), NONE3),
-            |_| {},
+            |p| {
+                p.u(0, (c0.w * 3) as u32);
+                p.u(1, 3);
+            },
         );
         if let Some(diffusion) = &self.camera_diffusion {
             b.diffusion(exposure, r0, &raw, diffusion, pitch);
@@ -828,6 +877,8 @@ impl Plan {
             [Slot::Unused; 6],
             |p| {
                 p.u(0, self.unsharp.is_some() as u32);
+                p.u(1, (r4.w * 3) as u32);
+                p.u(2, 3);
                 p.f(0, amount);
             },
         );
@@ -1033,52 +1084,47 @@ mod tests {
         }
     }
 
-    /// Forward over `x[from..to]`, started at steady state at `x[start]`
-    /// and stepped from there.
-    fn forward(c: [f64; 3], x: &[f64], start: usize, from: usize, to: usize) -> Vec<f64> {
-        let mul = |a: (f64, f64), b: (f64, f64)| (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0);
-        let (mut u, mut v, mut q) = (x[start], (x[start], 0.0), (x[start], 0.0));
-        let mut out = Vec::new();
-        for (i, &xi) in x.iter().enumerate().take(to).skip(start) {
-            u += c[0] * (xi - u);
-            let d = mul((c[1], c[2]), (u - v.0, -v.1));
-            v = (v.0 + d.0, v.1 + d.1);
-            let d = mul((c[1], -c[2]), (v.0 - q.0, v.1 - q.1));
-            q = (q.0 + d.0, q.1 + d.1);
-            if i >= from {
-                out.push(q.0);
-            }
-        }
-        out
-    }
-
-    /// A line filtered in runs, each settled over its warm-up first (as
-    /// the shader's `iir_run`), equals the whole line.
+    /// A line cut into chunks, each run from zero and then carried from
+    /// the chunk before (as the shader's `iir_scan`), equals the whole
+    /// line run in one go.
     #[test]
-    fn runs_after_their_warm_up_match_the_whole_line() {
-        for sigma in [3.0, 8.0, 40.0] {
+    fn chunks_with_their_carry_match_the_whole_line() {
+        for sigma in [3.0, 8.0, 40.0, 150.0] {
             let c = iir_sections(sigma);
-            let warm = iir_warm_up(&c);
-            let n = 6 * warm + 500;
+            let n = 1000;
             // Steps, a spike and a ramp, up to 30.
             let x: Vec<f64> = (0..n)
-                .map(|i| match i % 700 {
-                    0..=99 => 30.0,
-                    100..=399 => (i % 700) as f64 / 400.0,
+                .map(|i| match i % 300 {
+                    0..=29 => 30.0,
+                    30..=199 => (i % 300) as f64 / 200.0,
                     _ => 0.05,
                 })
                 .collect();
-            let whole = forward(c, &x, 0, 0, n);
-            let len = 2 * warm;
-            for s in (0..n).step_by(len) {
-                let run = forward(c, &x, s.saturating_sub(warm), s, (s + len).min(n));
-                for (k, v) in run.iter().enumerate() {
-                    assert!(
-                        (v - whole[s + k]).abs() < 30.0 * 1e-7,
-                        "sigma {sigma}, sample {}: {v} vs {}",
-                        s + k,
-                        whole[s + k]
-                    );
+            let mut s = [x[0]; 5];
+            (s[2], s[4]) = (0.0, 0.0);
+            let whole: Vec<f64> = x.iter().map(|&v| iir_step(&c, &mut s, v)).collect();
+            for chunk in [1, 7, 64, 333] {
+                let carry = iir_carry(&c, chunk);
+                let mut start = [x[0], x[0], 0.0, x[0], 0.0];
+                for (k, part) in x.chunks(chunk).enumerate() {
+                    let mut s = start;
+                    for (j, &v) in part.iter().enumerate() {
+                        let y = iir_step(&c, &mut s, v);
+                        let want = whole[k * chunk + j];
+                        assert!(
+                            (y - want).abs() < 1e-9 * 30.0,
+                            "sigma {sigma}, chunk {chunk}, sample {}: {y} vs {want}",
+                            k * chunk + j
+                        );
+                    }
+                    // The next chunk's start, from this chunk's from zero.
+                    let mut local = [0.0; 5];
+                    for &v in part {
+                        iir_step(&c, &mut local, v);
+                    }
+                    start = std::array::from_fn(|i| {
+                        (0..5).map(|j| carry[i][j] * start[j]).sum::<f64>() + local[i]
+                    });
                 }
             }
         }

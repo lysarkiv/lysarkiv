@@ -2913,6 +2913,11 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
         let frame = harness.compose().expect("a draft frame");
         assert_eq!(frame.report.quality, Quality::Draft);
         let draft = compositor.film_stats().expect("a film frame");
+        if stops == 0.0 {
+            // Back where it started: the full-quality output is kept.
+            assert_eq!((draft.draft, draft.reused), (1, true), "{draft:?}");
+            continue;
+        }
         assert!(draft.draft > 1, "{draft:?}");
         assert!(draft.window.0 * draft.window.1 <= DRAFT_PIXELS);
         assert!(draft.window.0 * draft.window.1 * 3 < full.window.0 * full.window.1);
@@ -2928,6 +2933,76 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     assert_eq!(frame.report.quality, Quality::Settled);
     assert_eq!(compositor.film_stats().expect("a film frame").draft, 1);
     assert_eq!(harness.pixels(&frame), expected);
+    // Then a white balance drag with the view still: the resident planes draw
+    // corrected, and the film renders a draft of them instead of showing
+    // the last full-quality film.
+    harness.view.set_edit_drag(true);
+    let tungsten = WhiteBalance::Custom(TemperatureTint::new(3200.0, 0.0));
+    harness.set_edits(film(0.0, process).with_white_balance(tungsten));
+    let frame = harness.compose().expect("a draft frame");
+    assert_eq!(frame.report.quality, Quality::Draft);
+    let draft = compositor.film_stats().expect("a film frame");
+    assert!(!draft.reused && draft.draft > 1, "{draft:?}");
+    install_film_renderer(None);
+    harness.view.shutdown();
+}
+
+/// A detail preview (#127) shows the sharpening as grey, without the film,
+/// and the session moves the film's content number with it. After it is
+/// turned off, a pan before the next settle renders the photo's film rather
+/// than moving the last one: the frame is the settled frame of that view
+/// (a small window drafts at full quality) (#336).
+#[test]
+fn a_pan_after_a_detail_preview_shows_the_photos_film() {
+    use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let mut harness = Harness::open_on(
+        compositor.clone(),
+        "pentax-k10d-iso100.pef",
+        GPU_CACHE_BYTES,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    install_film_renderer(Some(Arc::new(ReachingFilm { reach: 4 })));
+    harness.first_frame();
+    let edits = EditParameters::with_process(harness.view.process(), ExposureEv::new(0.0).unwrap())
+        .with_film(Some(image_domain::FilmEdit { key: 7 }))
+        .with_sharpening(SharpeningControls {
+            amount: 150.0,
+            masking: 80.0,
+            ..SharpeningControls::DEFAULT
+        });
+    harness.set_edits(edits);
+    harness.view.toggle_at((300.0, 500.0));
+    harness.settle();
+    assert_eq!(compositor.film_stats().expect("a film frame").draft, 1);
+    harness.view.set_detail_preview(SpatialPreview::Mask);
+    let mask = harness.settle();
+    assert!(
+        harness
+            .pixels(&mask)
+            .chunks_exact(4)
+            .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]),
+        "the mask preview is grey, without the film"
+    );
+    harness.view.set_detail_preview(SpatialPreview::Off);
+    // Two pixels: the last film still covers the view.
+    harness.view.pan(2.0, 1.0);
+    let frame = harness.compose().expect("a draft frame");
+    assert_eq!(frame.report.quality, Quality::Draft);
+    let stats = compositor.film_stats().expect("a film frame");
+    // Not the last film moved: the preview changed the content.
+    assert!(!stats.reused, "{stats:?}");
+    let draft = harness.pixels(&frame);
+    let settled = harness.settle();
+    assert!(
+        draft == harness.pixels(&settled),
+        "the photo's film, not the preview's"
+    );
     install_film_renderer(None);
     harness.view.shutdown();
 }
