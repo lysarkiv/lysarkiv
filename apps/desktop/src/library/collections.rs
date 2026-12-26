@@ -1,4 +1,4 @@
-//! The grid's sources and collections (#228), with the Library sidebar
+//! The grid's sources and collections (#228), with the Archive sidebar
 //! that shows them.
 //!
 //! A [`Source`] is what the grid shows: a folder (scanned as before), a
@@ -43,7 +43,7 @@ const INFO_COLLECTIONS: usize = 3;
 /// What the grid shows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
-    /// A folder (from FOLDERS), with its subfolders unless Library ▸
+    /// A folder (from FOLDERS), with its subfolders unless Archive ▸
     /// Include Subfolders is off; scanned while it shows.
     Folder(PathBuf),
     /// Every photo on a volume (#227), read from the catalog.
@@ -622,7 +622,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_ref()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let rows = match &self.source {
             Some(Source::All) => catalog.all_photos(&PhotoFilter::default()),
             Some(Source::Collection(id)) => catalog.collection_photos(*id, &PhotoFilter::default()),

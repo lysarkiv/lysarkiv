@@ -2,7 +2,7 @@
 
 Where a key works:
 
-| Key | Library | Loupe | Develop | Compare | Survey |
+| Key | Grid | Loupe | Develop | Compare | Survey |
 |---|---|---|---|---|---|
 | **P** / **X** / **U**, **0**–**9** | Cull the selection | Cull | Cull | Cull the active side | Cull the active photo |
 | **E** | Loupe | — | Loupe | Loupe | Loupe |
@@ -17,7 +17,7 @@ Where a key works:
 | **Shift-I** | — | Info panel | — | — | — |
 | Arrows | Select (Shift extends), Home/End, PageUp/PageDown | **Left**/**Right** step | **Left**/**Right** step | **Left**/**Right** candidate; **Shift** chooses the side | Move the active photo, Home/End |
 | **B** / **Shift-B** | Target collection (Shift: and move on) | Target collection | Target collection | Target collection (active side) | Target collection (active photo) |
-| **Tab** | Library sidebar | Side panel | Side panel | Active side | — |
+| **Tab** | Archive sidebar | Side panel | Side panel | Active side | — |
 | **Shift-Tab** | All panels | All panels | All panels | All panels | All panels |
 | **Z**, **F** | — | Fit / last zoom, fit | Fit / last zoom, fit | Fit / last zoom, fit | — |
 | **L** | — | — | [Presets](presets.md#presets) | Link zoom | — |
@@ -61,8 +61,8 @@ Everywhere (menu shortcuts):
 |---|---|
 | **Shift-Cmd-I** | Import Photos… |
 | **Shift-Cmd-E** | Export… |
-| **Cmd-Z** / **Shift-Cmd-Z** | Undo / Redo (the Library's culling in the grid, Compare and the Loupe; the photo's history in Develop) |
-| **Option-Cmd-Z** / **Option-Shift-Cmd-Z** | Undo / Redo Library Step |
+| **Cmd-Z** / **Shift-Cmd-Z** | Undo / Redo (archive changes in the grid, Compare and the Loupe; the photo's history in Develop) |
+| **Option-Cmd-Z** / **Option-Shift-Cmd-Z** | Undo / Redo Archive Step |
 | **Cmd-A** | Select All |
 | **Cmd-N** | New Collection… |
 | **Cmd-K** | Add Keywords… (grid, Loupe, Develop) |

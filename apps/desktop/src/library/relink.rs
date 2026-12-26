@@ -546,7 +546,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         catalog
             .dismiss_moves(&group.photos)
             .map_err(|error| format!("could not dismiss the move: {error}"))?;
@@ -577,7 +577,7 @@ impl LibraryController {
             .filter(|_| self.catalog.is_ok())
             .ok_or_else(|| {
                 let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
-                format!("the Library is unavailable: {reason}")
+                format!("The archive can't be opened: {reason}")
             })?;
         if !to.is_dir() {
             return Err(format!("{} is not a folder", to.display()));
@@ -763,7 +763,7 @@ impl LibraryController {
         let catalog_path = self
             .catalog_path
             .clone()
-            .ok_or("the Library is unavailable")?;
+            .ok_or("The archive can't be opened")?;
         let sheet = self.relinking.sheet.as_mut().ok_or("no relink is open")?;
         if sheet.phase != Phase::Ready {
             return Err(match sheet.phase {
@@ -851,7 +851,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let state = step.state.borrow();
         catalog
             .undo_relink(&state.record)
@@ -865,7 +865,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let mut state = step.state.borrow_mut();
         let record = catalog
             .relink(&state.targets, &state.destination)
@@ -881,7 +881,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_ref()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let filter = PhotoFilter::default();
         let fail =
             |error: catalog_sqlite::CatalogError| format!("could not read the photos: {error}");
@@ -939,7 +939,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let started = Instant::now();
         let removed = catalog
             .remove_photos_keeping_files_out(&plan.photos, &plan.roots)
@@ -991,7 +991,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let restored = catalog
             .restore_removed(&step.state.borrow().removed)
             .map_err(|error| format!("could not put the photos back: {error}"))?;
@@ -1003,7 +1003,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let mut state = step.state.borrow_mut();
         let removed = catalog
             .remove_photos_keeping_files_out(&state.photos, &state.roots)

@@ -439,7 +439,7 @@ pub(super) fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_sc
     );
     let (_, rows_top, _, rows_height) = widgets::find(&ui.app, "info.rows").expect("rows").rect();
     assert!(rows_top >= y && rows_top + rows_height <= 891.5);
-    // Beside the Library sidebar (#228).
+    // Beside the Archive sidebar (#228).
     assert!(grid_width(&ui) >= 1440.0 - 2.0 * panel - 1.5);
     ui.app
         .window()

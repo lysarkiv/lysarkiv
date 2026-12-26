@@ -67,7 +67,7 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
     };
     for &name in &names {
         grid(client)?;
-        check(select(client, name)?, &format!("the Library lists {name}"))?;
+        check(select(client, name)?, &format!("the grid lists {name}"))?;
         client.execute("library.open", json!({}))?;
         show_panel_row(client, "slider.light.exposure")?;
         let stem = name
@@ -130,7 +130,7 @@ fn nikon_nef(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), Box<d
     }
     grid(client)?;
     match was_file {
-        Some(file) => check(select(client, &file)?, &format!("the Library lists {file}"))?,
+        Some(file) => check(select(client, &file)?, &format!("the grid lists {file}"))?,
         None => {
             client.execute("library.select", json!({ "index": 0 }))?;
         }

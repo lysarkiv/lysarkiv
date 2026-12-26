@@ -1,6 +1,6 @@
 //! File ▸ Import Lightroom Catalog… (#185): opening a catalog, pointing a
 //! moved root folder at its new place, the conflict policy and the import;
-//! Library ▸ Apply Lightroom Collections and Keywords… (#228 step 4), the
+//! Archive ▸ Apply Lightroom Collections and Keywords… (#228 step 4), the
 //! backfill. The dialog keeps its own buttons; the commands invoke the
 //! same callbacks.
 
@@ -232,9 +232,9 @@ pub fn register(registry: &Registry, app: &AppWindow) {
              shows the dry run of turning their flat keywords into Lightroom's keyword \
              paths and adding them to Lightroom's collections, from what their links stored \
              (and the catalog, read only, where it is still there). `apply` (once the dry \
-             run is shown) applies it as one Library undo step, as `lightroom.import` does.",
+             run is shown) applies it as one archive undo step, as `lightroom.import` does.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional(
             "apply",
             ParamKind::Bool,
@@ -268,7 +268,7 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             "lightroom.import",
             "Import from Lightroom",
             "Imports the dry run's matched photos under the chosen policy, with Lightroom's \
-             keyword tree and collections, as one Library undo step, and links each photo to \
+             keyword tree and collections, as one archive undo step, and links each photo to \
              its Lightroom image. Lightroom's root folders join FOLDERS; photos on a volume \
              that is not connected are imported as offline and get thumbnails from \
              Lightroom's previews in the background. In the backfill's dialog, applies it.",
@@ -285,7 +285,7 @@ pub fn register(registry: &Registry, app: &AppWindow) {
             "lightroom.cancel",
             "Close Lightroom Import",
             "Continues a running import in the background, or closes the dialog and cancels a read. \
-             Progress and Cancel Import stay in the Library's status bar \
+             Progress and Cancel Import stay in the grid's status bar \
              (`lightroom.stop`, `lightroom.show`). The backfill's write cannot be left.",
         ),
         when(app, |app| {

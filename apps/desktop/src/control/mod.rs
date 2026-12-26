@@ -775,7 +775,7 @@ impl Host {
             .try_borrow()
             .is_ok_and(|library| library.is_idle());
         if !library_idle {
-            waiting.push("the Library (scan or thumbnails)".to_string());
+            waiting.push("archive scanning or thumbnails".to_string());
         }
         if app.global::<ExportState>().get_running() {
             waiting.push("the export".to_string());

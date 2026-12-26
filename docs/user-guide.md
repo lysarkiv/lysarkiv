@@ -17,7 +17,7 @@ their menus and keys, as JSON.
 - <a name="opening-photos-and-the-catalog"></a>[Opening photos and the archive](guide/opening-photos.md#opening-photos-and-the-archive)
   - <a name="importing-photos"></a>[Importing photos](guide/opening-photos.md#importing-photos)
     - <a name="copying-from-a-card"></a>[Copying from a card](guide/opening-photos.md#copying-from-a-card)
-- <a name="library"></a>[Library](guide/library.md#library)
+- <a name="library"></a>[Grid](guide/library.md#grid)
   - <a name="folders"></a>[Folders](guide/library.md#folders)
 - <a name="collections"></a>[Collections](guide/collections.md#collections)
   - <a name="smart-collections"></a>[Smart collections](guide/collections.md#smart-collections)

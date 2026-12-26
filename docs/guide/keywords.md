@@ -15,7 +15,7 @@ not changed them here. Once you change them, they are the archive's.
 
 **Giving photos keywords**
 
-- **Library ▸ Add Keywords…** (**Cmd-K**, in the grid, the Loupe and
+- **Archive ▸ Add Keywords…** (**Cmd-K**, in the grid, the Loupe and
   Develop) asks for keywords for the selected photos (or the photo shown).
   Type names separated by commas, or a path with `>` (Shift and the key
   left of Z on a Danish keyboard): `Places > Denmark > Copenhagen` makes
@@ -35,7 +35,7 @@ not changed them here. Once you change them, they are the archive's.
 **The KEYWORDS section**
 
 - Counts include the keywords below, each photo once. Keywords no photo
-  has are dimmed; **Library ▸ Purge Unused Keywords** deletes them.
+  has are dimmed; **Archive ▸ Purge Unused Keywords** deletes them.
 - Click a keyword to show its photos and those of the keywords below it:
   Denmark shows Copenhagen's and Aarhus's photos. The filter bar still
   narrows it.
@@ -56,7 +56,7 @@ not changed them here. Once you change them, they are the archive's.
     you pick, and its name becomes one of that keyword's synonyms.
   - **Delete…**: after saying how many keywords and photos it affects, it
     deletes the keyword and those below it, taking them off their photos.
-- Every change is one Library undo step: **Cmd-Z** in the grid undoes it.
+- Every change is one archive undo step: **Cmd-Z** in the grid undoes it.
 
 **Disks and shares: offline and missing**
 
@@ -74,7 +74,7 @@ nas*), so it can tell a photo that is away from one that is gone:
   A disk or share that stops answering (a sleeping NAS, a failing disk)
   says **not responding** in the sidebar. The app asks it once and then
   leaves it alone until it answers again or is ejected and connected
-  again; the rest of the Library keeps working, and **Quit** still
+  again; the rest of the app keeps working, and **Quit** still
   closes the app. Disks the archive has no folders on are never asked at
   all, so a stuck drive you are not using cannot slow the app down.
 - **MISSING** (dimmed, in red): the volume is here but the file was not
@@ -121,7 +121,7 @@ Photos on an external disk or a share stay visible while it is away:
   say) deletes nothing at once; the previews no longer needed join the
   budget and are trimmed over time.
 
-**Library ▸ Offline Previews…** lists each external disk and share:
+**Archive ▸ Offline Previews…** lists each external disk and share:
 
 - its policy, one click to change, each choice with what it would cost:
   the disk it takes and, while the volume is connected, about how long

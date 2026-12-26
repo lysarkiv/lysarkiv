@@ -25,8 +25,8 @@ use library_index::{
 use render_core::export::NamingFacts;
 
 use super::super::{count_label, folder_name, group_digits, volumes};
+use super::tilde;
 use super::{ImportMode, LibraryController, Message, PlaceKind};
-use crate::help::tilde;
 
 /// "Into one folder"'s name until the user gives one.
 pub(super) const DEFAULT_FOLDER_NAME: &str = "Imported";

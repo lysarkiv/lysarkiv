@@ -9,9 +9,9 @@ The **Photo** menu contains per-photo and selection edits:
   **Film** takes the photo's film look, or its absence. Film simulation
   has no panel yet, so for now only presets bring a film look.
 - **Paste Settings** (Shift-Cmd-V) pastes them onto the photo in Develop
-  (one step of its history) or, in the Library, onto every selected photo.
+  (one step of its history) or, in the grid, onto every selected photo.
 - **Sync Settings to Selection…** (Shift-Cmd-S) copies the current photo's
-  settings to the rest of the Library selection, with the same checklist.
+  settings to the rest of the grid selection, with the same checklist.
 - **Reset All Settings** (Shift-Cmd-R) returns every develop setting of
   the photo in Develop, or of every selected photo, to a never-edited
   photo's under the current process, keeping the history.
@@ -25,6 +25,6 @@ The **Photo** menu contains per-photo and selection edits:
   changes the preview, not the photo's settings.
 
 Each command is one undo step. A paste, sync, reset or update onto many
-photos is saved atomically and undone with **Cmd-Z** in the Library (or
-**Photo ▸ Undo Library Step** anywhere); each photo also keeps the step in
+photos is saved atomically and undone with **Cmd-Z** in the grid (or
+**Photo ▸ Undo Archive Step** anywhere); each photo also keeps the step in
 its own history. Pasting never changes a photo's process version.

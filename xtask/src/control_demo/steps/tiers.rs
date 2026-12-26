@@ -296,7 +296,7 @@ fn support_tiers(client: &mut Client, dir: &Path, folder: &Path) -> Result<(), B
     }
     check(
         found,
-        &format!("the Library lists {was_file:?} again after the tiers"),
+        &format!("the grid lists {was_file:?} again after the tiers"),
     )?;
     if was_develop {
         client.execute("library.open", json!({}))?;

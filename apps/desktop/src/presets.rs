@@ -7,7 +7,7 @@
 //! - **Apply** in Develop is one step of the open photo's history, which
 //!   `develop.preset.amount` rescales in place while it is the latest
 //!   step. In the Library it applies at 100 % to the selection as one
-//!   Library step, like a paste.
+//!   archive step, like a paste.
 //! - **Save** captures groups of the open photo's settings (in the
 //!   Library, the current photo's); its LUT is in the app-wide LUT store
 //!   (#368), so the preset works in any catalog.
@@ -15,7 +15,7 @@
 //!   cannot be read is listed with why and never rewritten.
 //! - **Import Presets…** (in [`import`], #175, #255) imports Lysarkiv,
 //!   Lightroom and Camera Raw develop presets, each file's format read
-//!   from its content, after a dry-run review, as one Library undo step.
+//!   from its content, after a dry-run review, as one archive undo step.
 //!   `develop.preset.import` copies one Lysarkiv preset at once (for scripts);
 //!   any other file goes to the review.
 //! - A failure shows in the problem banner (#255), not only in the
@@ -230,7 +230,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
             "develop.preset.apply",
             "Apply Preset",
             "Applies a preset: to the photo open in Develop as one step (at `amount`, \
-             100 by default), or at 100 % to the grid selection as one Library step. \
+             100 by default), or at 100 % to the grid selection as one archive step. \
              Values the preset does not set are kept, as is the photo's process. A LUT \
              the app's LUT store lacks is left out and the rest applies.",
         )
@@ -275,7 +275,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
         CommandSpec::new(
             "develop.preset.save",
             "Save Preset",
-            "Saves groups of the open photo's settings (in the Library, the current \
+            "Saves groups of the open photo's settings (in the grid, the current \
              photo's) as a preset. Its LUT is named by fingerprint: LUTs are app-wide.",
         )
         .param(name())
@@ -543,7 +543,7 @@ impl Live {
         self.show(message);
     }
 
-    /// Shows `message` in the Library's status line. Develop keeps it for
+    /// Shows `message` in the grid's status line. Develop keeps it for
     /// `ui.inspect` only: the status chip over the photo is for render
     /// status and problems, and the Presets panel shows what changed.
     fn show(&self, message: String) {

@@ -49,7 +49,7 @@ pub(super) fn compare_settled(client: &mut Client, stage: &str) -> Result<Sides,
     }
 }
 
-/// Compare in the Library (#106): the first photo and the next side by
+/// Compare in the grid (#106): the first photo and the next side by
 /// side; the candidate wins a pick (Shift+Right, Return) and S swaps with
 /// linked panes; then a pick after an unlinked swap and relinking. Each
 /// opens a prefetched photo beside the comparison, which crashed the app

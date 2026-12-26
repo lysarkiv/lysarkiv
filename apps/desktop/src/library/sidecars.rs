@@ -210,7 +210,7 @@ impl LibraryController {
             self.add_problem(
                 error,
                 "",
-                "Your edits are safe in the archive. Check that the archive's drive is connected, then choose Library ▸ Metadata ▸ Save to Sidecars.",
+                "Your edits are safe in the archive. Check that the archive's drive is connected, then choose Archive ▸ Metadata ▸ Save to Sidecars.",
             );
             self.publish_sidecars();
         }
@@ -392,7 +392,7 @@ impl LibraryController {
             parts.push(if auto {
                 format!("{waiting} sidecar(s) not saved yet; they are tried again when their photos are available")
             } else {
-                format!("{waiting} sidecar(s) not saved yet. Use Library → Metadata → Save to Sidecars")
+                format!("{waiting} sidecar(s) not saved yet. Use Archive → Metadata → Save to Sidecars")
             });
         }
         if let Some(first) = self.sidecars.conflicts.values().next() {

@@ -231,7 +231,7 @@ below their names, with an **Update** button at the first such section.
 Hover over a shortened summary or notice to read the full text.
 **Photo ▸ Update to Current Process** (or that button) shows the photo
 before and after the update, with a list of what changes. If you select
-several photos in the Library, the dialog shows a count instead. Choose
+several photos in the grid, the dialog shows a count instead. Choose
 **Update** to keep every adjustment and move to the current process in
 one undo step, or **Cancel** to leave everything as it was. See
 [Process versions](../tech/process-versions.md#process-versions) and

@@ -52,5 +52,5 @@ rest of the preset still applies).
 - The heading's **⋯** has **Import Presets…** (below) and **Show Presets
   Folder**.
 - **Photo ▸ Apply Preset** lists every preset by group. In Develop it
-  applies to the photo; in the Library, to every selected photo (one
-  Library step, at 100 %).
+  applies to the photo; in the grid, to every selected photo (one
+  archive step, at 100 %).

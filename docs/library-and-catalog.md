@@ -1,4 +1,4 @@
-# Library and Archive Direction
+# Archive Direction
 
 ## Purpose
 
@@ -6,9 +6,11 @@ The application should make large, long-lived photo collections practical to bro
 
 A primary target is a photographer whose collection spans decades, terabytes of originals, multiple storage devices, and periods when some originals are offline. Archive operations should remain fast because browsing and filtering use indexed metadata and cached previews rather than repeatedly reading original RAW files.
 
-## Library model
+<a name="library-model"></a>
 
-A **library** is a logical archive containing:
+## Archive model
+
+An **archive** contains:
 
 - stable asset identities;
 - references to originals and sidecars;

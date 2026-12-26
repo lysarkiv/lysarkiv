@@ -1,5 +1,5 @@
 //! #364: a Lightroom import keeps going with its dialog closed. Its
-//! progress and Cancel Import move to the Library's status bar, only one
+//! progress and Cancel Import move to the grid's status bar, only one
 //! runs at a time, and quitting or switching catalogs asks Cancel import?
 //! first, going on once the import has rolled back.
 

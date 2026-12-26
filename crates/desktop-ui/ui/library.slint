@@ -96,7 +96,7 @@ export global LibraryState {
     // Whether the grid (rather than Develop or Compare) is showing.
     in-out property <bool> active: true;
     in property <bool> has-source: false;
-    // Library ▸ Show Library Sidebar's check mark (the grid's side panel).
+    // Archive ▸ Show Archive Sidebar's check mark (the grid's side panel).
     in property <bool> sidebar-shown: true;
     // Keep the hidden grid's geometry independent of the current view.
     in property <bool> header-shown: true;
@@ -106,7 +106,7 @@ export global LibraryState {
     // folder or volume: a click on the label finds its sidebar row.
     in property <bool> folder-source: false;
     in property <bool> place-source: false;
-    // Library ▸ Include Subfolders, for the session.
+    // Archive ▸ Include Subfolders, for the session.
     in property <bool> include-subfolders: true;
     in property <string> status-label: "";
     // Problems that stay until dismissed or fixed (#411), newest first.
@@ -887,7 +887,7 @@ export component LibraryView inherits Rectangle {
         y: root.filter-shown ? Metrics.bar-height : 0px;
         width: Metrics.splitter-hit-size;
         height: root.height - self.y;
-        label: "Library Sidebar Width";
+        label: "Archive Sidebar Width";
         accessible-id: "splitter.sidebar";
         size: root.sidebar-width;
         minimum: Metrics.panel-width;

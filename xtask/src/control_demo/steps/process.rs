@@ -116,7 +116,7 @@ fn presence_on_older_process(
             break;
         }
     }
-    check(found, "the Library reports the seeded photo's process 7")?;
+    check(found, "the grid reports the seeded photo's process 7")?;
     client.execute("library.open", json!({}))?;
     client.execute(
         "develop.section",
@@ -213,7 +213,7 @@ fn update_process(client: &mut Client, photos: u64, name: &str) -> Result<(), Bo
             break;
         }
     }
-    check(found, "the Library reports the seeded photo's process 2")?;
+    check(found, "the grid reports the seeded photo's process 2")?;
     client.execute("library.open", json!({}))?;
     show_panel_row(client, AMOUNT)?;
     let old = client.screenshot("03-process-old")?;

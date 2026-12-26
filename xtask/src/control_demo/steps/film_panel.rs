@@ -64,7 +64,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         back["inspect"]["film"]["previews"]["stocks"]
             .as_array()
             .is_some_and(|stocks| stocks.len() == 5 && stocks.iter().all(|stock| stock["state"] == "ready")),
-        "Film shows the previews again after a trip to the Library",
+        "Film shows the previews again after a trip to the grid",
     )?;
     show_panel_row(client, disclosure)?;
     client.call("ui.click", json!({"id": disclosure}))?;

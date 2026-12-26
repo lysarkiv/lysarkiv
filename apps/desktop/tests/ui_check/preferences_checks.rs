@@ -111,8 +111,17 @@ fn settings_is_a_view_in_the_main_window_and_goes_back_to_where_you_were() {
         1
     );
     assert!(!titles.iter().any(|title| title == "Settings"));
+    assert!(!titles.iter().any(|title| title == "Library"));
     let switcher = modes(&ui);
     assert_eq!(switcher, ["mode.library", "mode.loupe", "mode.develop"]);
+    for (id, label) in switcher.iter().zip(["Grid", "Loupe", "Develop"]) {
+        assert_eq!(
+            widgets::find(&ui.app, id).unwrap().label.as_deref(),
+            Some(label)
+        );
+    }
+    menu_item(&mut ui, "Archive", "Include Subfolders");
+    WindowInner::from_pub(ui.app.window()).close_all_popups();
     menu_item(&mut ui, "Photo", "Copy Settings…");
     ui.snapshot("photo-menu");
     assert!(popup_item(&ui, "Before / After  (Y)").is_none());

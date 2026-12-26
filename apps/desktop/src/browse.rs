@@ -1,7 +1,7 @@
 //! Library ↔ Develop: connects the Library's callbacks to the controller
 //! and switches the one window between the grid, Compare, the Loupe
 //! ([`crate::loupe`], #190) and Develop. Culling keys and the Photo menu
-//! apply to the grid selection in the Library and to the open photo in
+//! apply to the grid selection and to the open photo in
 //! the Loupe and Develop. Develop steps through the Library's
 //! [`PhotoSequence`] with [`step_to`]. While two photos are compared
 //! (#57, [`crate::compare`]), stepping brings in another candidate and
@@ -292,7 +292,7 @@ fn install_info(app: &AppWindow, library: &Rc<RefCell<LibraryController>>) {
     });
 }
 
-/// A culling decision: on the grid selection in the Library, on the photo
+/// A culling decision: on the grid selection, on the photo
 /// open in Develop, or on the active side of a comparison. `advance`
 /// (Shift) moves on afterwards, as do Auto Advance and Caps Lock.
 pub(crate) fn cull(
@@ -321,7 +321,7 @@ fn cull_selection(library: &RefCell<LibraryController>, command: CullCommand, ad
 }
 
 /// Culls the photo open in Develop and, with auto-advance, opens the next
-/// developable photo of the Library's sequence.
+/// developable photo of the grid's sequence.
 fn cull_develop_photo(
     app: &AppWindow,
     library: &RefCell<LibraryController>,
@@ -381,7 +381,7 @@ pub fn open_strip_photo(
     })
 }
 
-/// Undoes (or with `redo`, redoes) the Library's last step: culling, or
+/// Undoes (or with `redo`, redoes) the archive's last step: culling, or
 /// settings pasted or synced onto several photos (#58).
 pub(crate) fn library_undo(
     app: &AppWindow,
@@ -507,7 +507,7 @@ fn report_library_step(
     tell(app, library, message);
 }
 
-/// Shows `message` in the Library's status line, or on the stage's.
+/// Shows `message` in the grid's status line, or on the stage's.
 pub(crate) fn tell(app: &AppWindow, library: &RefCell<LibraryController>, message: String) {
     if app.global::<LibraryState>().get_active() {
         library.borrow_mut().report(message);
@@ -725,8 +725,8 @@ pub(crate) fn sync_open_version(
 }
 
 /// Left/Right in Develop: the nearest developable photo `delta`'s way in
-/// the Library's sequence. Nothing happens past either end, or when the
-/// open photo is not in the Library. A photo the filter hides steps from
+/// the grid's sequence. Nothing happens past either end, or when the
+/// open photo is not in the grid. A photo the filter hides steps from
 /// where it would sit.
 pub(crate) fn step(
     app: &AppWindow,
@@ -776,7 +776,7 @@ pub(crate) fn next_in_sequence(
     found.map(|entry| entry.id.clone())
 }
 
-/// Opens `target` of the Library's sequence in Develop and keeps the grid
+/// Opens `target` of the grid's sequence in Develop and keeps the grid
 /// selection on it: the one entry point for stepping (arrow keys, opening
 /// from the grid, culling auto-advance, and later the filmstrip). It shows the
 /// photo's stand-in at once and prefetches its neighbours in the direction
@@ -814,7 +814,7 @@ pub fn step_to_index(
 ) -> Result<(), String> {
     let sequence = library.borrow().sequence();
     let Some(entry) = sequence.get(index) else {
-        return Err("that photo is no longer in the Library".to_owned());
+        return Err("that photo is no longer in the archive".to_owned());
     };
     if !entry.developable {
         return Err(format!(

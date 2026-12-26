@@ -4,7 +4,7 @@
 
 The Loupe (**E**, or **View ▸ Loupe**) shows one photo large with its edits
 applied and no develop controls, for looking and culling. **E** opens it
-from the Library, Develop, Compare and Survey.
+from the grid, Develop, Compare and Survey.
 
 - The [Info panel](info-panel.md#info-panel) is on the right (**Tab** or **Shift-I**
   hides it) and the filmstrip below; click a filmstrip thumbnail to show

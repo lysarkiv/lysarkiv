@@ -105,7 +105,7 @@ pub(super) fn copy_paste_sync_before_after_and_grouped_undo() {
     assert_eq!(ui.steps(), (1, 1));
     assert_eq!(exposure_of(1), 1.5);
     assert_eq!(turns_of(1), 0, "crop & rotate was not copied");
-    assert!(!cull.get_can_undo(), "not a Library step");
+    assert!(!cull.get_can_undo(), "not an archive step");
     ui.shortcut(&[Key::Control], 'z');
     assert_eq!(exposure_of(1), 0.0);
 
@@ -182,7 +182,7 @@ pub(super) fn copy_paste_sync_before_after_and_grouped_undo() {
     assert_eq!(document.history().redo_label(), Some("Sync Settings"));
 
     // Shift-Cmd-R resets every selected photo to a never-edited photo's
-    // settings as one Library step (#118); undo restores them.
+    // settings as one archive step (#118); undo restores them.
     let never_edited = develop_settings::DevelopSettings::default();
     let edited: Vec<_> = (0..3).map(stored).collect();
     assert!(edited.iter().all(|settings| *settings != never_edited));
@@ -207,7 +207,7 @@ pub(super) fn copy_paste_sync_before_after_and_grouped_undo() {
     assert_eq!(stored(index), never_edited);
     assert_eq!(ui.steps(), (cursor + 1, cursor + 1));
     assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Reset All"));
-    assert_eq!(cull.get_undo_label(), library_step, "not a Library step");
+    assert_eq!(cull.get_undo_label(), library_step, "not an archive step");
     ui.shortcut(&[Key::Control], 'z');
     assert_eq!(stored(index), edited[index]);
     ui.shortcut(&[Key::Control, Key::Shift], 'z');
@@ -220,7 +220,7 @@ pub(super) fn copy_paste_sync_before_after_and_grouped_undo() {
 }
 
 /// Photo ▸ Reset Geometry of Selection (#169) resets the framing of
-/// every selected photo whose framing is not as shot as one Library step,
+/// every selected photo whose framing is not as shot as one archive step,
 /// keeping their turns and every other setting; undo restores them.
 pub(super) fn reset_geometry_of_the_library_selection_is_one_library_step() {
     use image_domain::{CropRect, Geometry};
@@ -304,7 +304,7 @@ pub(super) fn reset_geometry_of_the_library_selection_is_one_library_step() {
     assert_eq!(
         cull.get_undo_label(),
         "Undo Reset Geometry (2 Photos)",
-        "one Library step"
+        "one archive step"
     );
     ui.shortcut(&[Key::Control], 'z');
     assert_eq!((0..3).map(stored).collect::<Vec<_>>(), edited);

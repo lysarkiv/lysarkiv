@@ -390,7 +390,7 @@ pub struct LibraryController {
     /// FOLDERS' tree, the background synchronisations and Include
     /// Subfolders (#227).
     folders: folders::Folders,
-    /// The collections, the target and the Library sidebar's rows.
+    /// The collections, the target and the Archive sidebar's rows.
     sidebar: collections::Sidebar,
     /// Every row of the source, in path order.
     rows: Vec<LibraryPhoto>,
@@ -773,7 +773,7 @@ impl LibraryController {
         let folder = folder.to_path_buf();
         let Some(index) = self.index.as_mut() else {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
-            return Err(format!("the Library is unavailable: {reason}"));
+            return Err(format!("The archive can't be opened: {reason}"));
         };
         eprintln!("library: opening {} ({mode:?})", folder.display());
         self.opened_at = Some(Instant::now());
@@ -1328,7 +1328,7 @@ impl LibraryController {
     fn monitor(&self) -> Result<&VolumeMonitor, String> {
         self.volumes.as_ref().ok_or_else(|| {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
-            format!("the Library is unavailable: {reason}")
+            format!("The archive can't be opened: {reason}")
         })
     }
 
@@ -1886,7 +1886,7 @@ impl LibraryController {
         matches!(step, Some(LibraryStep::PresetImport(_)))
     }
 
-    /// Undoes the last Library step: culling, or a multi-photo settings
+    /// Undoes the last archive step: culling, or a multi-photo settings
     /// change. `Ok(None)` when there is nothing to undo.
     pub fn undo(&mut self) -> Result<Option<Undone>, String> {
         self.commit_pending()?;
@@ -2549,7 +2549,7 @@ impl LibraryController {
     pub fn develop_blocker_at(&self, index: usize) -> Option<String> {
         match self.shown(index) {
             Some(photo) => Self::develop_blocker(photo).or_else(|| self.trash_blocker(&photo.id)),
-            None => Some("that photo is no longer in the Library".to_owned()),
+            None => Some("that photo is no longer in the archive".to_owned()),
         }
     }
 
@@ -2615,7 +2615,7 @@ impl LibraryController {
 
     /// Where `id` would sit in the sequence when the filter hides it (for
     /// example after culling it out in Develop): the index of the first
-    /// shown photo after it. `None` when it is shown or not in the Library.
+    /// shown photo after it. `None` when it is shown or not in the grid.
     pub fn sequence_gap(&self, id: &PhotoId) -> Option<usize> {
         if self.positions.contains_key(id) {
             return None;
@@ -3714,7 +3714,7 @@ impl LibraryController {
                         "No photos in this set's collections yet".to_owned()
                     }
                     _ => "No photos in this collection yet: select some and press B, or use \
-                          Library ▸ Add to Collection…"
+                          Archive ▸ Add to Collection…"
                         .to_owned(),
                 }
             }

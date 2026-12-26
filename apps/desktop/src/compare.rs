@@ -64,7 +64,7 @@ pub fn toggle(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Ed
             .borrow()
             .version()
             .cloned()
-            .ok_or_else(|| "Compare needs a photo of the Library".to_owned())
+            .ok_or_else(|| "Compare needs a photo in the archive".to_owned())
             .and_then(|select| {
                 let candidate = neighbour_version(library, &select.photo)?;
                 Ok((select, candidate))
@@ -93,7 +93,7 @@ fn grid_pair(library: &RefCell<LibraryController>) -> Result<(Version, Version),
     let select = resolve(
         selected
             .next()
-            .ok_or_else(|| "Compare needs a photo of the Library".to_owned())?,
+            .ok_or_else(|| "Compare needs a photo in the archive".to_owned())?,
     )?;
     let candidate = match selected.next() {
         Some(look) => resolve(look)?,

@@ -419,7 +419,7 @@ impl LibraryController {
     ) -> Result<BTreeMap<catalog_sqlite::VolumeId, catalog_sqlite::Volume>, String> {
         self.catalog
             .as_ref()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?
+            .map_err(|error| format!("The archive can't be opened: {error}"))?
             .volumes()
             .map(|volumes| {
                 volumes
@@ -667,7 +667,7 @@ impl LibraryController {
     fn removal_summary(&self, photos: &[PhotoId]) -> Result<RemovalSummary, String> {
         self.catalog
             .as_ref()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?
+            .map_err(|error| format!("The archive can't be opened: {error}"))?
             .removal_summary(photos)
             .map_err(|error| format!("could not read the photos: {error}"))
     }
@@ -790,7 +790,7 @@ impl LibraryController {
             let catalog = self
                 .catalog
                 .as_ref()
-                .map_err(|error| format!("the Library is unavailable: {error}"))?;
+                .map_err(|error| format!("The archive can't be opened: {error}"))?;
             let run = review::delete(photos, catalog, &mounts);
             return self.finish_permanent_delete(run);
         }
@@ -824,7 +824,7 @@ impl LibraryController {
         if !run.photos.is_empty() {
             self.catalog
                 .as_mut()
-                .map_err(|error| format!("the Library is unavailable: {error}"))?
+                .map_err(|error| format!("The archive can't be opened: {error}"))?
                 .remove_photos_permanently(&run.photos)
                 .map_err(|error| {
                     format!("{status}, but the archive could not be updated: {error}")
@@ -1346,7 +1346,7 @@ impl LibraryController {
         let removed = held.and_then(|held| {
             self.catalog
                 .as_mut()
-                .map_err(|error| format!("the Library is unavailable: {error}"))
+                .map_err(|error| format!("The archive can't be opened: {error}"))
                 .and_then(|catalog| {
                     catalog
                         .remove_photos_into_holding(&ids, &held, &attempted)
@@ -1427,7 +1427,7 @@ impl LibraryController {
         {
             self.catalog
                 .as_mut()
-                .map_err(|error| format!("the Library is unavailable: {error}"))
+                .map_err(|error| format!("The archive can't be opened: {error}"))
                 .and_then(|catalog| {
                     catalog
                         .restore_trashed(&removed.only(&ids))
@@ -1480,7 +1480,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_ref()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let mut valid = Vec::new();
         for target in targets {
             let mount = mount_of(&mounts, &target.path);

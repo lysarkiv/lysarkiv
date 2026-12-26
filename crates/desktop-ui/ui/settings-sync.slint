@@ -41,14 +41,14 @@ export global SettingsSync {
     callback paste();
     callback sync();
     // Photo ▸ Reset All Settings (Cmd-Shift-R, #118): the open photo, or
-    // the Library selection, back to a never-edited photo's settings.
+    // the grid selection, back to a never-edited photo's settings.
     callback reset-all();
     // Photo ▸ Reset Geometry (#169): the crop, angle, guides, Transform
     // and Lens of the open photo (in the crop tool while it is open), or of
-    // the Library selection, back to as shot, keeping the turns and flip.
+    // the grid selection, back to as shot, keeping the turns and flip.
     callback reset-geometry();
     // Photo ▸ Update to Current Process (#140): the open photo, or the
-    // Library selection, to the latest process, keeping every setting.
+    // grid selection, to the latest process, keeping every setting.
     callback update-process();
     callback toggle-group(int);
     callback set-all(bool);

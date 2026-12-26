@@ -51,7 +51,7 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     assert_eq!(layout::View::of(&ui.app), layout::View::Library);
     assert!(
         commands.is_enabled("view.side_panel"),
-        "the Library sidebar (#228)"
+        "the Archive sidebar (#228)"
     );
     assert!(!commands.is_enabled("view.filmstrip"), "no filmstrip");
     assert!(commands.is_enabled("view.toggle_panels"));
@@ -505,7 +505,7 @@ pub(super) fn splitters_resize_the_side_panel_and_filmstrip_per_view_and_are_rem
     };
 
     let (mut ui, library) = launch();
-    // The grid's one pane is the Library sidebar (#228).
+    // The grid's one pane is the Archive sidebar (#228).
     assert!(shown(&ui, "splitter.sidebar"));
     assert!(!shown(&ui, "splitter.side"));
     assert!(!shown(&ui, "splitter.filmstrip"));

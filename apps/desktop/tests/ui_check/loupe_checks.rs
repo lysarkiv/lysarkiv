@@ -161,7 +161,7 @@ pub(super) fn the_loupe_is_entered_and_left_from_every_view() {
     in_loupe(&mut ui);
     assert!(ui.editor.candidate().is_none(), "the comparison ended");
     assert_eq!(open(&ui), Some(ids[2].clone()), "the active side");
-    // View > Library Grid ends a comparison in the grid, as G and Esc do;
+    // View > Grid ends a comparison in the grid, as G and Esc do;
     // in the grid it is disabled.
     ui.key('c');
     assert_eq!(view(&mut ui), layout::View::Compare);
@@ -322,7 +322,7 @@ pub(super) fn the_loupe_culls_and_steps_in_the_grids_order() {
     assert_eq!(open(&ui), Some(ids[0].clone()), "no advance");
     ui.snapshot("loupe-2-culled");
 
-    // Cmd-Z undoes the Library's last step, as in the grid.
+    // Cmd-Z undoes the archive's last step, as in the grid.
     assert_eq!(app.global::<CullState>().get_undo_label(), "Undo Red Label");
     ui.shortcut(&[Key::Control], 'z');
     assert_eq!(cull.get_develop().label, 0);

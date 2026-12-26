@@ -80,7 +80,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              time. Nothing changes until Relink (`library.relink.confirm`, or `apply`). \
              `ui.inspect` `library.relink` has the plan.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional(
             "folder",
             ParamKind::Text,
@@ -110,7 +110,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              or on a volume that is away to the folder that now holds them (`to`; the folder \
              picker without it), and shows the plan, as Find Missing Folder… does.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(to_param())
         .param(apply_param()),
         context.when(|app| {
@@ -203,7 +203,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              folder's missing photos, to where they were found. Detected moves are never \
              relinked without this.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(index_param("The detected move."))
         .param(ParamSpec::optional(
             "destination",
@@ -247,7 +247,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              Their culling, settings, metadata and collection memberships go with them. Asks \
              first, saying what is lost, unless `confirm` is true. One undo step.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional(
             "folder",
             ParamKind::Text,

@@ -72,7 +72,7 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
             "01-lightroom-import-orientation.png",
         ),
         (
-            "Writing photos to the Library",
+            "Writing photos to the archive",
             "01-lightroom-import-writing.png",
         ),
     ] {
@@ -257,7 +257,7 @@ fn lightroom(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 /// #364: Continue in background leaves the import running, with progress and Cancel
-/// Import in the Library's status bar; quitting asks Cancel import? first.
+/// Import in the grid's status bar; quitting asks Cancel import? first.
 /// Large enough that the import is still running for the screenshots.
 fn background(client: &mut Client, dir: &Path, photos: &Value) -> Result<(), Box<dyn Error>> {
     client.execute("lightroom.cancel", json!({}))?;

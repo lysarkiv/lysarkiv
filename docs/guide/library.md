@@ -1,8 +1,10 @@
-## Library
+<a name="library"></a>
 
-![The Library grid](../img/library.jpg)
+## Grid
 
-The Library indexes the folder in the background and shows a thumbnail
+![The grid](../img/library.jpg)
+
+Lysarkiv indexes the folder in the background and shows a thumbnail
 grid as thumbnails arrive: first the RAW files' embedded previews, then
 thumbnails developed with each photo's settings, cropped and rotated like
 the developed photo. A file with no embedded preview that the app can
@@ -16,11 +18,11 @@ count.
 
 **The sidebar**
 
-The Library sidebar, left of the grid, lists the **sources** the grid can
+The Archive sidebar, left of the grid, lists the **sources** the grid can
 show; click one (or use **Up**/**Down** and **Enter** in the sidebar) to
-show it. **Tab** in the grid (or **Library ▸ Show Library Sidebar**) hides
+show it. **Tab** in the grid (or **Archive ▸ Show Archive Sidebar**) hides
 and shows it; drag its edge to widen it. Click a section's heading to
-fold it. The Library remembers all of this with the layout.
+fold it. Lysarkiv remembers all of this with the layout.
 
 - **ARCHIVE**: **All Photos** (every photo in the archive), the
   **Quick Collection** and, while any photo is missing, **Missing
@@ -55,10 +57,10 @@ around existing folders becomes their parent. **+** on the heading opens
   inside it are checked in the background. An empty folder says *No
   photos from this folder in the archive*, with **Import Photos…** and
   **Sync Folder…**. Click a volume to see all its photos in the archive.
-- **Library ▸ Include Subfolders** (also **Subfolders** in the header)
+- **Archive ▸ Include Subfolders** (also **Subfolders** in the header)
   decides whether a folder shows its subfolders' photos too. It is on
   until you turn it off, for as long as the app runs.
-- **Sync Folder…** on a folder's right-click menu (or **Library ▸ Sync
+- **Sync Folder…** on a folder's right-click menu (or **Archive ▸ Sync
   Folder…**) looks for new photos in the folder and below it, and shows
   them in the [Import Photos…](opening-photos.md#importing-photos) review,
   ready to add in place. Nothing is added until you click **Import**. It
@@ -95,11 +97,11 @@ The usual case is moving a folder to a NAS. Copy it to the share (in the
 Finder or with `rsync`), put the local copy in the Trash, bring the
 share's copies in with **Sync Folder…** on the share's folder, and let the
 local folder be checked (it is when you click it, or when you choose
-**Check Photos** on its volume). The Library then notices that the
+**Check Photos** on its volume). Lysarkiv then notices that the
 missing photos and the share's new copies are the same files, and a
 banner above the grid asks *"Rome moved to NAS ▸ 2024 ▸ Rome? 214 missing
 photos match."* (The status line says *1 move to review*, also from
-**Library ▸ Review Detected Moves…**.)
+**Archive ▸ Review Detected Moves…**.)
 
 - **Review…** shows the plan: how many photos were found, how many differ,
   and what happens to the share's copies. **Relink** applies it.
@@ -112,9 +114,9 @@ photos match."* (The status line says *1 move to review*, also from
 
 To point the archive at a folder yourself:
 
-- **Library ▸ Find Missing Folder…** (or the right-click menu of a folder
+- **Archive ▸ Find Missing Folder…** (or the right-click menu of a folder
   with missing photos) asks where the folder is now.
-- **Library ▸ Locate…** asks where the selected photos are now.
+- **Archive ▸ Locate…** asks where the selected photos are now.
 
 A dry run comes first, on a background thread, and the sheet shows the
 result before anything changes:
@@ -133,10 +135,10 @@ result before anything changes:
 
 If you relink to a folder that is not yet in the archive, it is added.
 
-**Library ▸ Show Missing Photos** (or **Missing Photos** in ARCHIVE) shows
+**Archive ▸ Show Missing Photos** (or **Missing Photos** in ARCHIVE) shows
 every missing photo.
 
-**Library ▸ Remove from Archive…** takes the selected photos out of the
+**Archive ▸ Remove from Archive…** takes the selected photos out of the
 archive, and with them their culling, edits, keywords and collection
 memberships. The files stay on disk. The confirmation says what would be
 lost. A folder's or volume's right-click menu removes it with everything

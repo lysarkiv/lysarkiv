@@ -1,4 +1,4 @@
-//! Offline previews in the Library (#227, step 3): the policy, rules,
+//! Offline previews in the grid (#227, step 3): the policy, rules,
 //! budget and marks `library.previews.*` set, Settings ▸ Previews (#441),
 //! and what `ui.inspect` reports of them. The catalog keeps the settings; the background pass
 //! ([`library_index::OfflinePreviews`]) is poked to plan again after each.

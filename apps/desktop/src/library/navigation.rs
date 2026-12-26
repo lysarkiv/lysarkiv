@@ -1,4 +1,4 @@
-//! Keyboard navigation in the Library grid, as pure index arithmetic.
+//! Keyboard navigation in the grid, as pure index arithmetic.
 
 /// A navigation key, already decoded from the platform key text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -9,8 +9,8 @@
 //! became of each, and the tools Lysarkiv does not have yet. A file or folder
 //! that cannot be read, or holds no presets, opens the review with why. `preset_import.group` imports every
 //! preset into one group instead of its pack's. `preset_import.import`
-//! writes the presets as one Library undo step (Photo ▸ Undo Library
-//! Step, or ⌘Z in the Library), like a Lightroom catalog import.
+//! writes the presets as one archive undo step (Photo ▸ Undo Library
+//! Step, or ⌘Z in the grid), like a Lightroom catalog import.
 //!
 //! Reading the presets and writing them run on a thread of their own
 //! ([`crate::worker`]), so the window stays responsive with thousands of
@@ -409,7 +409,7 @@ impl Review {
     }
 }
 
-/// The Library step's label for the presets written.
+/// The archive step's label for the presets written.
 fn step_label(written: &[Written]) -> String {
     match written {
         [one] => format!("Import Preset “{}”", one.name),
@@ -694,7 +694,7 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
             "preset_import.import",
             "Import the Reviewed Presets",
             "Writes the presets the review imports, in the background (ui.settle waits \
-             for it), as one Library undo step, and closes the review when it is done.",
+             for it), as one archive undo step, and closes the review when it is done.",
         ),
         reviewing,
         ui.run(Live::confirm_import),

@@ -1,5 +1,5 @@
 //! Sources and collections (#228): `library.source`, `library.sidebar` and
-//! `library.collection.*`, with the Library sidebar's, the dialogs' and the
+//! `library.collection.*`, with the Archive sidebar's, the dialogs' and the
 //! Info panel's callbacks, which do what these commands do.
 //!
 //! B and the collection commands apply to the photos culling applies to:
@@ -155,14 +155,14 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.source",
             "Show Source",
-            "Shows a source in the grid, as a click in the Library sidebar does: `all` (All \
+            "Shows a source in the grid, as a click in the Archive sidebar does: `all` (All \
              Photos), `quick` (the Quick Collection), `missing` (Missing Photos, #227 step 4), `import` \
              (Previous Import, #305), `collection` (by `id`; a set shows every \
              photo of its collections), `keyword` (by `id`: the photos with it or a keyword \
              below it), `volume` (by `id`: every photo on it, from the \
              archive) or `folder` (by `path`, or by the archive `id` in `ui.inspect`'s \
              `folders`: what the archive has there, checked while it shows and added to only \
-             as Settings ▸ Folders says, #399). `subfolders` turns Library ▸ \
+             as Settings ▸ Folders says, #399). `subfolders` turns Archive ▸ \
              Include Subfolders on or off for the session (alone, it applies to the source \
              shown). The filter is kept per source for the session.",
         )
@@ -250,7 +250,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              Smart collections). Without `name` it opens the dialog, or for `smart` the rules \
              editor, starting from `rules` if given (Cmd-N). One undo step.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional("name", ParamKind::Text, "Its name."))
         .param(id_param(
             "parent",
@@ -534,7 +534,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              the Loupe, Develop (no tool open), Compare's active side and Survey. `advance` \
              (Shift-B) moves on to the next photo. One undo step.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(id_param(
             "collection",
             "The collection; the target without it.",
@@ -586,7 +586,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Opens the collection picker for the photos B applies to: type to filter, Return \
              adds them to the highlighted collection.",
         )
-        .menu("Library"),
+        .menu("Archive"),
         context.when(always),
         context.run(|app, library, editor, _| {
             let photos = b_photos(app, library, editor);
@@ -605,7 +605,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Takes every photo out of the Quick Collection (the photos stay in the archive \
              and on disk). One undo step.",
         )
-        .menu("Library"),
+        .menu("Archive"),
         context.when(always),
         context.run(|app, library, _, _| {
             let cleared = library.borrow_mut().clear_quick_collection();
@@ -682,8 +682,8 @@ pub fn install(
     registry.register(
         CommandSpec::new(
             "library.sidebar",
-            "Show Library Sidebar",
-            "Shows or hides the Library sidebar in the grid (Tab; toggles without `shown`), \
+            "Show Archive Sidebar",
+            "Shows or hides the Archive sidebar in the grid (Tab; toggles without `shown`), \
              and opens or closes one of its levels: `section` is `catalog`, `folders`, \
              `collections`, `keywords`, a volume's `volume.<id>`, a folder's \
              `folder.<volume>:<path>`, a set's `collection.<id>` or a keyword's \
@@ -691,7 +691,7 @@ pub fn install(
              its state (toggles without it). `reveal` opens the levels above the source's row \
              and scrolls to it, as a click on the header's label does. Kept with the layout.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional("shown", ParamKind::Bool, "Shown."))
         .param(ParamSpec::optional(
             "section",

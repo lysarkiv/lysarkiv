@@ -1,4 +1,4 @@
-//! File ▸ Export… (#62): exports the Library selection, or the photo open
+//! File ▸ Export… (#62): exports the grid selection, or the photo open
 //! in Develop, as sRGB JPEGs through `render-core`, the same render as
 //! the shared renderer, with each photo's stored develop settings.
 //!
@@ -1266,7 +1266,7 @@ impl LeftOut {
     }
 }
 
-/// What File ▸ Export… would export now: the Library selection, or the
+/// What File ▸ Export… would export now: the grid selection, or the
 /// photo open in Develop, each with its stored develop settings, and the
 /// photos it leaves out.
 pub fn jobs(

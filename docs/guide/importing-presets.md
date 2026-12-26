@@ -49,7 +49,7 @@ why at the top of the review.
 A large folder takes a moment to read, and thousands of presets take a
 while to write: the review shows how far it is ("Importing: 800 of
 3,065…"), and **Cancel** stops before the next preset. The presets written
-before you cancel stay; in the Library, the status line says how many. Until the
+before you cancel stay; in the grid, the status line says how many. Until the
 import is done, presets can't be saved, renamed or deleted, and no other
 import starts.
 
@@ -61,8 +61,8 @@ only what the Lightroom preset held, so a preset that only lifts the
 blacks leaves the rest of the photo alone, and a Tone Curve preset that
 holds only the RGB curve leaves the colour curves alone. The same preset
 is never imported twice; a different preset with a name already in the
-group gets a " 2". The import is one Library undo step (**Cmd-Z** in the
-Library, or **Photo ▸ Undo Import Presets** anywhere), which
+group gets a " 2". The import is one archive undo step (**Cmd-Z** in the
+the grid, or **Photo ▸ Undo Import Presets** anywhere), which
 removes the presets it wrote unless you have changed them since; redo
 writes them again.
 
@@ -80,7 +80,7 @@ you can check them against the preset.
 
 When a preset action fails (a file that is not a preset, a folder that
 cannot be written), a red banner at the bottom of the window says why,
-in the Library and in Develop alike, until you dismiss it (**×**) or the
+in the grid and in Develop alike, until you dismiss it (**×**) or the
 next preset action works. The log has it too.
 
 #### Import from Lightroom / Camera Raw

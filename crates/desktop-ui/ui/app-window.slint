@@ -297,7 +297,7 @@ export component AppWindow inherits Window {
                 activated => { Commands.run("migrate.open", ""); }
             }
             MenuSeparator { }
-            // The Library selection, or the photo open in Develop (#62).
+            // The grid selection, or the photo open in Develop (#62).
             MenuItem {
                 title: "Export…";
                 enabled: Commands.is-enabled("export.open");
@@ -532,7 +532,7 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             // Presets (#188): saved from the open (or current) photo, and
-            // applied to it or to the Library selection.
+            // applied to it or to the grid selection.
             MenuItem {
                 title: "Save Current Settings as Preset…";
                 enabled: Commands.is-enabled("develop.preset.new");
@@ -605,7 +605,7 @@ export component AppWindow inherits Window {
         }
         // Sources and collections (#228; #227 adds folders and volumes).
         Menu {
-            title: "Library";
+            title: "Archive";
             Menu {
                 title: "Metadata";
                 MenuItem {
@@ -615,7 +615,7 @@ export component AppWindow inherits Window {
                 }
             }
             MenuItem {
-                title: "Show Library Sidebar  (Tab)";
+                title: "Show Archive Sidebar  (Tab)";
                 enabled: Commands.is-enabled("library.sidebar");
                 checkable: true;
                 checked: LibraryState.sidebar-shown;
@@ -753,7 +753,7 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             MenuItem {
-                title: "Library Grid  (G)";
+                title: "Grid  (G)";
                 enabled: Commands.is-enabled("view.grid");
                 activated => { Commands.run("view.grid", ""); }
             }
@@ -1017,7 +1017,7 @@ export component AppWindow inherits Window {
         Rectangle {
             vertical-stretch: 1;
             // The stage: Develop, the Loupe (#190), or two photos compared
-            // in the Library (#57, #106).
+            // in the grid (#57, #106).
             develop-mode := Rectangle {
                 width: parent.width;
                 height: parent.height;

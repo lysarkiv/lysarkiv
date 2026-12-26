@@ -219,7 +219,7 @@ impl Backfill {
     ) -> Result<BackfillRun, CatalogError> {
         progress
             .start(
-                "Checking the linked photos in this Library",
+                "Checking the linked photos in this archive",
                 Some(
                     self.catalogs
                         .iter()

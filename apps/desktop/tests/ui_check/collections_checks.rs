@@ -1,6 +1,6 @@
 use super::*;
 
-/// Collections (#228): the Library sidebar in the grid (Tab), B and
+/// Collections (#228): the Archive sidebar in the grid (Tab), B and
 /// Shift-B in the grid, the Loupe, Develop, Compare and Survey with ● on
 /// the photos in the target collection, New Collection… (Cmd-N) making the
 /// target, a collection as the source with Delete taking photos out of it

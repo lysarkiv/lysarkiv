@@ -263,7 +263,7 @@ thread_local! {
 
 /// Makes `app`, the Library and Develop window, the window every panel is
 /// a sheet on: never Settings or whichever window happens to be main, as
-/// the result always applies to the Library.
+/// the result always applies to the grid.
 pub fn set_parent(app: &crate::AppWindow) {
     use slint::ComponentHandle;
     PARENT.with(|parent| *parent.borrow_mut() = Some(app.as_weak()));

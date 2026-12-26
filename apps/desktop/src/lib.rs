@@ -79,7 +79,7 @@ Usage: photo-workflow-desktop [--catalog ARCHIVE_PATH] [--control DIR] [--preset
 
 Open a camera RAW file in the zoomable Develop view (a binned draft appears
 first, then regional 1:2 and 1:1 tiles as you zoom), or a FOLDER in the
-Library. Every format rawler reads is accepted (CR2, CR3, CRW, DNG, NEF, RAF,
+grid. Every format rawler reads is accepted (CR2, CR3, CRW, DNG, NEF, RAF,
 ARW, ORF, RW2 and more), as are demosaiced (LinearRaw) DNGs such as Apple
 ProRAW; cameras outside the reviewed fixtures open with a
 \"Camera not validated\" note, and files that cannot be developed (Sigma
@@ -90,10 +90,10 @@ Lysarkiv > Settings… > At Launch > Show the import screen opens File > Import 
 instead. A source that is gone or offline gives way to All Photos. Without a
 session, a source-checkout run on the default archive, without --catalog,
 opens the reviewed Pentax K10D PEF fixture;
-the macOS app bundle opens the Library. The bundle logs to
+the macOS app bundle opens the grid. The bundle logs to
 ~/Library/Logs/Lysarkiv/.
 
-The Library indexes a folder in the background and shows a thumbnail grid.
+Lysarkiv indexes a folder in the background and shows a thumbnail grid.
 Arrow keys, Home/End and PageUp/PageDown select (Shift extends, Cmd-click
 adds, Cmd-A selects all); D or a double-click opens Develop; Esc or G
 returns to the grid. Originals are only read, except by Photo ▸ Move to
@@ -102,7 +102,7 @@ that is not connected show OFFLINE (dimmed, with their thumbnails, culling
 and edits) and come back by themselves when it is; a photo whose file was
 not found on a connected volume shows MISSING. A share mounted under
 another name or host is recognised; if it is only recognised by its
-photos, the app asks once whether it is the same. The Library sidebar
+photos, the app asks once whether it is the same. The Archive sidebar
 beside the grid (Tab hides it) lists the sources the grid shows: All
 Photos, the Quick Collection, every folder in the archive grouped by volume
 (FOLDERS; counts include subfolders), your collections and sets, and your
@@ -110,12 +110,12 @@ keywords.
 File > Import Photos... (Shift-Cmd-I) lists a memory card or folder by
 day with thumbnails and adds the checked photos to the archive where they
 are (photos already in the archive are dimmed; videos and other files are
-skipped); ARCHIVE > Previous Import shows them. Library > Include Subfolders shows a
-folder's subfolders' photos too; Library > Synchronize Folder rescans it.
+skipped); ARCHIVE > Previous Import shows them. Archive > Include Subfolders shows a
+folder's subfolders' photos too; Archive > Synchronize Folder rescans it.
 A volume's folders in the archive are synchronised in the background when it
 connects, while a dot spinner turns on its row.
 
-Library > Offline Previews... sets what each external disk or share keeps
+Archive > Offline Previews... sets what each external disk or share keeps
 to show its photos while it is away: None (thumbnails only), As viewed,
 Selected (picked, rated, recent or collected photos) or All, each with
 its cost in disk and time, plus the budget for viewed previews and Free
@@ -130,24 +130,24 @@ share and the original put in the Trash), the next scans notice the copies
 and a banner above the grid asks whether Rome moved there; Review... shows
 what would be relinked and Relink points the archive at the new place,
 keeping every photo's culling, edits, keywords and collections. Nothing is
-relinked without asking. Library > Find Missing Folder... and Locate...
+relinked without asking. Archive > Find Missing Folder... and Locate...
 do the same for a folder or the selected photos you point at; matches need
 the same name, size, content and capture time. When copies also sit in
-another folder, Review...'s To list offers it too. Library > Show Missing
+another folder, Review...'s To list offers it too. Archive > Show Missing
 Photos lists them; Remove from Archive... takes photos, a folder or a
 volume out of the archive, never off the disk. Both are one undo step.
 
-Collections group photos in the archive. Library > New Collection...
+Collections group photos in the archive. Archive > New Collection...
 (Cmd-N) makes one, and can make it the target collection, which B adds to
 and whose photos show a dot. B puts the selection (or the photo shown in
 the Loupe, Develop, Compare's active side or Survey's active photo) in the
 target collection, or takes it out again; Shift-B also moves on. With a
 collection shown in the grid, Delete or Backspace takes photos out of it
-(never off the disk). Library > Add to Collection... picks any collection.
-Every change is one Library undo step.
+(never off the disk). Archive > Add to Collection... picks any collection.
+Every change is one archive undo step.
 
 Keywords form a tree (Places > Denmark > Copenhagen); a photo with
-Copenhagen is also found under Denmark and Places. Library > Add
+Copenhagen is also found under Denmark and Places. Archive > Add
 Keywords... (Cmd-K) gives the selection keywords: names separated by
 commas, or a path typed with > (a pasted Places|Denmark path works too),
 making any level that is missing. KEYWORDS in the sidebar counts each
@@ -156,7 +156,7 @@ keywords the selected photos have; click one to assign or remove that
 keyword, or click a keyword to show its photos and those below it. Right-click a keyword to rename, move, merge
 or delete it, or to edit its synonyms and export choices. A photo's
 keywords follow its file until they are changed here. Every change is one
-Library undo step.
+archive undo step.
 
 E, Space or Enter opens the Loupe (View > Loupe): the photo large with its
 edits applied and no develop controls, the Info panel beside it (Tab or Shift-I
@@ -170,17 +170,17 @@ of the grid (skipping missing and unsupported ones): the embedded
 preview shows at once and holds until the developed photo is complete, which
 then fades in; the next and previous photos are decoded ahead.
 
-Cull from the keyboard in the Library (the selection), the Loupe or Develop
+Cull from the keyboard in the grid (the selection), the Loupe or Develop
 (the open photo): P picks, X rejects, U unflags, 0-5 set stars, 6-9 toggle
 the red, yellow, green and blue labels. With Photo > Auto Advance, Caps Lock,
 or Shift with P/X/U, the next photo follows. The Loupe shows the photo's
 culling; Develop shows what a key did for a moment. Culling is saved in the
-archive; Cmd-Z undoes it in the Library and the Loupe, Alt-Cmd-Z anywhere.
+archive; Cmd-Z undoes it in the grid and the Loupe, Alt-Cmd-Z anywhere.
 The filter bar above the grid narrows it by flag, minimum stars, colour
 label and never-culled photos; the filmstrip shows the same photos, and a
 click opens one.
 
-C compares two photos side by side in the Library (View > Compare): the
+C compares two photos side by side in the grid (View > Compare): the
 two selected in the grid, or the selected or open photo and the next. Zoom
 and pan stay in sync (L unlinks); Left and Right bring in another candidate
 on the right; Shift-Left and Shift-Right (or Tab) choose the active side,
@@ -197,7 +197,7 @@ Delete or a tile's x takes a photo out of the survey while it stays
 selected in the grid. D opens the active photo in Develop; G, Esc or N
 returns to the grid with the active photo current.
 
-Tab shows or hides the side panel (the Library sidebar, Develop's panel, or
+Tab shows or hides the side panel (the Archive sidebar, Develop's panel, or
 the Loupe's Info panel)
 and Shift-Tab every panel (the header, the side panel and the filmstrip);
 View > Show Header, Show Side Panel and Show Filmstrip choose them one by
@@ -205,7 +205,7 @@ one. I in the grid and Shift-I in the Loupe (View > Show Info Panel) show
 or hide the Info panel, the photo's read-only metadata: beside the grid
 (hidden at first), or the Loupe's side panel. In the Loupe and Develop, I
 (View > Info Overlay) cycles a few lines of it over the photo: Off, Info 1,
-Info 2, chosen in Settings > Info Overlay. The Library, Compare, the Loupe and Develop each remember their own
+Info 2, chosen in Settings > Info Overlay. The grid, Compare, the Loupe and Develop each remember their own
 panels, in ARCHIVE_PATH.layout. Lysarkiv > Settings… (Cmd-,) keeps
 Appearance, Larger Text, At Launch and the Info Overlay app-wide in Application Support's
 Lysarkiv/preferences file.
@@ -219,7 +219,7 @@ the same archive; crash locks are released automatically. Settings > At Launch
 chooses the last archive (default) or always the default; a missing last archive
 falls back to the default with a note. --catalog overrides that choice.
 
-The archive holds the Library and every photo's develop settings and undo
+The archive holds your photo index and every photo's develop settings and undo
 history. ARCHIVE_PATH defaults to the platform data directory (on macOS
 ~/Library/Application Support/Lysarkiv/catalog.sqlite3), with
 thumbnails in the platform cache directory (~/Library/Caches/Lysarkiv/);
@@ -250,7 +250,7 @@ cropped to it; Reset in the tool returns to the full frame. , and . (or
 Cmd-[ and Cmd-]) rotate a quarter turn, and Photo > Flip Horizontal mirrors
 the photo.
 
-File > Export… (Shift-Cmd-E) writes the Library selection, or the photo in
+File > Export… (Shift-Cmd-E) writes the grid selection, or the photo in
 Develop, as sRGB JPEGs with its develop settings: at the original size or a
 long edge, at a JPEG quality, named by a template such as
 {YYYY}/{MM}/{date}-{original} (a / makes a subfolder), and optionally
@@ -270,9 +270,9 @@ the pointer, and Esc cancels the eyedropper. Undo and redo with Cmd-Z and Shift-
 Y (or \\) toggles Before (the photo's as-shot defaults under its own
 process, same crop) and After. Shift-Cmd-C copies settings after asking which groups
 (Crop & Rotate is off unless ticked); Shift-Cmd-V pastes them to the photo
-open in Develop or to the Library selection; Shift-Cmd-S syncs the current
+open in Develop or to the grid selection; Shift-Cmd-S syncs the current
 photo's settings to the rest of the selection. A paste or sync onto many
-photos is one Library undo step (Cmd-Z in the grid, Alt-Cmd-Z anywhere),
+photos is one archive undo step (Cmd-Z in the grid, Alt-Cmd-Z anywhere),
 and each photo also keeps it in its own history.
 
 Every menu item and key runs a command with a stable id and JSON
@@ -1056,7 +1056,7 @@ impl Editor {
     }
 
     /// Reloads the open photo's settings and history from the catalog when
-    /// a Library step (paste, sync, or their undo) changed it, so this
+    /// an archive step (paste, sync, or their undo) changed it, so this
     /// editor never saves over that step.
     fn reload_edits(&self, changed: &[PhotoId]) {
         let open = self.edits.borrow().version().cloned();

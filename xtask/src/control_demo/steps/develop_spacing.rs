@@ -17,7 +17,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
             break;
         }
     }
-    check(found, "the Library has the seeded process 7 photo")?;
+    check(found, "the archive has the seeded process 7 photo")?;
     client.execute("library.open", json!({}))?;
     let was_open = widget(client, "develop.section.noise_reduction")?["expanded"] == true;
     client.execute(

@@ -37,7 +37,7 @@ fn keywords(
     let library = inspect(client)?;
     check(
         library["sidebar"]["sections"]["keywords"] == true,
-        "the Library sidebar shows KEYWORDS",
+        "the Archive sidebar shows KEYWORDS",
     )?;
     let before = library["keywords"]["count"].as_u64().unwrap_or(0);
 

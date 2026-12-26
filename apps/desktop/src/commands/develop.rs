@@ -507,7 +507,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "edit.undo",
             "Undo",
-            "In the grid or Compare, undoes the Library's last step; in Develop, the \
+            "In the grid or Compare, undoes the archive's last step; in Develop, the \
              photo's.",
         )
         .menu("Edit"),
@@ -524,7 +524,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "edit.redo",
             "Redo",
-            "In the grid or Compare, redoes the Library's next step; in Develop, the \
+            "In the grid or Compare, redoes the archive's next step; in Develop, the \
              photo's.",
         )
         .menu("Edit"),

@@ -5,7 +5,7 @@
 //! `LoupeState.active` on), so it shares Develop's renderer, stand-ins,
 //! neighbour prefetch, zoom and pan, filmstrip and stepping
 //! ([`browse::step_to`]); culling applies to the shown photo and Auto
-//! Advance moves on as in the Library. Its keys are the "loupe" scope of
+//! Advance moves on as in the grid. Its keys are the "loupe" scope of
 //! the keymap (src/commands/mod.rs): Space toggles the zoom like Z (Fit and
 //! 100 % or the last zoom used, #196), and Return, Esc and G go back to
 //! the grid; its side panel (ui/loupe.slint) is

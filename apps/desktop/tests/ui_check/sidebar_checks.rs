@@ -1,4 +1,4 @@
-//! The Library sidebar's disclosure carets and section breaks (#314): a
+//! The Archive sidebar's disclosure carets and section breaks (#314): a
 //! caret in the current row's on-selected ink and the text's ink elsewhere,
 //! clickable over the row's full height; a hairline and a gap above
 //! FOLDERS, COLLECTIONS and KEYWORDS, in Graphite and Warm, with Larger

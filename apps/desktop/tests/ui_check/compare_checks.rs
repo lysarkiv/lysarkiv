@@ -45,7 +45,7 @@ pub(super) fn compare_keys_swap_pick_cull_and_filmstrip() {
     let both =
         |select: usize, candidate: usize| (Some(ids[select].clone()), Some(ids[candidate].clone()));
 
-    // C on two selected photos compares them in the Library's Compare view
+    // C on two selected photos compares them in the grid's Compare view
     // (#106): the first on the left (the select), the second on the right.
     ui.press_key(Key::Home);
     ui.shortcut(&[Key::Shift], Key::RightArrow.into());
