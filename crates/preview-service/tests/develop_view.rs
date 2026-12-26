@@ -2933,6 +2933,16 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     assert_eq!(frame.report.quality, Quality::Settled);
     assert_eq!(compositor.film_stats().expect("a film frame").draft, 1);
     assert_eq!(harness.pixels(&frame), expected);
+    // Then a white balance drag with the view still: the resident planes draw
+    // corrected, and the film renders a draft of them instead of showing
+    // the last full-quality film.
+    harness.view.set_edit_drag(true);
+    let tungsten = WhiteBalance::Custom(TemperatureTint::new(3200.0, 0.0));
+    harness.set_edits(film(0.0, process).with_white_balance(tungsten));
+    let frame = harness.compose().expect("a draft frame");
+    assert_eq!(frame.report.quality, Quality::Draft);
+    let draft = compositor.film_stats().expect("a film frame");
+    assert!(!draft.reused && draft.draft > 1, "{draft:?}");
     install_film_renderer(None);
     harness.view.shutdown();
 }

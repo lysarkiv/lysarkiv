@@ -56,13 +56,15 @@ pub(super) struct FilmOutput {
 }
 
 /// What a film output looks like apart from where the view is: the film's
-/// settings and the pass before the film with its place left out (the lens
+/// settings, the photo and its edits ([`image_domain::FilmField::content`])
+/// and the pass before the film with its place left out (the lens
 /// correction and the masks are in the stored frame, so they move with
 /// the photo).
 #[derive(PartialEq)]
 struct FilmLook {
     key: u64,
     seed: u32,
+    content: u64,
     before: ComposeView,
 }
 
@@ -71,6 +73,7 @@ impl FilmLook {
         Self {
             key: geometry.field.key,
             seed: geometry.field.seed,
+            content: geometry.field.content,
             before: ComposeView {
                 width: 0,
                 height: 0,
@@ -99,6 +102,12 @@ impl FilmOutput {
         }
         let [a, b, c, d, e, f] = self.screen_to_stored?;
         let [na, nb, nc, nd, ne, nf] = view.screen_to_stored.affine()?;
+        // Only a moved view: with the view where it was, the draft is for
+        // something else (a dragged control, a tile developed again),
+        // which only a new render shows.
+        if [a, b, c, d, e, f] == [na, nb, nc, nd, ne, nf] {
+            return None;
+        }
         let det = na * nd - nb * nc;
         if det.abs() < 1e-12 {
             return None;
@@ -572,26 +581,35 @@ impl TiledCompositor {
         let FilmGpuPath {
             layout,
             pipeline,
-            input,
-            output,
+            input: kept_input,
+            output: kept_output,
             counter,
             count,
         } = &mut *path;
         let storage = wgpu::BufferUsages::STORAGE;
-        let input = kept_buffer(
-            &self.device,
-            input,
-            "film input",
-            u64::from(width) * u64::from(height) * 16,
-            storage,
-        );
         // Rows padded for the copy into the output plane.
         let output_row = (width * 16).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let input_size = u64::from(width) * u64::from(height) * 16;
+        let output_size = u64::from(output_row) * u64::from(height);
+        // A window whose buffers the device cannot bind goes through the
+        // CPU (film-gpu then renders it in tiles): binding one would fail
+        // validation, which panics outside an error scope.
+        let limits = self.device.limits();
+        let limit = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        if input_size.max(output_size) > limit {
+            *kept_input = None;
+            *kept_output = None;
+            return Ok(None);
+        }
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let input = kept_buffer(&self.device, kept_input, "film input", input_size, storage);
         let output = kept_buffer(
             &self.device,
-            output,
+            kept_output,
             "film output",
-            u64::from(output_row) * u64::from(height),
+            output_size,
             storage | wgpu::BufferUsages::COPY_SRC,
         );
         let view = pass.create_view(&wgpu::TextureViewDescriptor::default());
@@ -613,6 +631,12 @@ impl TiledCompositor {
                 },
             ],
         });
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            eprintln!("viewport-renderer: the film goes through the CPU: {error}");
+            *kept_input = None;
+            *kept_output = None;
+            return Ok(None);
+        }
         {
             let mut pending = self.pending();
             let encoder = self.encoder(&mut pending);

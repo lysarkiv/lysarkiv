@@ -202,6 +202,13 @@ pub enum ComposeOutcome {
     Rejected(PresentationRejection),
 }
 
+/// A new [`image_domain::FilmField::content`] generation, unique across sessions: they
+/// share one compositor and its film cache.
+fn next_film_content() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Everything the diagnostics overlay shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DevelopStats {
@@ -352,6 +359,8 @@ pub struct DevelopView {
     edits_changed: Option<Instant>,
     /// The frame on screen has a draft film.
     shown_film_draft: bool,
+    /// [`image_domain::FilmField::content`]: moves with the photo and the edits.
+    film_content: u64,
     view_generation: u64,
     last_request: Vec<DevelopKey>,
     /// Tiles the GPU cache refused since they were last accepted; each is
@@ -458,6 +467,7 @@ impl DevelopView {
             edit_drag: false,
             edits_changed: None,
             shown_film_draft: false,
+            film_content: next_film_content(),
             view_generation: 0,
             last_request: Vec::new(),
             refused: HashSet::new(),
@@ -631,6 +641,7 @@ impl DevelopView {
         self.white_balance_changed = None;
         self.edits_changed = None;
         self.shown_film_draft = false;
+        self.film_content = next_film_content();
         if let Some(view) = &mut self.view {
             view.set_viewport(self.viewport);
             view.fit();
@@ -944,6 +955,7 @@ impl DevelopView {
         if edits != self.edits {
             self.dirty = true;
             self.edits_changed = Some(Instant::now());
+            self.film_content = next_film_content();
         }
         if edits.spots != self.edits.spots {
             // Patches of spots that are gone are never drawn again.
@@ -1488,6 +1500,7 @@ impl DevelopView {
         if params != self.params {
             self.params = params;
             self.dirty = true;
+            self.film_content = next_film_content();
         }
     }
 
@@ -1530,6 +1543,7 @@ impl DevelopView {
         if params != self.params {
             self.params = params;
             self.dirty = true;
+            self.film_content = next_film_content();
         }
     }
 
@@ -2520,6 +2534,7 @@ impl DevelopView {
         let mut vignettes = self.vignettes();
         if let Some(film) = &mut vignettes.film {
             film.draft = film_draft;
+            film.content = self.film_content;
         }
         let film_drafted = film_draft && vignettes.film_field().is_some();
         let compose_view = ComposeView {

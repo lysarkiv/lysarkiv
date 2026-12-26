@@ -486,6 +486,7 @@ mod tests {
             frame: [100.0, 50.0, 900.0, 650.0],
             stored_long_edge: 6000.0,
             draft: false,
+            content: 0,
         }
     }
 

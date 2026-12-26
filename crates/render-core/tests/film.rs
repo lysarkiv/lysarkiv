@@ -503,6 +503,7 @@ fn time_preview(
                 frame,
                 stored_long_edge: 6000.0,
                 draft,
+                content: 0,
             }),
             ..Vignettes::OFF
         },
@@ -669,6 +670,7 @@ fn the_film_on_the_gpu_matches_the_copied_film() {
                 frame,
                 stored_long_edge: 4000.0,
                 draft: false,
+                content: 0,
             }),
             ..Vignettes::OFF
         },
@@ -791,6 +793,7 @@ fn pan_zoom_timing() {
                     frame,
                     stored_long_edge: 6000.0,
                     draft,
+                    content: 0,
                 }),
                 ..Vignettes::OFF
             },

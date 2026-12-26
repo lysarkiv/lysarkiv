@@ -78,7 +78,12 @@ and the output is copied into a texture, all in one submission. A film
 renderer without that entry point gets the window read back and its
 output uploaded, as before (`FilmRenderer::render_on_gpu` refuses by
 default); so does film-model on the CPU when the GPU refuses
-(`GpuError::Device`, or a window too big for the device). Both paths
+(`GpuError::Device`, or a window too big for the device). A window whose
+buffers are bigger than the device can bind
+(`max_storage_buffer_binding_size`, `max_buffer_size`) takes the copied
+path before anything is made or bound, and film-gpu then renders it in
+tiles; the buffer setup also runs in a validation error scope, so a
+device that rejects it falls back too instead of panicking. Both paths
 give the same pixels. The second pass is the normal final pass with the film's
 output in place of the display step. The CPU compositor
 (`compose_on_cpu`) does the same two steps with film-model, without
@@ -116,14 +121,20 @@ the same apart from fine detail.
 - A draft that only moves a slider after the film keeps the full-quality
   output rather than drafting.
 - While the view pans or zooms, a draft frame shows the full-quality
-  output moved and scaled instead of rendering, when the look is the same
-  (only the view moved), the output covers everything drawn, and its
+  output moved and scaled instead of rendering, when the view moved since
+  that output, the look is the same, the output covers everything drawn,
+  and its
   pixels on screen are no bigger than the draft's would be
   (`FilmOutput::placed`). So panning within the settled window, zooming
   in from Fit and zooming out show the settled film at once; a pan past
   the window, or a zoom in where the scaled output would be coarser than
   a draft, renders a draft. Grain moves with the photo. The view then
-  settles at full quality as before.
+  settles at full quality as before. The look includes a content
+  generation (`FilmField::content`) that the session moves when it opens
+  a photo or the edits change, since the view does not show either: a
+  zoom glide just after a photo switch renders a draft of the new photo.
+  With the view still, a draft is for something else (a white balance
+  drag that corrects the planes, a tile developed again), so it renders.
 - Grain stays in the draft. It is drawn at film-pixel positions in the
   frame with the photo's seed, and the draft's grid does not move while a
   slider moves, so it does not flicker or swim; it is the full grain as it
@@ -214,13 +225,18 @@ compositor that never drafted composes, and that a draft of a slider
 after the film keeps the full output, and
 `a_moving_view_shows_the_film_output_moved_or_scaled` that a pan or a
 zoom draft shows the full-quality output moved or scaled (a pan the same
-pixels), and renders when the look changed or the output does not cover
-the view. render-core's `the_film_on_the_gpu_matches_the_copied_film`
+pixels), and renders when the look or the content changed, when the
+output does not cover the view, and with the view still when a white
+balance correction or a plane developed again changed what the film reads.
+`a_film_window_too_large_to_bind_goes_through_the_cpu` composes a window
+over an 8 MB storage binding limit: it goes through the CPU, with the same
+pixels, instead of panicking. render-core's `the_film_on_the_gpu_matches_the_copied_film`
 checks that the GPU-resident film gives the copied path's frame, in one
 tile and in 16, and `pan_zoom_timing` times pans and zooms.
 `preview-service`'s
 `a_dragged_slider_drafts_the_film_and_settles_at_full_quality` drags
 Exposure at a 5K-class Fit: every frame is a draft within the draft's
 budget, the view settles on its own after the settle delay or at once on
-release, and the settled frame equals the one before the drag.
+release, and the settled frame equals the one before the drag; a white
+balance drag after it renders a draft rather than the old film.
 `look-drift`'s `film` recipe renders the film when `FILM_PACKS` is set.

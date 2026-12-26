@@ -24,6 +24,10 @@ fn compositor() -> Option<TiledCompositor> {
 }
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    device_with(wgpu::Limits::default())
+}
+
+fn device_with(required_limits: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
     pollster::block_on(async {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
@@ -41,7 +45,7 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("tiled compositor test"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::default(),
+                required_limits,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
                 trace: wgpu::Trace::Off,
@@ -4709,6 +4713,7 @@ fn the_film_stage_matches_the_cpu_reference_in_every_view() {
                 frame,
                 stored_long_edge: 64.0,
                 draft: false,
+                content: 0,
             };
             for (style, lut) in [
                 (VignetteStyle::Exposure, None),
@@ -4811,6 +4816,7 @@ fn the_film_reads_its_margin_and_reports_pixels_no_plane_covers() {
                 frame: [-8.0, -4.0, 56.0, 44.0],
                 stored_long_edge: 64.0,
                 draft: false,
+                content: 0,
             }),
             ..one_to_one.vignettes
         },
@@ -4883,6 +4889,7 @@ fn a_film_draft_is_cheaper_and_the_settled_frame_is_unchanged() {
                 frame,
                 stored_long_edge: 6400.0,
                 draft,
+                content: 0,
             }),
             ..Vignettes::OFF
         },
@@ -4980,7 +4987,7 @@ fn a_moving_view_shows_the_film_output_moved_or_scaled() {
         correction: None,
     }];
     // `scale` stored pixels a screen pixel, the photo's (0, 0) at `at`.
-    let view = |scale: f64, at: (f64, f64), exposure_scale: f32, draft: bool| {
+    let view_of = |scale: f64, at: (f64, f64), exposure_scale: f32, draft: bool, content: u64| {
         let frame = [
             at.0,
             at.1,
@@ -5005,24 +5012,47 @@ fn a_moving_view_shows_the_film_output_moved_or_scaled() {
                     frame,
                     stored_long_edge: 1600.0,
                     draft,
+                    content,
                 }),
                 ..Vignettes::OFF
             },
             profile: None,
         }
     };
+    let view = |scale: f64, at: (f64, f64), exposure_scale: f32, draft: bool| {
+        view_of(scale, at, exposure_scale, draft, 0)
+    };
     install_film_renderer(Some(Arc::new(StandInFilm {
         gpu_refuses: false,
         margin: 4,
     })));
-    let compose = |view: &ComposeView| {
-        let frame = compositor.compose_readable(view, &draws).expect("compose");
+    let compose_over = |view: &ComposeView, draws: &[TileDraw<'_>]| {
+        let frame = compositor.compose_readable(view, draws).expect("compose");
         let pixels = compositor.read_rgba8(&frame).expect("readback");
         (pixels, compositor.film_stats().expect("a film frame"))
     };
+    let compose = |view: &ComposeView| compose_over(view, &draws);
     // Fit: the whole photo, at 2 stored pixels a screen pixel.
     let (settled, stats) = compose(&view(2.0, (0.0, 0.0), 1.0, false));
     assert!(!stats.reused);
+    // With the view still, a draft is for something the view does not
+    // show, which renders: a white balance drag (a new correction on the
+    // planes) and a tile developed again (a new plane).
+    let corrected = [TileDraw {
+        correction: Some([1.2, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.8]),
+        ..draws[0]
+    }];
+    let (_, stats) = compose_over(&view(2.0, (0.0, 0.0), 1.0, true), &corrected);
+    assert!(!stats.reused, "{stats:?}");
+    let redeveloped_plane = compositor
+        .upload_plane(width, height, &pack_rgba16f(&level))
+        .expect("plane");
+    let redeveloped = [TileDraw {
+        plane: &redeveloped_plane,
+        ..draws[0]
+    }];
+    let (_, stats) = compose_over(&view(2.0, (0.0, 0.0), 1.0, true), &redeveloped);
+    assert!(!stats.reused, "{stats:?}");
     // A pan by whole pixels shows the same pixels, moved.
     let (panned, stats) = compose(&view(2.0, (-30.0, -20.0), 1.0, true));
     assert!(stats.reused, "{stats:?}");
@@ -5052,5 +5082,82 @@ fn a_moving_view_shows_the_film_output_moved_or_scaled() {
     // The settled frame renders again, at full quality.
     let (_, stats) = compose(&view(2.0, (-30.0, -20.0), 1.0, false));
     assert_eq!((stats.reused, stats.draft), (false, 1));
+    // A moving view does not show another photo or other edits (a new
+    // content generation) with the film of the last.
+    let (_, stats) = compose(&view_of(2.0, (-60.0, -40.0), 1.0, true, 1));
+    assert!(!stats.reused, "{stats:?}");
     install_film_renderer(None);
+}
+
+/// A film window whose buffers a device cannot bind goes through the CPU
+/// instead of failing validation (which panics), and looks the same.
+#[test]
+fn a_film_window_too_large_to_bind_goes_through_the_cpu() {
+    use std::sync::Arc;
+    use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
+    let small = wgpu::Limits {
+        max_storage_buffer_binding_size: 8 << 20,
+        ..wgpu::Limits::default()
+    };
+    let (Some(compositor), Some((device, queue))) = (compositor(), device_with(small)) else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let small = TiledCompositor::new(device, queue).expect("compositor");
+    let (width, height) = (1600_u32, 1000_u32);
+    let level = scene(width, height, 0, 0);
+    let frame = [0.0, 0.0, f64::from(width), f64::from(height)];
+    let view = ComposeView {
+        width,
+        height,
+        screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+        exposure_scale: 1.0,
+        tone_curve: None,
+        tone: ToneAdjustments::IDENTITY,
+        clip: Some(frame),
+        lut: None,
+        curves: None,
+        grading: None,
+        vignettes: Vignettes {
+            film: Some(image_domain::FilmField {
+                key: 7,
+                seed: 3,
+                frame,
+                stored_long_edge: 1600.0,
+                draft: false,
+                content: 0,
+            }),
+            ..Vignettes::OFF
+        },
+        profile: None,
+    };
+    install_film_renderer(Some(Arc::new(StandInFilm {
+        gpu_refuses: false,
+        margin: 2,
+    })));
+    let render = |compositor: &TiledCompositor| {
+        let plane = compositor
+            .upload_plane(width, height, &pack_rgba16f(&level))
+            .expect("plane");
+        let draws = [TileDraw {
+            plane: &plane,
+            placement: DrawPlacement {
+                level_scale: 1.0,
+                level_origin: (0.0, 0.0),
+                texel_origin: (0, 0),
+                core: frame,
+            },
+            correction: None,
+        }];
+        let frame = compositor.compose_readable(&view, &draws).expect("compose");
+        let pixels = compositor.read_rgba8(&frame).expect("readback");
+        (pixels, compositor.film_stats().expect("a film frame"))
+    };
+    // 1600 × 1000 RGBA32F is 25 MB, over the 8 MB binding.
+    let (pixels, stats) = render(&small);
+    let (expected, _) = render(&compositor);
+    install_film_renderer(None);
+    assert_eq!(stats.window, (1600, 1000));
+    assert!(pixels == expected, "the CPU path looks the same");
 }
