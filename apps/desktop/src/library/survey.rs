@@ -1408,7 +1408,7 @@ mod tests {
         crate::camera_profile::synthetic_profiles_for_tests();
         let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
         if let Some(metadata) = &mut photo.metadata {
-            metadata.make = Some("Lysarkiv".into());
+            metadata.make = Some("PWL".into());
             metadata.model = Some("Survey Camera Z3".into());
         }
         let mut settings = DevelopSettings::default();
