@@ -131,7 +131,9 @@ the same apart from fine detail.
   a draft, renders a draft. Grain moves with the photo. The view then
   settles at full quality as before. The look includes a content
   generation (`FilmField::content`) that the session moves when it opens
-  a photo or the edits change, since the view does not show either: a
+  a photo, the edits change, or the stage parameters change under them
+  (a detail preview, a camera profile bound when the photo opens), since
+  the view does not show any of these: a
   zoom glide just after a photo switch renders a draft of the new photo.
   With the view still, a draft is for something else (a white balance
   drag that corrects the planes, a tile developed again), so it renders.
@@ -238,5 +240,7 @@ tile and in 16, and `pan_zoom_timing` times pans and zooms.
 Exposure at a 5K-class Fit: every frame is a draft within the draft's
 budget, the view settles on its own after the settle delay or at once on
 release, and the settled frame equals the one before the drag; a white
-balance drag after it renders a draft rather than the old film.
+balance drag after it renders a draft rather than the old film. `a_pan_after_a_detail_preview_shows_the_photos_film`
+pans just after a Sharpening mask preview is turned off: the film renders
+again and the frame is the settled frame of that view.
 `look-drift`'s `film` recipe renders the film when `FILM_PACKS` is set.

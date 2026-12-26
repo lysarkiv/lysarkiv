@@ -2947,6 +2947,66 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     harness.view.shutdown();
 }
 
+/// A detail preview (#127) shows the sharpening as grey, without the film,
+/// and the session moves the film's content number with it. After it is
+/// turned off, a pan before the next settle renders the photo's film rather
+/// than moving the last one: the frame is the settled frame of that view
+/// (a small window drafts at full quality) (#336).
+#[test]
+fn a_pan_after_a_detail_preview_shows_the_photos_film() {
+    use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let mut harness = Harness::open_on(
+        compositor.clone(),
+        "pentax-k10d-iso100.pef",
+        GPU_CACHE_BYTES,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    install_film_renderer(Some(Arc::new(ReachingFilm { reach: 4 })));
+    harness.first_frame();
+    let edits = EditParameters::with_process(harness.view.process(), ExposureEv::new(0.0).unwrap())
+        .with_film(Some(image_domain::FilmEdit { key: 7 }))
+        .with_sharpening(SharpeningControls {
+            amount: 150.0,
+            masking: 80.0,
+            ..SharpeningControls::DEFAULT
+        });
+    harness.set_edits(edits);
+    harness.view.toggle_at((300.0, 500.0));
+    harness.settle();
+    assert_eq!(compositor.film_stats().expect("a film frame").draft, 1);
+    harness.view.set_detail_preview(SpatialPreview::Mask);
+    let mask = harness.settle();
+    assert!(
+        harness
+            .pixels(&mask)
+            .chunks_exact(4)
+            .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]),
+        "the mask preview is grey, without the film"
+    );
+    harness.view.set_detail_preview(SpatialPreview::Off);
+    // Two pixels: the last film still covers the view.
+    harness.view.pan(2.0, 1.0);
+    let frame = harness.compose().expect("a draft frame");
+    assert_eq!(frame.report.quality, Quality::Draft);
+    let stats = compositor.film_stats().expect("a film frame");
+    // Not the last film moved: the preview changed the content.
+    assert!(!stats.reused, "{stats:?}");
+    let draft = harness.pixels(&frame);
+    let settled = harness.settle();
+    assert!(
+        draft == harness.pixels(&settled),
+        "the photo's film, not the preview's"
+    );
+    install_film_renderer(None);
+    harness.view.shutdown();
+}
+
 fn write_png(path: &std::path::Path, rgba: &[u8]) {
     let file = std::fs::File::create(path).expect("snapshot file");
     let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), VIEWPORT.0, VIEWPORT.1);

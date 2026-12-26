@@ -842,6 +842,7 @@ impl DevelopView {
                 self.opened = Some(opened);
                 // The camera profile (#254) binds to the photo's camera.
                 self.params = self.stage_params(self.edits);
+                self.film_content = next_film_content();
                 self.zoom_ease = None;
                 self.view = self.framed_view();
                 self.dirty = true;
@@ -979,8 +980,11 @@ impl DevelopView {
             if params.linear.white_balance != self.params.linear.white_balance {
                 self.white_balance_changed = Some(Instant::now());
             }
+            // Also a detail preview (`set_detail_preview`), which redevelops
+            // the tiles as its grey image with the edits unchanged.
             self.params = params;
             self.dirty = true;
+            self.film_content = next_film_content();
         }
         if edits.geometry != self.geometry {
             self.geometry = edits.geometry;
