@@ -6,7 +6,7 @@
 //! - they render from Develop's decoded mosaic at its binned level, never
 //!   from the RAW file, [`SIZE`] pixels on the long edge, through the same
 //!   render as exports (so through the film stage);
-//! - they start only while the Film panel is open, after the main preview
+//! - they start only when stock previews are shown, after the main preview
 //!   has settled and the edits have stayed the same for [`QUIET`], so they
 //!   never compete with the main preview or a slider drag;
 //! - one thread renders them one at a time with one strip worker at a low
@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer, VecModel};
 
 use super::store::{Choice, FilmStore};
-use crate::{AppWindow, Editor, FilmPreview, FilmState, LibraryState};
+use crate::{AppWindow, Editor, FilmPreview, FilmState};
 
 /// The previews' long edge, in pixels: sharp at the panel's half width on
 /// a 2× display.
@@ -84,6 +84,7 @@ enum Shown {
 #[derive(Default)]
 pub struct Previews {
     timer: slint::Timer,
+    visible: Cell<bool>,
     /// The newest subject and when it became the newest.
     subject: RefCell<Option<(Subject, Instant)>>,
     cache: RefCell<HashMap<(Subject, String), Option<Image>>>,
@@ -101,8 +102,21 @@ pub struct Previews {
 impl Previews {
     /// Starts checking on the previews, if it is not already.
     pub fn kick(&self) {
-        if !self.timer.running() {
+        if self.visible.get() && !self.timer.running() {
+            self.pending.set(true);
             self.timer.restart();
+        }
+    }
+
+    fn update_visibility(&self, app: &AppWindow) {
+        let visible = app.global::<FilmState>().get_previews_visible();
+        if self.visible.replace(visible) != visible {
+            if visible {
+                self.kick();
+            } else {
+                self.stop();
+                publish(app, self, &[], None, None);
+            }
         }
     }
 
@@ -129,7 +143,7 @@ impl Previews {
 }
 
 /// Sets up the previews' checks: on a timer while they have work, and
-/// whenever the Film panel opens or closes.
+/// whenever the preview disclosure becomes visible or hidden.
 pub(crate) fn install(app: &AppWindow, editor: &Rc<Editor>) {
     let weak = Rc::downgrade(editor);
     editor
@@ -142,11 +156,15 @@ pub(crate) fn install(app: &AppWindow, editor: &Rc<Editor>) {
         });
     editor.film_previews.timer.stop();
     let weak = Rc::downgrade(editor);
-    app.global::<FilmState>().on_expanded_changed(move || {
-        if let Some(editor) = weak.upgrade() {
-            editor.film_previews.kick();
-        }
-    });
+    app.global::<FilmState>()
+        .on_previews_visibility_changed(move || {
+            if let Some(editor) = weak.upgrade()
+                && let Some(app) = editor.app.upgrade()
+            {
+                editor.film_previews.update_visibility(&app);
+            }
+        });
+    editor.film_previews.update_visibility(app);
 }
 
 /// The open photo's identity, its live settings and its decoded mosaic.
@@ -174,12 +192,13 @@ fn tick(editor: &Editor) {
     let Some(app) = editor.app.upgrade() else {
         return previews.stop();
     };
+    if !previews.visible.get() {
+        return previews.stop();
+    }
     let store = editor.films.borrow().clone();
     let stocks = store.choices(Choice::Stock);
     let tables = store.choices(Choice::Table);
-    let wanted = app.global::<FilmState>().get_expanded()
-        && !app.global::<LibraryState>().get_active()
-        && !tables.is_empty()
+    let wanted = !tables.is_empty()
         && stocks
             .first()
             .is_some_and(|stock| stage_renders(stock, &tables[0]));
@@ -459,6 +478,7 @@ pub fn inspect(previews: &Previews) -> Value {
         })
         .collect();
     json!({
+        "shown": previews.visible.get(),
         "stocks": stocks,
         "busy": previews.busy(),
         "running": previews.job.borrow().is_some(),

@@ -1,10 +1,9 @@
-import { Button } from "button.slint";
+import { Button, ButtonKind } from "button.slint";
 import { DevelopSlider, SliderValue } from "develop-slider.slint";
 import { Dropdown } from "dropdown.slint";
 import { Commands } from "commands.slint";
-import { SectionHeading } from "section.slint";
 import { Metrics, Palette } from "theme.slint";
-import { Switch, OptionNote } from "toggles.slint";
+import { OptionNote } from "toggles.slint";
 
 export struct FilmPackRow {
     id: string,
@@ -34,8 +33,11 @@ export struct FilmPreview {
 }
 
 export global FilmState {
-    in-out property <bool> expanded;
-    callback expanded-changed();
+    in property <bool> previews-open;
+    in property <bool> panel-open;
+    in property <bool> section-shown: true;
+    out property <bool> previews-visible: previews-open && panel-open && section-shown;
+    callback previews-visibility-changed();
     in property <[FilmPreview]> previews;
     in property <bool> available;
     in property <bool> has-look;
@@ -43,13 +45,15 @@ export global FilmState {
     in property <bool> has-stocks;
     in property <bool> has-tables;
     in property <bool> can-choose-paper;
-    in property <string> stock-card;
-    in property <string> paper-card;
+    in property <string> stock-name;
+    in property <string> route;
+    in property <bool> missing;
     in property <string> status;
     in property <string> look-credit;
     in property <string> model-credit;
     in property <[FilmPackRow]> packs;
     in property <[string]> stocks;
+    in property <[bool]> stock-headings;
     in property <[string]> stock-ids;
     in property <int> stock-index;
     in property <[string]> papers;
@@ -65,6 +69,7 @@ component FilmOption inherits HorizontalLayout {
     in property <string> label;
     in property <string> kind;
     in property <[string]> labels;
+    in property <[bool]> headings;
     in property <[string]> ids;
     in property <int> selected;
     in property <bool> enabled;
@@ -86,6 +91,7 @@ component FilmOption inherits HorizontalLayout {
         focusable: true;
         enabled: root.enabled;
         labels: root.labels;
+        indexed-headings: root.headings;
         current-index: root.selected;
         index-selected(index) => {
             if index >= 0 && index < root.ids.length && root.ids[index] != "" {
@@ -93,22 +99,6 @@ component FilmOption inherits HorizontalLayout {
             }
             self.current-index = root.selected;
         }
-    }
-}
-
-component FilmCard inherits Rectangle {
-    in property <string> title;
-    in property <string> name;
-    min-height: 57px;
-    horizontal-stretch: 1;
-    border-radius: 4px;
-    border-width: 1px;
-    border-color: Palette.faint;
-    VerticalLayout {
-        padding: Metrics.space-xs;
-        spacing: 2px;
-        Text { text: root.title; color: Palette.muted; font-size: Metrics.font-sm; }
-        Text { text: root.name; color: Palette.text; font-size: Metrics.font-body; wrap: word-wrap; }
     }
 }
 
@@ -141,6 +131,9 @@ component FilmSliderRow inherits VerticalLayout {
         changed(value) => { root.drag-value = value; }
         released => { root.set(root.drag-value); root.drag-value = root.control.value; }
         reset => { root.set(root.control.default-value); root.drag-value = root.control.value; }
+    }
+    if root.control.id == "print_exposure_ev" && root.control.adjustable: OptionNote {
+        text: "More print exposure gives a darker print, as in a darkroom.";
     }
 }
 
@@ -190,76 +183,74 @@ component FilmPreviewRow inherits HorizontalLayout {
     }
 }
 
-export component FilmPanel inherits VerticalLayout {
+export component FilmControls inherits VerticalLayout {
     in property <bool> enabled;
     spacing: Metrics.space-xs;
+    if !FilmState.has-stocks || !FilmState.has-tables: OptionNote {
+        text: "Add a film pack or a stock and spectral table in Settings › Film.";
+    }
+    FilmOption {
+        label: "Stock"; kind: "stock";
+        enabled: root.enabled && FilmState.has-stocks && FilmState.has-tables;
+        labels: FilmState.stocks; headings: FilmState.stock-headings;
+        ids: FilmState.stock-ids; selected: FilmState.stock-index;
+    }
     HorizontalLayout {
-        spacing: Metrics.space-xs;
-        SectionHeading {
-            text: "Film";
-            expanded: FilmState.expanded;
-            horizontal-stretch: 1;
-            accessible-id: "develop.film.panel";
-            toggled => {
-                FilmState.expanded = !FilmState.expanded;
-                FilmState.expanded-changed();
-            }
-        }
-        Switch {
-            text: "On";
-            checked: FilmState.enabled;
-            enabled: root.enabled && FilmState.has-look;
-            accessible-id: "develop.film.enabled";
-            toggled(on) => { Commands.run("develop.film.enable", on ? "{\"enabled\":true}" : "{\"enabled\":false}"); }
+        alignment: start;
+        Button {
+            kind: ButtonKind.ghost;
+            text: FilmState.previews-open ? "Hide previews" : "Show previews";
+            enabled: FilmState.previews-open || (root.enabled && FilmState.has-stocks && FilmState.has-tables);
+            focusable: true;
+            accessible-id: "develop.film.previews";
+            clicked => { Commands.run("develop.section", "{\"section\":\"film_previews\"}"); }
         }
     }
-    if FilmState.expanded: VerticalLayout {
+    for preview in FilmState.previews: FilmPreviewRow {
+        preview: preview;
+        enabled: root.enabled;
+    }
+    if FilmState.has-look: VerticalLayout {
         spacing: Metrics.space-xs;
-        if !FilmState.has-stocks || !FilmState.has-tables: OptionNote {
-            text: "Add a film pack or a stock and spectral table in Settings › Film.";
+        Rectangle {
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Palette.faint;
+            VerticalLayout {
+                padding: Metrics.space-xs;
+                Text {
+                    text: FilmState.route;
+                    color: Palette.text;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+            }
         }
         FilmOption {
-            label: "Stock"; kind: "stock";
-            enabled: root.enabled && FilmState.has-stocks && FilmState.has-tables;
-            labels: FilmState.stocks; ids: FilmState.stock-ids; selected: FilmState.stock-index;
+            label: "Output"; kind: "paper";
+            enabled: root.enabled && FilmState.enabled && FilmState.can-choose-paper;
+            labels: FilmState.papers; ids: FilmState.paper-ids; selected: FilmState.paper-index;
         }
-        for preview in FilmState.previews: FilmPreviewRow {
-            preview: preview;
-            enabled: root.enabled;
+        FilmOption {
+            label: "Table"; kind: "table";
+            enabled: root.enabled && FilmState.enabled && FilmState.has-tables;
+            labels: FilmState.tables; ids: FilmState.table-ids; selected: FilmState.table-index;
         }
-        if FilmState.has-look: VerticalLayout {
-            spacing: Metrics.space-xs;
-            HorizontalLayout {
-                spacing: Metrics.space-xs;
-                FilmCard { title: "Film"; name: FilmState.stock-card; }
-                FilmCard { title: FilmState.paper-index == 0 ? "Output" : "Paper"; name: FilmState.paper-card; }
-            }
-            FilmOption {
-                label: "Output"; kind: "paper";
-                enabled: root.enabled && FilmState.enabled && FilmState.can-choose-paper;
-                labels: FilmState.papers; ids: FilmState.paper-ids; selected: FilmState.paper-index;
-            }
-            FilmOption {
-                label: "Table"; kind: "table";
-                enabled: root.enabled && FilmState.enabled && FilmState.has-tables;
-                labels: FilmState.tables; ids: FilmState.table-ids; selected: FilmState.table-index;
-            }
-            for row in FilmState.controls: FilmSliderRow {
-                control: row;
-                enabled: root.enabled && FilmState.enabled && row.adjustable;
-            }
-            OptionNote { text: "Diffusion softens detail and adds a glow around bright areas."; }
-            if FilmState.status != "": Text {
-                text: FilmState.status;
-                color: Palette.muted;
-                wrap: word-wrap;
-                font-size: Metrics.font-sm;
-                accessible-role: text;
-                accessible-label: self.text;
-                accessible-id: "develop.film.status";
-            }
-            if FilmState.look-credit != "": OptionNote { text: FilmState.look-credit; }
+        for row in FilmState.controls: FilmSliderRow {
+            control: row;
+            enabled: root.enabled && FilmState.enabled && row.adjustable;
         }
+        OptionNote { text: "Diffusion softens detail and adds a glow around bright areas."; }
+        if FilmState.status != "": Text {
+            text: FilmState.status;
+            color: Palette.muted;
+            wrap: word-wrap;
+            font-size: Metrics.font-sm;
+            accessible-role: text;
+            accessible-label: self.text;
+            accessible-id: "develop.film.status";
+        }
+        if FilmState.look-credit != "": OptionNote { text: FilmState.look-credit; }
     }
 }
 

@@ -115,8 +115,9 @@ fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     client.execute("develop.mask.overlay", json!({ "enabled": false }))?;
 
     // K, then a drag across the lower part of the photo paints a brush
-    // mask (#198 step 5); the brush stays armed, and X then a wider drag
-    // along the same path erases it all.
+    // mask (#198 step 5); the brush stays armed, and X then a wider,
+    // hard-edged drag along the same path erases it all. The eraser
+    // can keep points farther apart, including near the end of the drag.
     client.execute("develop.mask.draw", json!({ "kind": "brush" }))?;
     client.execute("develop.mask.brush", json!({ "radius": 0.03 }))?;
     let width = found["widgets"]
@@ -160,7 +161,10 @@ fn mask_tool(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     )?;
     check(brushed_top < 0.001, "the brush leaves the top alone")?;
     client.execute("develop.mask.erase", json!({}))?;
-    client.execute("develop.mask.brush", json!({ "radius": 0.08, "flow": 100 }))?;
+    client.execute(
+        "develop.mask.brush",
+        json!({ "radius": 0.08, "feather": 0, "flow": 100 }),
+    )?;
     client.call("ui.drag", stroke)?;
     let erased = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     check(

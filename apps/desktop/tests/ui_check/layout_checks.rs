@@ -160,8 +160,7 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         let headings: Vec<String> = edits::panel_headings()
             .into_iter()
             .map(|heading| heading.id)
-            .take_while(|id| id != edits::PROFILE_HEADING)
-            .chain([edits::PROFILE_HEADING.to_owned()])
+            .take_while(|id| id != edits::FILM_PREVIEWS)
             .collect();
         for id in &headings {
             scroll_panel_home(&mut ui);
@@ -187,9 +186,9 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
             ui.render();
             assert_eq!(expanded(&ui), true, "{heading}: and opens it");
         }
-        // The panel's end: the last control, Profile's menu or its note,
-        // scrolls above the filmstrip.
-        let last = scroll_panel_to(&mut ui, "develop.section.profile");
+        // The controls in Film, the last section, scroll above the filmstrip.
+        let last_heading = "develop.section.film";
+        let last = scroll_panel_to(&mut ui, last_heading);
         let mut end = last.rect().1;
         for _ in 0..40 {
             for (delay, event) in widgets::scroll(last.point(0.5, 0.5), 0.0, -600.0) {
@@ -198,7 +197,7 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
             }
             ui.wait(1_000);
             ui.render();
-            let now = rect(&ui, "develop.section.profile").1;
+            let now = rect(&ui, last_heading).1;
             if now == end {
                 break;
             }
@@ -206,10 +205,10 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
         }
         let (_, top, _, height) = widgets::list(&ui.app)
             .into_iter()
-            .filter(|widget| widget.id.starts_with("develop.profile."))
+            .filter(|widget| widget.id.starts_with("develop.film."))
             .map(|widget| widget.rect())
             .max_by(|a, b| (a.1 + a.3).total_cmp(&(b.1 + b.3)))
-            .unwrap_or_else(|| rect(&ui, "develop.section.profile"));
+            .unwrap_or_else(|| rect(&ui, last_heading));
         assert!(
             top + height <= filmstrip_top,
             "the panel's last control ends at {} above the filmstrip at {filmstrip_top} \

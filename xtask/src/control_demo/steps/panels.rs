@@ -71,6 +71,7 @@ fn panels(client: &mut Client) -> Result<(), Box<dyn Error>> {
                 "color_grading",
                 "calibration",
                 "profile",
+                "film",
                 "presence_detail",
                 "lens_vignetting",
                 "lens_defringe",

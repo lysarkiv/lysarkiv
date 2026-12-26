@@ -4,7 +4,7 @@ import { Commands } from "commands.slint";
 import { HintAlign, LayoutState } from "layout.slint";
 import { Button, ButtonKind, CentredButton } from "button.slint";
 import { Dropdown } from "dropdown.slint";
-import { FilmPanel } from "film.slint";
+import { FilmControls, FilmState } from "film.slint";
 import { Switch } from "toggles.slint";
 import { CropFooter, CropSection } from "crop.slint";
 import { ControlLine, ControlRow, SectionSpan } from "control-line.slint";
@@ -687,6 +687,7 @@ component ProfileSection inherits VerticalLayout {
             enabled: root.enabled;
             on: !root.switched-off;
             row-hovered: heading-row.hovered;
+            toggled => { Commands.run("develop.toggle_section", "{\"section\":\"profile\"}"); }
         }
     }
     body := SectionBody {
@@ -1121,11 +1122,13 @@ export component DevelopPanel inherits Rectangle {
                         }
                         // The LUTs section (#368) is one too: its rows are the
                         // photo's LUT's (#437), its list under them.
-                        if span.count > 0: VerticalLayout {
+                        if span.count > 0 || span.heading-id == "film": VerticalLayout {
+                            property <bool> is-film: span.heading-id == "film";
                             property <bool> expanded: !LayoutState.collapsed[span.heading];
-                            property <bool> switched-off: root.sections-off[span.heading];
+                            property <bool> switched-off: is-film ? !FilmState.enabled : root.sections-off[span.heading];
                             property <bool> dynamic-range: span.heading-id == "light" && DynamicRangeState.shown;
                             property <bool> lut-summary: !expanded && span.heading-id == "luts" && LutState.has-lut;
+                            property <bool> film-summary: !expanded && is-film && FilmState.has-look;
                             property <string> summary: expanded ? "" :
                                 span.heading-id == "lens" ? LensState.summary :
                                 span.heading-id == "noise_reduction" ? NoiseReductionState.summary :
@@ -1133,7 +1136,7 @@ export component DevelopPanel inherits Rectangle {
                                 span.heading-id == "color_grading" ? ColourGradingState.summary :
                                 span.heading-id == "tone_curve" ? ToneCurveState.summary :
                                 span.heading-id == "effects" ? VignetteState.summary : "";
-                            property <bool> show-note: dynamic-range || lut-summary || summary != "";
+                            property <bool> show-note: dynamic-range || lut-summary || film-summary || summary != "";
                             property <bool> show-pill: expanded && span.hosts-disclosure >= 0 && span.disclosure-on-heading;
                             // A child may be removed while hovered.
                             property <bool> note-hover: false;
@@ -1169,12 +1172,15 @@ export component DevelopPanel inherits Rectangle {
                                 }
                                 if show-note: SectionNote {
                                     text: dynamic-range ? DynamicRangeState.text :
+                                        film-summary ? (FilmState.missing ? "Missing" : FilmState.stock-name) :
                                         lut-summary ? (LutState.missing ? "Missing" : LutState.name) : summary;
                                     description: dynamic-range ? DynamicRangeState.description :
+                                        film-summary && FilmState.missing ? "Missing film data for " + FilmState.stock-name :
                                         lut-summary && LutState.missing ? "Missing: " + LutState.name : "";
                                     prefix: lut-summary && !LutState.missing ? LutState.name-prefix : "";
                                     suffix: lut-summary && !LutState.missing ? LutState.name-suffix : "";
-                                    ink: switched-off || dynamic-range ? Palette.muted :
+                                    ink: film-summary ? (FilmState.missing ? Palette.danger : Palette.muted) :
+                                        switched-off || dynamic-range ? Palette.muted :
                                         lut-summary ? (LutState.missing ? Palette.danger : Palette.muted) : Palette.value-changed;
                                     // Ends at the note, left of the section's switch.
                                     hint-width: root.width - 2 * Metrics.space-md - DevelopMetrics.section-switch-room;
@@ -1205,9 +1211,16 @@ export component DevelopPanel inherits Rectangle {
                                 section-switch := SectionSwitch {
                                     section-id: span.heading-id == "luts" ? "lut" : span.heading-id;
                                     section-label: span.heading-id == "luts" ? "LUT" : span.section;
-                                    enabled: root.enabled;
+                                    enabled: root.enabled && (!is-film || FilmState.has-look);
                                     on: !switched-off;
                                     row-hovered: heading-row.hovered;
+                                    toggled => {
+                                        if is-film {
+                                            Commands.run("develop.film.enable", self.on ? "{\"enabled\":false}" : "{\"enabled\":true}");
+                                        } else {
+                                            Commands.run("develop.toggle_section", "{\"section\":\"" + self.section-id + "\"}");
+                                        }
+                                    }
                                 }
                             }
                             // Keep the process requirement and action available when folded.
@@ -1237,8 +1250,9 @@ export component DevelopPanel inherits Rectangle {
                             }
                             body := SectionBody {
                                 open: expanded;
-                                dimmed: switched-off;
+                                dimmed: switched-off && (!is-film || FilmState.has-look);
                                 if body.mounted: VerticalLayout {
+                                    if is-film: FilmControls { enabled: root.enabled; }
                                     for line in span.rows: VerticalLayout {
                                         spacing: 0px;
                                         // Lens's groups (#204): Profile corrections, its own row
@@ -1536,7 +1550,6 @@ export component DevelopPanel inherits Rectangle {
                         }
                     }
 
-                    FilmPanel { enabled: root.enabled; }
                     // The tips are on the title's ? (#412); only a
                     // problem saving or applying an edit shows here.
                     Text {

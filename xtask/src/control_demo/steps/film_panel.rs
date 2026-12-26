@@ -12,9 +12,10 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     if demo.only {
         client.execute("library.open", json!({}))?;
     }
-    let panel = "develop.film.panel";
+    let panel = "develop.section.film";
+    let disclosure = "develop.film.previews";
+    client.execute("develop.section", json!({"section": "film", "expanded": true}))?;
     show_panel_row(client, panel)?;
-    client.call("ui.click", json!({"id": panel}))?;
     client.call("ui.scroll", json!({"id": panel, "dx": 0, "dy": -2000}))?;
     let empty = client.screenshot("03-film-panel-empty")?;
     let mib = |inspect: &Value| {
@@ -31,6 +32,14 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         .ok_or("The starter pack did not install Portra 400.")?;
     client.execute("develop.film.stock", json!({"sha256": stock["sha256"]}))?;
     client.execute("develop.film.set", json!({"exposure_ev": 0.5, "diffusion": 25}))?;
+    let before = client.call("ui.settle", json!({}))?;
+    check(
+        before["inspect"]["film"]["previews"]["stocks"] == json!([])
+            && before["inspect"]["film"]["previews"]["rendered"] == 0,
+        "Film does not render stock previews until they are shown",
+    )?;
+    show_panel_row(client, disclosure)?;
+    client.call("ui.click", json!({"id": disclosure}))?;
     // The screenshot waits for the stock previews (#481), as it waits for
     // the photo. Scroll on from the Stock row so all five previews fit.
     show_panel_row(client, "develop.film.stock")?;
@@ -55,8 +64,15 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
             .is_some_and(|stocks| stocks.len() == 5 && stocks.iter().all(|stock| stock["state"] == "ready")),
         "Film shows the previews again after a trip to the Library",
     )?;
-    // Film is the last section. Scroll from its heading so the controls
-    // and status fit in the shot, even without other slider labels in view.
+    show_panel_row(client, disclosure)?;
+    client.call("ui.click", json!({"id": disclosure}))?;
+    let hidden = client.call("ui.settle", json!({}))?;
+    check(
+        hidden["inspect"]["film"]["previews"]["stocks"] == json!([])
+            && hidden["inspect"]["film"]["previews"]["busy"] == false,
+        "Hiding stock previews stops their work",
+    )?;
+    // Scroll past the other sections so Film's controls and status fit.
     show_panel_row(client, panel)?;
     client.call("ui.scroll", json!({"id": panel, "dx": 0, "dy": -2000}))?;
     let edit = client.screenshot("03-film-panel-stock")?;
@@ -69,23 +85,29 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         "Film selects the usual paper and edits camera exposure and diffusion",
     )?;
     client.execute("film.pack.remove", json!({"id": "starter-1.0.0"}))?;
-    show_panel_row(client, panel)?;
-    client.call("ui.scroll", json!({"id": panel, "dx": 0, "dy": -2000}))?;
+    client.execute("develop.section", json!({"section": "film", "expanded": false}))?;
+    show_panel_row(client, "develop.film.summary")?;
     let missing = client.screenshot("03-film-panel-missing")?;
     check(
         missing["inspect"]["film"]["status"] == "missing" && &missing["inspect"]["film"]["look"] == look,
         "Removing the pack reports missing data and keeps the recipe",
     )?;
+    let summary = client.call("ui.widgets", json!({"contains": "develop.film.summary"}))?;
+    check(
+        summary["widgets"].as_array().is_some_and(|widgets| {
+            widgets.iter().any(|widget| {
+                widget["id"] == "develop.film.summary" && widget["label"] == "Missing"
+            })
+        }),
+        "The collapsed Film heading shows Missing",
+    )?;
     client.execute("edit.undo", json!({}))?;
     client.execute("edit.undo", json!({}))?;
-    show_panel_row(client, panel)?;
-    client.call("ui.click", json!({"id": panel}))?;
-    let closed = client.call("ui.settle", json!({}))?;
     eprintln!(
         "film panel: resident {resident_before:.0} MiB before the previews, {:.0} MiB with \
-         them, {:.0} MiB after closing the panel",
+         them, {:.0} MiB after hiding the previews",
         mib(&previews),
-        mib(&json!({"inspect": closed["inspect"]})),
+        mib(&hidden),
     );
     fs::remove_file(pack)?;
     Ok(())

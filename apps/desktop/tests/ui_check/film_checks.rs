@@ -42,7 +42,7 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
     let app = ui.app.clone_strong();
     let film = app.global::<FilmState>();
     assert_eq!(film.get_packs().row_count(), 1);
-    assert_eq!(film.get_stocks().row_count(), 6);
+    assert_eq!(film.get_stocks().row_count(), 9);
     let stock_index = |name: &str| {
         film.get_stocks()
             .iter()
@@ -55,10 +55,45 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
             .expect(name)
             .to_string()
     };
-    scroll_panel_to(&mut ui, "develop.film.panel");
-    click_widget(&mut ui, "develop.film.panel");
+    assert!(stock_index("Colour negative") < stock_index("Kodak Portra 400"));
+    assert!(stock_index("B&W negative") < stock_index("Kodak Double-X Negative Film 5222"));
+    assert!(stock_index("Slide") < stock_index("Fujifilm Provia 100F"));
+    run(
+        "develop.panel.show",
+        json!({"section": "film", "shown": false}),
+    );
+    assert!(
+        !app.get_sections()
+            .iter()
+            .any(|span| span.heading_id == "film")
+    );
+    run(
+        "develop.panel.show",
+        json!({"section": "film", "shown": true}),
+    );
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    assert_eq!(app.get_sections().row_data(0).unwrap().heading_id, "film");
+    let heading = scroll_panel_to(&mut ui, "develop.section.film");
+    assert_eq!(heading.label.as_deref(), Some("FILM"));
+    assert!(!widget_checked(&ui, "develop.switch.film"));
+    assert_eq!(
+        crate::control::widgets::find(&app, "develop.switch.film")
+            .unwrap()
+            .to_json()["enabled"],
+        false
+    );
+    click_widget(&mut ui, "develop.section.film");
     scroll_panel_to(&mut ui, "develop.film.stock");
+    assert!(!film.get_previews_open());
+    click_widget(&mut ui, "develop.film.previews");
+    assert!(layout::Layout::read(&catalog).expanded("film_previews"));
+    click_widget(&mut ui, "develop.film.previews");
+    assert!(!layout::Layout::read(&catalog).expanded("film_previews"));
     click_widget(&mut ui, "develop.film.stock");
+    click_widget(
+        &mut ui,
+        &format!("develop.film.stock.{}", stock_index("Slide")),
+    );
     click_widget(
         &mut ui,
         &format!("develop.film.stock.{}", stock_index("Fujifilm Provia 100F")),
@@ -66,6 +101,7 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
     let editor = Rc::clone(&ui.editor);
     let committed = || editor.edits.borrow().document().committed().clone();
     assert!(committed().adjustments.film.unwrap().paper.is_none());
+    assert_eq!(film.get_route(), "Fujifilm Provia 100F → scanned");
     run(
         "develop.film.stock",
         json!({"sha256": stock_id("Kodak Double-X Negative Film 5222")}),
@@ -100,8 +136,13 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
     );
     assert!(film.get_status().contains("not available"));
     assert!(film.get_look_credit().contains("Licence not confirmed"));
+    assert_eq!(
+        film.get_route(),
+        "Kodak Portra 400 → printed on Kodak Professional Portra Endura"
+    );
 
-    run("develop.film.enable", json!({"enabled": false}));
+    assert!(widget_checked(&ui, "develop.switch.film"));
+    click_widget(&mut ui, "develop.switch.film");
     let off = committed();
     assert!(!off.adjustments.film.unwrap().enabled);
     assert!(!film.get_enabled());
@@ -125,6 +166,7 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
     run("film.pack.remove", json!({"id": "starter-1.0.0"}));
     assert!(resolver.resolve(&portra).is_none());
     assert!(film.get_status().contains("not installed"));
+    assert!(film.get_missing());
     assert_eq!(committed(), settings, "removal doesn't erase a recipe");
 
     run("film.file.add", json!({"path": standalone}));
@@ -173,9 +215,11 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     let root = workspace.path();
     let zip = root.join("starter-1.0.0.zip");
     std::fs::copy(starter, &zip).expect("copy starter pack");
-    let mut ui = Harness::start(&root.join("catalog.sqlite3"));
+    let catalog = root.join("catalog.sqlite3");
+    let mut ui = Harness::start(&catalog);
     ui.editor.develop.start_on(compositor);
     ui.app.global::<LibraryState>().set_active(false);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
     ui.editor.set_data_root(Some(root));
     let commands = Rc::clone(&ui.editor.commands);
     let run = |id, params| commands.execute(id, &params).expect(id);
@@ -190,8 +234,8 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     let inspect = |ui: &Harness| film::previews::inspect(&ui.editor.film_previews);
     // Opened before the photo: the headless renderer cannot draw the GPU
     // frame of a settled photo, so nothing below draws the window.
-    scroll_panel_to(&mut ui, "develop.film.panel");
-    click_widget(&mut ui, "develop.film.panel");
+    scroll_panel_to(&mut ui, "develop.section.film");
+    click_widget(&mut ui, "develop.section.film");
     assert_eq!(inspect(&ui)["stocks"], json!([]), "no photo: no previews");
     assert_eq!(inspect(&ui)["busy"], false);
 
@@ -214,6 +258,12 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     pump(&mut ui, "the photo to open", &|ui| {
         ui.editor.develop.render_report().opened && ui.app.get_controls_enabled()
     });
+    assert_eq!(inspect(&ui)["stocks"], json!([]), "previews off by default");
+    assert_eq!(inspect(&ui)["rendered"], 0);
+    run(
+        "develop.section",
+        json!({"section": "film_previews", "expanded": true}),
+    );
     let all_ready = |ui: &Harness| {
         let previews = inspect(ui);
         let stocks = previews["stocks"].as_array().unwrap();
@@ -258,6 +308,22 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
         json!({"sha256": first.id.to_string()}),
     );
     pump(&mut ui, "a preview job", &|ui| {
+        inspect(ui)["running"] == true
+    });
+    let cancelled = inspect(&ui)["cancelled"].as_u64().unwrap();
+    run(
+        "develop.section",
+        json!({"section": "film_previews", "expanded": false}),
+    );
+    pump(&mut ui, "the hidden previews", &|ui| {
+        inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
+    });
+    assert!(inspect(&ui)["cancelled"].as_u64().unwrap() > cancelled);
+    run(
+        "develop.section",
+        json!({"section": "film_previews", "expanded": true}),
+    );
+    pump(&mut ui, "a resumed preview job", &|ui| {
         inspect(ui)["running"] == true
     });
     let cancelled = inspect(&ui)["cancelled"].as_u64().unwrap();
@@ -357,9 +423,6 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
         },
     );
     crate::browse::show_grid(&ui.app, &controller);
-    // The next check in the Library (a running job's, or a later sync's)
-    // empties the panel.
-    ui.editor.film_previews.kick();
     pump(&mut ui, "the Library", &|ui| {
         library(ui) && inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
     });
@@ -378,12 +441,18 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
         "still from the cache"
     );
 
-    film.set_expanded(false);
-    film.invoke_expanded_changed();
+    run(
+        "develop.section",
+        json!({"section": "film", "expanded": false}),
+    );
     pump(&mut ui, "the closed panel", &|ui| {
         inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
     });
     assert_eq!(film.get_previews().row_count(), 0);
+    assert!(
+        film.get_previews_open(),
+        "closing Film keeps the disclosure choice"
+    );
 
     develop_settings::film::install_stage(None);
     viewport_renderer::film::install_film_renderer(None);
