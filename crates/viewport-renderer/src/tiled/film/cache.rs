@@ -45,18 +45,22 @@ impl FilmCache {
         self.evict(cap);
     }
 
-    pub(super) fn insert(&mut self, output: FilmOutput) {
-        let cap = self.cap.unwrap_or_else(|| {
+    fn cap(&self) -> u64 {
+        self.cap.unwrap_or_else(|| {
             *BUDGET.get_or_init(|| {
                 physical_ram().map_or(UNKNOWN_RAM_BYTES, |ram| (ram / 32).min(MAX_BYTES))
             })
-        });
-        self.insert_with_cap(output, cap);
+        })
     }
 
-    fn insert_with_cap(&mut self, mut output: FilmOutput, cap: u64) {
+    pub(super) fn fits(&self, bytes: u64) -> bool {
+        bytes <= self.cap()
+    }
+
+    pub(super) fn insert(&mut self, mut output: FilmOutput) {
         self.remove_where(|old| {
             old.scope == output.scope
+                && (output.last || !old.last)
                 && (old.input == output.input || (!old.retained && !output.retained))
         });
         if output.base
@@ -71,17 +75,18 @@ impl FilmCache {
                 old.base = false;
             }
         }
-        for old in self
-            .entries
-            .iter_mut()
-            .filter(|old| old.scope == output.scope)
-        {
-            old.last = false;
+        if output.last {
+            for old in self
+                .entries
+                .iter_mut()
+                .filter(|old| old.scope == output.scope)
+            {
+                old.last = false;
+            }
         }
-        output.last = true;
         self.bytes += output.bytes();
         self.entries.push_back(output);
-        self.evict(cap);
+        self.evict(self.cap());
     }
 
     /// Drops outputs other than each scope's last until the rest fit `cap`:

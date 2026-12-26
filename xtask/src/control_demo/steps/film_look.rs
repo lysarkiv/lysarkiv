@@ -160,7 +160,22 @@ fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<d
             preview > 0.3,
             "the preview shows the film look",
         )?;
+        client.execute("view.zoom", json!({ "preset": "full" }))?;
+        client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
         client.execute("develop.film.set", json!({ "diffusion": 100 }))?;
+        client.call(
+            "ui.scroll",
+            json!({ "id": "develop.viewport", "dx": -120, "dy": -80 }),
+        )?;
+        client.execute("view.zoom", json!({ "preset": "fit" }))?;
+        let fit = client.call("ui.settle", json!({ "timeout_ms": 2000 }))?;
+        let inspect = &fit["inspect"];
+        check(
+            inspect["views"][0]["fit"] == true
+                && inspect["render"]["view"]["quality"] == "settled"
+                && inspect["render"]["status"] == "settled",
+            "zooming back to Fit after a film change and pan clears Draft",
+        )?;
         let diffused = export_once(client, &dir.join("diffused"), EDGE)?;
         let (top, bottom) = band_changed(&filmed, &diffused)?;
         check(

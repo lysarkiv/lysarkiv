@@ -405,6 +405,7 @@ pub struct DevelopView {
     film_content: u64,
     film_scope: FilmScope,
     film_cache_enabled: bool,
+    film_base_attempted: bool,
     view_generation: u64,
     last_request: Vec<DevelopKey>,
     /// Tiles the GPU cache refused since they were last accepted; each is
@@ -517,6 +518,7 @@ impl DevelopView {
             shown_film_draft: false,
             film_content: next_film_content(),
             film_cache_enabled: true,
+            film_base_attempted: false,
             view_generation: 0,
             last_request: Vec::new(),
             refused: HashSet::new(),
@@ -962,6 +964,7 @@ impl DevelopView {
             return false;
         }
         self.viewport = (width, height);
+        self.film_base_attempted = false;
         self.finish_zoom_ease();
         if let Some(view) = &mut self.view {
             view.set_viewport((width, height));
@@ -1592,6 +1595,7 @@ impl DevelopView {
         if self.film_cache_enabled != enabled {
             self.film_cache_enabled = enabled;
             if enabled {
+                self.film_base_attempted = false;
                 self.dirty |= self.params.final_pass.film.is_some();
             } else {
                 self.compositor.clear_film_cache(self.film_scope.id);
@@ -1602,6 +1606,7 @@ impl DevelopView {
     fn invalidate_film(&mut self) {
         self.compositor.clear_film_cache(self.film_scope.id);
         self.film_content = next_film_content();
+        self.film_base_attempted = false;
     }
 
     /// Whether the film renders as a draft at `now`: while the view or
@@ -1639,7 +1644,9 @@ impl DevelopView {
         }
         self.view_generation += 1;
         self.dirty = true;
-        self.last_interaction = interactive.then(Instant::now);
+        // Fit is a fixed endpoint: once a gesture reaches it there is
+        // nothing left to track, and its final frame can settle now.
+        self.last_interaction = (interactive && !view.is_fit()).then(Instant::now);
     }
 
     /// Fit / 1:2 / 100 %. Settles immediately.
@@ -2473,14 +2480,114 @@ impl DevelopView {
     /// covers; the compositor letterboxes outside it. `None` in the crop
     /// tool, which shows the whole frame.
     pub fn output_clip(&self) -> Option<[f64; 4]> {
+        self.output_clip_for(self.view.as_ref()?)
+    }
+
+    fn output_clip_for(&self, view: &ViewState) -> Option<[f64; 4]> {
         if self.frame_mode != FrameMode::Output {
             return None;
         }
-        let view = self.view.as_ref()?;
         let (width, height) = view.image_size();
         let (x0, y0) = view.image_to_screen((0.0, 0.0));
         let (x1, y1) = view.image_to_screen((width, height));
         Some([x0, y0, x1, y1])
+    }
+
+    /// Rebuilds the current look's gesture fallback after a settled close-up,
+    /// when neither composition nor the GPU has work waiting.
+    pub fn warm_film_base(&mut self, now: Instant) -> Result<(), RenderError> {
+        let (Some(mut fit), Some(opened), Some(image_to_stored)) =
+            (self.view, self.opened.as_ref(), self.image_to_stored())
+        else {
+            return Ok(());
+        };
+        if !self.film_cache_enabled
+            || self.film_base_attempted
+            || self.params.final_pass.film.is_none()
+            || self.needs_compose(now)
+            || self.film_draft(now)
+            || fit.is_fit()
+            || self.compositor.has_film_base(self.film_scope.id)
+            || !self.report.is_some_and(|report| {
+                report.quality == Quality::Settled
+                    && report.visible_resident == report.visible_tiles
+            })
+        {
+            return Ok(());
+        }
+        fit.fit();
+        let compose = self.compose_view(&fit, image_to_stored, false);
+        if compose.vignettes.film_field().is_none()
+            || !self.compositor.fits(compose.width, compose.height)
+        {
+            return Ok(());
+        }
+        let level = opened.pyramid.fit();
+        let key = self.source_key(TileId {
+            level: level.key,
+            col: 0,
+            row: 0,
+        });
+        let Some(placement) = Self::placement(level, key.tile, opened.pyramid.developed_size())
+        else {
+            return Ok(());
+        };
+        if !self.is_current(key)
+            || (self.params.spatial.has_clarity()
+                && !self.has_clarity_base(self.current_white_balance()))
+            || !self
+                .compositor
+                .device()
+                .poll(wgpu::PollType::Poll)
+                .map_err(|error| RenderError::Poll(error.to_string()))?
+                .is_queue_empty()
+        {
+            return Ok(());
+        }
+        self.film_base_attempted = true;
+        if let Some((plane, correction)) = self.staged(key) {
+            self.compositor.warm_film_base(
+                &compose,
+                TileDraw {
+                    plane: &plane,
+                    placement,
+                    correction,
+                },
+                self.film_scope.id,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn compose_view(
+        &self,
+        view: &ViewState,
+        image_to_stored: SourceMap,
+        draft: bool,
+    ) -> ComposeView {
+        let mut vignettes = self.vignettes();
+        let clip = self.output_clip_for(view);
+        if let Some(film) = &mut vignettes.film {
+            film.draft = draft;
+            film.content = self.film_content;
+            if let Some(clip) = clip {
+                film.frame = clip;
+            }
+        }
+        ComposeView {
+            width: self.viewport.0,
+            height: self.viewport.1,
+            screen_to_stored: view.screen_to_stored(image_to_stored),
+            exposure_scale: self.params.final_pass.exposure_scale,
+            tone_curve: self.params.final_pass.tone_curve,
+            tone: self.params.final_pass.tone,
+            clip,
+            lut: self.params.final_pass.lut,
+            curves: self.params.final_pass.curves,
+            grading: self.params.final_pass.grading,
+            vignettes,
+            profile: self.params.final_pass.profile,
+        }
     }
 
     /// GPU source bytes the visible tiles of one level may use: the cache
@@ -2612,26 +2719,8 @@ impl DevelopView {
             landing.clone()
         });
         let film_draft = self.film_draft(started);
-        let mut vignettes = self.vignettes();
-        if let Some(film) = &mut vignettes.film {
-            film.draft = film_draft;
-            film.content = self.film_content;
-        }
-        let film_drafted = film_draft && vignettes.film_field().is_some();
-        let compose_view = ComposeView {
-            width: self.viewport.0,
-            height: self.viewport.1,
-            screen_to_stored: self.screen_to_stored().unwrap_or(SourceMap::IDENTITY),
-            exposure_scale: self.params.final_pass.exposure_scale,
-            tone_curve: self.params.final_pass.tone_curve,
-            tone: self.params.final_pass.tone,
-            clip: self.output_clip(),
-            lut: self.params.final_pass.lut,
-            curves: self.params.final_pass.curves,
-            grading: self.params.final_pass.grading,
-            vignettes,
-            profile: self.params.final_pass.profile,
-        };
+        let compose_view = self.compose_view(&view, image_to_stored, film_draft);
+        let film_drafted = film_draft && compose_view.vignettes.film_field().is_some();
         // The film (#479) blurs, so it reads a margin around what is
         // visible. The target's tiles under that margin are wanted and drawn
         // too, and the coarse plane stays under them until all are drawable:

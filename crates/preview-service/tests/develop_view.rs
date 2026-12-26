@@ -2958,6 +2958,20 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     }
     assert!(!harness.view.needs_compose(Instant::now() + SETTLE_DELAY));
     harness.view.set_edit_drag(false);
+    // Wheel/pinch zooms stay at Draft while moving, but landing at Fit
+    // can publish the settled frame without waiting for another event.
+    let anchor = (1200.0, 800.0);
+    harness.view.zoom_at(2.0, anchor);
+    assert_eq!(
+        harness.compose().expect("zooming in").report.quality,
+        Quality::Draft
+    );
+    harness.view.zoom_at(0.25, anchor);
+    let fit = harness.compose().expect("back at Fit");
+    assert!(harness.view.view().expect("view").is_fit());
+    assert_eq!(fit.report.quality, Quality::Settled);
+    assert_eq!(fit.report.visible_resident, fit.report.visible_tiles);
+    assert_eq!(compositor.film_stats().expect("film at Fit").draft, 1);
     // Then a white balance drag with the view still: the resident planes draw
     // corrected, and the film renders a draft of them instead of showing
     // the last full-quality film.

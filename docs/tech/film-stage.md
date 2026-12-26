@@ -99,16 +99,27 @@ same scale and film grid and covers the view and its blur margin.
 Matching the grid keeps grain in the same place. Otherwise it renders
 the new window and keeps it once the source tiles are ready.
 
+After a film change in a close-up, Develop shows the new window first.
+Once the GPU is free, it makes a new whole-photo Fit base from the
+current Fit plane. Panning can then use that base without a round trip
+to Fit. The GPU compositor reads the coverage count before submitting
+the film, so it can take new gesture input while the settled window
+is still rendering.
+
 The cache is shared across the compositor's visible panes. It keeps at
 most the smaller of 512 MiB and 1/32 of physical RAM (128 MiB if RAM size
-is unknown). Textures use 8 bytes per pixel, including the Fit base.
+is unknown). All kept textures are `Rgba16Float` (8 bytes per pixel),
+including the Fit base: that is the whole photo at Fit size, not a
+full-resolution 8-bit copy. A close-up keeps only its rendered window
+and its blur margin.
 On a 5K display the Fit base and one 1:1 window take about 266 MiB, so
 going back and forth between Fit and 1:1 never renders again, and there
 is room for a second 1:1 window, so panning back to the last 1:1 area
 does not render either.
 Each view's newest output is kept outside the cap, so a still view or a
 slider after the film can always reuse it, even where one output is
-bigger than the cap (an 8 GB Mac at 1:1 on a 5K display). The rest share
+bigger than the cap (an 8 GB Mac at 1:1 on a 5K display). A Fit base
+made in the background never takes the last-output allowance. The rest share
 the cap: drafts and partial outputs go first, then least recently used
 windows, and the Fit base last. This budget counts only retained film outputs, not the
 renderer and its working buffers. A photo switch, an edit the film

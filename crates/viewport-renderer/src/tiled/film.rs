@@ -284,10 +284,10 @@ pub struct FilmStats {
     /// more in a draft (`FilmField::draft`). A draft that could reuse the
     /// full-quality output (only a slider after the film moved) does, at 1.
     pub draft: usize,
-    /// Composing and reading back the film's input (zero when its last
-    /// output was reused).
+    /// Submitting the film's input pass (zero when its last output was reused).
     pub before: Duration,
-    /// The film itself (zero when its last output was reused).
+    /// Preparing and submitting the film, including any input readback or
+    /// coverage wait (zero on reuse). Not the GPU's execution time.
     pub film: Duration,
     /// A kept output was reused rather than running the film again.
     pub reused: bool,
@@ -653,7 +653,7 @@ impl TiledCompositor {
         pass: &wgpu::Texture,
         geometry: &FilmGeometry,
         renderer: &dyn FilmRenderer,
-    ) -> Result<Option<(wgpu::TextureView, usize)>, FilmError> {
+    ) -> Result<Option<(wgpu::TextureView, usize)>, RenderError> {
         let Some(path) = self
             .film_gpu
             .get_or_init(|| FilmGpuPath::new(&self.device).map(std::sync::Mutex::new))
@@ -737,6 +737,25 @@ impl TiledCompositor {
             encoder.copy_buffer_to_buffer(counter, 0, count, 0, 4);
             self.submit(&mut pending);
         }
+        // Only the input pass produces the coverage count. Read it before
+        // submitting the film so a settled window doesn't block the UI.
+        let slice = count.slice(..);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|error| RenderError::Poll(error.to_string()))?;
+        receiver
+            .recv()
+            .map_err(|error| RenderError::Poll(error.to_string()))?
+            .map_err(|error| RenderError::Poll(error.to_string()))?;
+        let bytes = slice.get_mapped_range().expect("mapped");
+        let uncovered = u32::from_le_bytes(bytes[..4].try_into().expect("4 bytes")) as usize;
+        drop(bytes);
+        count.unmap();
+
         let request = geometry.gpu_request(
             self.id,
             input,
@@ -747,7 +766,10 @@ impl TiledCompositor {
         match renderer.render_on_gpu(&self.device, &self.queue, &request) {
             Ok(()) => {}
             Err(FilmError::Refused(_)) => return Ok(None),
-            Err(error) => return Err(error),
+            Err(error) => {
+                eprintln!("viewport-renderer: film could not render: {error}");
+                return Ok(None);
+            }
         }
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("film output"),
@@ -793,28 +815,6 @@ impl TiledCompositor {
             }
             self.submit(&mut pending);
         }
-        // Waits for the film, as the copy through the CPU does.
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        count
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = sender.send(result);
-            });
-        let mapped = self
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .ok()
-            .and_then(|_| receiver.recv().ok())
-            .is_some_and(|result| result.is_ok());
-        let uncovered = if mapped {
-            let bytes = count.slice(..).get_mapped_range().expect("mapped");
-            let value = u32::from_le_bytes(bytes[..4].try_into().expect("4 bytes"));
-            drop(bytes);
-            count.unmap();
-            value as usize
-        } else {
-            0
-        };
         Ok(Some((view, uncovered)))
     }
 
@@ -850,6 +850,71 @@ impl TiledCompositor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .bytes()
+    }
+
+    /// Whether gestures already have a whole-frame output for this view.
+    pub fn has_film_base(&self, scope: u64) -> bool {
+        self.film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries()
+            .iter()
+            .any(|output| output.scope == scope && output.base)
+    }
+
+    /// Keeps a Fit output for later gestures without presenting a frame or
+    /// replacing the visible view's last output. Only the direct GPU path
+    /// is used: warming must not pay for a CPU round trip.
+    pub fn warm_film_base(
+        &self,
+        view: &ComposeView,
+        draw: TileDraw<'_>,
+        scope: u64,
+    ) -> Result<(), RenderError> {
+        let Some((geometry, renderer)) = film_view(view) else {
+            return Ok(());
+        };
+        let [x, y, width, height] = geometry.window;
+        if geometry.field.draft || (x, y) != (0, 0) || (width, height) != geometry.size {
+            return Ok(());
+        }
+        let mut cache = self
+            .film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let look = FilmLook::new(view, &geometry);
+        if cache
+            .entries()
+            .iter()
+            .any(|output| output.scope == scope && output.base && output.look == look)
+            || !cache.fits(super::rgba16f_bytes(width as u32, height as u32))
+        {
+            return Ok(());
+        }
+        let draws = std::slice::from_ref(&draw);
+        let pass = self.compose_pass(
+            &before_film_view(view, &geometry),
+            draws,
+            false,
+            Some(FilmPass::Before),
+        )?;
+        if let Some((plane, 0)) = self.film_on_gpu(&pass, &geometry, renderer.as_ref())? {
+            cache.insert(FilmOutput {
+                scope,
+                retained: true,
+                base: true,
+                last: false,
+                source_scale: draw.placement.level_scale,
+                input: FilmInput::new(view, draws, &geometry),
+                look,
+                screen_to_stored: view.screen_to_stored,
+                geometry,
+                uncovered: 0,
+                path: FilmPath::Gpu,
+                plane,
+            });
+        }
+        Ok(())
     }
 
     pub(super) fn compose_film(
@@ -946,11 +1011,7 @@ impl TiledCompositor {
                 )?;
                 let read = Instant::now();
                 before = read - started;
-                let on_gpu = match self.film_on_gpu(&pass, geometry, renderer) {
-                    Ok(on_gpu) => on_gpu,
-                    // A look that cannot render shows without its film.
-                    Err(_) => return self.compose_pass(view, draws, readable, None),
-                };
+                let on_gpu = self.film_on_gpu(&pass, geometry, renderer)?;
                 let (plane, uncovered, path) = match on_gpu {
                     Some((plane, uncovered)) => (plane, uncovered, FilmPath::Gpu),
                     None => {
