@@ -215,6 +215,9 @@ pub fn event_handler<F: Fn(&AppWindow) + 'static>(
                 WindowEvent::ModifiersChanged(modifiers) => {
                     release_modifiers_not_held(&app, modifiers.state());
                 }
+                WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                    crate::key_focus::reclaim(&app);
+                }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => observe_frame(&app),
                 _ => {}
             }

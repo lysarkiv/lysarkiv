@@ -116,6 +116,7 @@ mod relink_checks;
 mod remove_checks;
 mod session_checks;
 mod settings_sync_checks;
+mod shortcut_focus_checks;
 mod sidebar_checks;
 mod sidecar_checks;
 mod sliders_sections_checks;

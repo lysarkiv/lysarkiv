@@ -21,6 +21,7 @@ pub mod guides;
 pub mod help;
 mod import_profiles;
 pub mod info_overlay;
+pub mod key_focus;
 mod launch;
 pub mod layout;
 pub mod library;
