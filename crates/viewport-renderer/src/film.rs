@@ -148,7 +148,12 @@ impl FilmGeometry {
         drawn: Option<[f64; 4]>,
         renderer: &dyn FilmRenderer,
     ) -> Option<Self> {
-        let [x0, y0, x1, y1] = field.frame;
+        let [fx0, fy0, x1, y1] = field.frame;
+        // The film's grid starts on a whole screen pixel, so at 1:1 each
+        // film pixel is one screen pixel. A frame that starts part way into
+        // a pixel (most Fit views) would otherwise be resampled twice, into
+        // the film's grid and back, which visibly softens the preview.
+        let (x0, y0) = (fx0.round(), fy0.round());
         let scale = if stored_per_drawn > 0.0 && stored_per_drawn < 1.0 {
             1.0 / stored_per_drawn
         } else {
@@ -164,7 +169,7 @@ impl FilmGeometry {
         let pitch_um = field.pitch_um(stored_per_drawn * scale);
         let full_pitch_um = field.pitch_um(1.0);
         let margin = renderer.margin(field.key, pitch_um).ok()? as f64;
-        let [dx0, dy0, dx1, dy1] = drawn.unwrap_or(field.frame);
+        let [dx0, dy0, dx1, dy1] = drawn.unwrap_or([x0, y0, x1, y1]);
         let left = ((dx0.max(x0) - x0) / scale - margin).floor().max(0.0) as usize;
         let top = ((dy0.max(y0) - y0) / scale - margin).floor().max(0.0) as usize;
         let right = (((dx1.min(x1) - x0) / scale + margin).ceil().max(0.0) as usize).min(size.0);
@@ -394,6 +399,32 @@ mod tests {
         assert!(
             FilmGeometry::new(field(), 1.0, Some([0.0, 0.0, 90.0, 40.0]), &Margin(0)).is_none()
         );
+    }
+
+    /// A Fit view puts the frame part way into a screen pixel. The film's
+    /// grid still lines up with the screen, so each screen pixel reads one
+    /// film pixel, not a blend of four.
+    #[test]
+    fn the_film_grid_lines_up_with_screen_pixels() {
+        let field = FilmField {
+            frame: [73.4, 30.3, 1086.8, 789.7],
+            ..field()
+        };
+        for stored_per_drawn in [8.0, 2.0, 1.0] {
+            let geometry = FilmGeometry::new(field, stored_per_drawn, None, &Margin(30)).unwrap();
+            let [_, _, w, h] = geometry.window;
+            assert_eq!((w, h), (1014, 760));
+            let film: Vec<f32> = (0..w * h * 3).map(|i| (i % 7) as f32).collect();
+            for (x, y) in [(0, 0), (5, 9), (w - 1, h - 1)] {
+                let (cx, cy) = geometry.drawn_centre(x, y);
+                assert_eq!((cx.fract(), cy.fract()), (0.5, 0.5));
+                let at = (y * w + x) * 3;
+                assert_eq!(
+                    geometry.sample(&film, (cx, cy)),
+                    [film[at], film[at + 1], film[at + 2]]
+                );
+            }
+        }
     }
 
     #[test]

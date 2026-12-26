@@ -63,7 +63,9 @@ looks when shrunk (`Plan::match_preview_grain`).
 **Previews.** The compositor composes the final pass in two passes
 around the film. The first renders the film's input for the visible part
 of the frame plus the film's margin, one pixel per screen pixel (one per
-photo pixel past 100 %), into a float texture. The margin reaches past
+photo pixel past 100 %), into a float texture. The film's grid starts on
+a whole screen pixel even when the photo does not (most Fit views), so
+each screen pixel reads one film pixel rather than a blend of four. The margin reaches past
 what is visible, so when zoomed in the session also asks for and draws
 the tiles under it (`viewport_renderer::film::film_reach`), and keeps the
 coarse plane underneath until they are all there. Otherwise the film
