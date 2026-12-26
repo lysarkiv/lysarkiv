@@ -7,9 +7,11 @@
 
 use crate::colour::{self, ColourSpace, M3};
 use crate::error::{Error, Result};
+use crate::memo::{Memo, bits};
 use crate::spectral::cmfs;
 use rayon::prelude::*;
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 /// A soft knee: `(threshold, limit, power)`.
 pub type Knee = (f64, f64, f64);
@@ -234,35 +236,59 @@ pub fn remap_tc_lut(
     white_xy: [f64; 2],
     spec: &InputGamut,
 ) -> Vec<f64> {
-    let locus = spectral_locus_xy();
-    let boundary = if spec.inscribed_hull {
-        inscribed_locus_hull(white_xy, spec.hull_detail, &locus)
-    } else {
-        locus
-    };
+    let cells = remap_cells(l, white_xy, spec);
     let mut out = vec![0.0; lut.len()];
-    let lm1 = (l - 1) as f64;
-    out.par_chunks_mut(l * channels)
-        .enumerate()
-        .for_each(|(i, out)| {
-            for j in 0..l {
+    out.par_chunks_mut(channels)
+        .zip(cells.par_iter())
+        .for_each(|(out, &(i0, j0, fi, fj))| {
+            let (i0, j0) = (i0 as usize, j0 as usize);
+            let (i1, j1) = ((i0 + 1).min(l - 1), (j0 + 1).min(l - 1));
+            for (k, o) in out.iter_mut().enumerate() {
+                let g = |a: usize, b: usize| lut[(a * l + b) * channels + k];
+                *o = (1.0 - fi) * ((1.0 - fj) * g(i0, j0) + fj * g(i0, j1))
+                    + fi * ((1.0 - fj) * g(i1, j0) + fj * g(i1, j1));
+            }
+        });
+    out
+}
+
+/// Where each cell of an `l × l` table samples from after the compression:
+/// the lower corner and the fractions, `(i0, j0, fi, fj)`. It depends only
+/// on the grid, the white and the settings, so it is kept between plans.
+fn remap_cells(l: usize, white_xy: [f64; 2], spec: &InputGamut) -> Arc<Vec<(u32, u32, f64, f64)>> {
+    type Key = (usize, [u64; 2], bool, u64, [u64; 3]);
+    static CELLS: Memo<Key, Vec<(u32, u32, f64, f64)>> = Memo::new(4);
+    let (t, li, p) = spec.knee;
+    let key = (
+        l,
+        white_xy.map(bits),
+        spec.inscribed_hull,
+        bits(spec.hull_detail),
+        [t, li, p].map(bits),
+    );
+    CELLS.get(key, || {
+        let locus = spectral_locus_xy();
+        let boundary = if spec.inscribed_hull {
+            inscribed_locus_hull(white_xy, spec.hull_detail, &locus)
+        } else {
+            locus
+        };
+        let lm1 = (l - 1) as f64;
+        (0..l * l)
+            .into_par_iter()
+            .map(|cell| {
+                let (i, j) = (cell / l, cell % l);
                 let (qx, qy) = (i as f64 / lm1, j as f64 / lm1);
                 let xy = [1.0 - qx.sqrt(), qy * qx.sqrt()];
                 let c = compress_xy_radial(xy, white_xy, spec.knee, &boundary);
                 let y = (c[1] / (1.0 - c[0]).max(1e-10)).clamp(0.0, 1.0);
                 let x = ((1.0 - c[0]) * (1.0 - c[0])).clamp(0.0, 1.0);
                 let (ci, cj) = ((x * lm1).clamp(0.0, lm1), (y * lm1).clamp(0.0, lm1));
-                let (i0, j0) = (ci.floor() as usize, cj.floor() as usize);
-                let (fi, fj) = (ci - i0 as f64, cj - j0 as f64);
-                let (i1, j1) = ((i0 + 1).min(l - 1), (j0 + 1).min(l - 1));
-                for k in 0..channels {
-                    let g = |a: usize, b: usize| lut[(a * l + b) * channels + k];
-                    out[j * channels + k] = (1.0 - fi) * ((1.0 - fj) * g(i0, j0) + fj * g(i0, j1))
-                        + fi * ((1.0 - fj) * g(i1, j0) + fj * g(i1, j1));
-                }
-            }
-        });
-    out
+                let (i0, j0) = (ci.floor(), cj.floor());
+                (i0 as u32, j0 as u32, ci - i0, cj - j0)
+            })
+            .collect()
+    })
 }
 
 /// Lightness steps in the chroma table.
@@ -284,7 +310,19 @@ pub struct OklchCompressor {
 
 impl OklchCompressor {
     pub fn new(space: ColourSpace, spec: &OutputGamut) -> OklchCompressor {
-        let (to_xyz, from_xyz) = (space.to_xyz(), space.from_xyz());
+        static C_MAX: Memo<ColourSpace, Vec<f64>> = Memo::new(4);
+        OklchCompressor {
+            to_xyz: space.to_xyz(),
+            from_xyz: space.from_xyz(),
+            knee: spec.knee,
+            lightness: spec.lightness,
+            c_max: C_MAX.get(space, || Self::c_max_table(space)).to_vec(),
+        }
+    }
+
+    /// `C_max(L, h)`: the most chroma inside the space, by bisection.
+    fn c_max_table(space: ColourSpace) -> Vec<f64> {
+        let from_xyz = space.from_xyz();
         let mut c_max = vec![0.0; OKLCH_L_STEPS * OKLCH_H_STEPS];
         c_max
             .par_chunks_mut(OKLCH_H_STEPS)
@@ -310,13 +348,7 @@ impl OklchCompressor {
                     *v = lo;
                 }
             });
-        OklchCompressor {
-            to_xyz,
-            from_xyz,
-            knee: spec.knee,
-            lightness: spec.lightness,
-            c_max,
-        }
+        c_max
     }
 
     fn lookup(&self, l: f64, h: f64) -> f64 {

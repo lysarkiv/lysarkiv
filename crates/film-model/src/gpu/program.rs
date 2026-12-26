@@ -307,27 +307,17 @@ impl Builder {
                             }
                         }
                     };
-                    let tmp = self.alloc(n);
                     self.dispatch(
-                        Entry::FirV,
+                        Entry::Fir,
                         rect,
                         n,
                         six(slots(&s), NONE3),
-                        six(slots(&tmp), NONE3),
-                        set_kernels,
-                    );
-                    self.dispatch(
-                        Entry::FirH,
-                        rect,
-                        n,
-                        six(slots(&tmp), NONE3),
                         six(slots(&d), NONE3),
                         |p| {
                             set_kernels(p);
                             set_combine(p);
                         },
                     );
-                    self.release(&tmp);
                 }
                 Kind::Iir => {
                     let coeffs: Vec<[f64; 3]> =
@@ -618,31 +608,40 @@ impl Plan {
                 b.release(&acc);
             }
             if h.bounces(nf) {
-                let acc = b.alloc(nf);
-                for (k, &wk) in h.bounce_weights.iter().enumerate() {
-                    let sigma: Vec<f64> = (0..nf)
-                        .map(|c| (h.first_sigma_um[c] / pitch * ((k + 1) as f64).sqrt()).max(1e-6))
-                        .collect();
-                    let comb = if k == 0 {
-                        Combine::Set(wk)
+                let norm = |c: usize| {
+                    if h.renormalize {
+                        1.0 + h.strength[c]
                     } else {
-                        Combine::Add(wk)
-                    };
-                    b.blur(r0, &raw, &acc, &sigma, &vec![comb; nf]);
-                }
-                let norm: Vec<f64> = (0..nf)
-                    .map(|c| {
-                        if h.renormalize {
-                            1.0 + h.strength[c]
-                        } else {
-                            1.0
-                        }
-                    })
+                        1.0
+                    }
+                };
+                // A channel of zero strength stays as it is (the CPU skips it too).
+                let lanes: Vec<usize> = (0..nf)
+                    .filter(|&c| !(h.strength[c] == 0.0 && norm(c) == 1.0))
                     .collect();
-                let a: Vec<f64> = norm.iter().map(|n| 1.0 / n).collect();
-                let bb: Vec<f64> = (0..nf).map(|c| h.strength[c] / norm[c]).collect();
-                b.mix(r0, &raw, &acc, &a, &bb);
-                b.release(&acc);
+                if !lanes.is_empty() {
+                    let n = lanes.len();
+                    let src: Vec<usize> = lanes.iter().map(|&c| raw[c]).collect();
+                    let acc = b.alloc(n);
+                    for (k, &wk) in h.bounce_weights.iter().enumerate() {
+                        let sigma: Vec<f64> = lanes
+                            .iter()
+                            .map(|&c| {
+                                (h.first_sigma_um[c] / pitch * ((k + 1) as f64).sqrt()).max(1e-6)
+                            })
+                            .collect();
+                        let comb = if k == 0 {
+                            Combine::Set(wk)
+                        } else {
+                            Combine::Add(wk)
+                        };
+                        b.blur(r0, &src, &acc, &sigma, &vec![comb; n]);
+                    }
+                    let a: Vec<f64> = lanes.iter().map(|&c| 1.0 / norm(c)).collect();
+                    let bb: Vec<f64> = lanes.iter().map(|&c| h.strength[c] / norm(c)).collect();
+                    b.mix(r0, &src, &acc, &a, &bb);
+                    b.release(&acc);
+                }
             }
         }
 

@@ -53,18 +53,23 @@ image on the GPU and skip both.
 
 | Frame | Film stage | Total | GPU | CPU (film-model, 24 threads) |
 |---|---|---|---|---|
-| 3 MP preview (2121 × 1414) | everything | 42 ms | 36 ms | 0.55 s |
-| 4 MP preview (2560 × 1600) | everything | 54 ms | 47 ms | 0.69 s |
-| 24 MP (6000 × 4000) | colour only | 0.12 s | 0.08 s | 1.5 s |
-| 24 MP | no grain | 0.29 s | 0.25 s | 2.9 s |
-| 24 MP | everything | 0.34 s | 0.30 s | 4.2 s |
-| 60 MP (9504 × 6336) | colour only | 0.30 s | 0.20 s | 4.1 s |
-| 60 MP | no grain | 1.03 s | 0.87 s | 8.3 s |
-| 60 MP | everything | 1.16 s | 0.98 s | 11.8 s |
-| 2000 × 1500 region of 60 MP (100% view) | everything | 0.14 s | 0.12 s | 0.78 s |
+| 3 MP preview (2121 × 1414) | everything | 29 ms | 23 ms | 0.55 s |
+| 4 MP preview (2560 × 1600) | everything | 37 ms | 29 ms | 0.69 s |
+| 24 MP (6000 × 4000) | colour only | 0.07 s | 0.03 s | 1.5 s |
+| 24 MP | no grain | 0.21 s | 0.17 s | 2.9 s |
+| 24 MP | everything | 0.25 s | 0.20 s | 4.2 s |
+| 60 MP (9504 × 6336) | colour only | 0.18 s | 0.08 s | 4.1 s |
+| 60 MP | no grain | 0.83 s | 0.65 s | 8.3 s |
+| 60 MP | everything | 0.93 s | 0.75 s | 11.8 s |
+| 2000 × 1500 region of 60 MP (100% view) | everything | 0.12 s | 0.10 s | 0.78 s |
 
-A new look takes about 10 ms to plan on the CPU (`Look::plan`) and under
-1 ms to upload. The 100% view costs more than its size suggests: at 60 MP
+The CPU column was measured on an idle machine before later CPU
+speed-ups; the CPU now does about 10–15% less work.
+
+The first look in a process takes about 10 ms to plan on the CPU
+(`Look::plan`); later plans, such as after a slider move, take about 3 ms
+because the tables that depend only on the profiles are kept. Uploading
+takes under 1 ms. The 100% view costs more than its size suggests: at 60 MP
 the spatial steps need a margin of about 760 px around it.
 
 ```sh

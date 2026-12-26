@@ -518,6 +518,61 @@ fn fir_h(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
+/// The FIR's tile: 16 × 16 outputs and up to 9 pixels around them.
+const FIR_SPAN_MAX: u32 = 34u;
+var<workgroup> fir_in: array<f32, FIR_SPAN_MAX * FIR_SPAN_MAX>;
+var<workgroup> fir_mid: array<f32, 16u * FIR_SPAN_MAX>;
+var<workgroup> fir_w: array<f32, FIR_TAPS>;
+
+/// Both FIR passes in one (r to w, combined): the workgroup loads its tile
+/// with the margins (reflected as `reflect_px`), sums each column of it,
+/// then each row of those sums, as `fir_v` then `fir_h` would.
+@compute @workgroup_size(16, 16)
+fn fir(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wg: vec3<u32>,
+) {
+    let p = px(id);
+    let r = pass_.rect;
+    let li = lid.y * 16u + lid.x;
+    let x0 = i32(wg.x * 16u);
+    let y0 = i32(wg.y * 16u);
+    for (var l = 0u; l < lanes(); l++) {
+        let rad = i32(pu(l));
+        let span = 16u + 2u * u32(rad);
+        let taps = 2u * u32(rad) + 1u;
+        if li < taps {
+            fir_w[li] = pf(3u + l * FIR_TAPS + li);
+        }
+        for (var ty = lid.y; ty < span; ty += 16u) {
+            let yy = u32(reflect_px(y0 + i32(ty) - rad, i32(r.w)));
+            let row = (r.y + yy) * stride() + r.x;
+            for (var tx = lid.x; tx < span; tx += 16u) {
+                let xx = u32(reflect_px(x0 + i32(tx) - rad, i32(r.z)));
+                fir_in[ty * span + tx] = rd(l, row + xx);
+            }
+        }
+        workgroupBarrier();
+        for (var tx = lid.x; tx < span; tx += 16u) {
+            var s = 0.0;
+            for (var t = 0u; t < taps; t++) {
+                s += fir_w[t] * fir_in[(lid.y + t) * span + tx];
+            }
+            fir_mid[lid.y * span + tx] = s;
+        }
+        workgroupBarrier();
+        if p.ok {
+            var s = 0.0;
+            for (var t = 0u; t < taps; t++) {
+                s += fir_w[t] * fir_mid[lid.y * span + lid.x + t];
+            }
+            combine(l, p.i, s);
+        }
+        workgroupBarrier();
+    }
+}
+
 fn cmul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
 }
@@ -853,24 +908,56 @@ fn compress(rgb: vec3<f32>) -> vec3<f32> {
     return lm3(LK_GMT_FROM_XYZ) * oklab_to_xyz(vec3<f32>(l, cn * cos(h), cn * sin(h)));
 }
 
+// The spectral tables print_scan reads for every band, copied once per
+// workgroup (zero past the profile's channels): the film's base and dye
+// densities, the enlarger light times the paper's sensitivities, the scan
+// densities and the viewing light times the CMFs.
+var<workgroup> ps_film: array<vec4<f32>, BANDS>;
+var<workgroup> ps_light: array<vec4<f32>, BANDS>;
+var<workgroup> ps_scan: array<vec4<f32>, BANDS>;
+var<workgroup> ps_cmfs: array<vec4<f32>, BANDS>;
+
+fn ps_load(li: u32) {
+    for (var i = li; i < BANDS; i += 256u) {
+        let nf = lu(LK_NF);
+        let ns = lu(LK_NS);
+        if lflag(F_PRINT) {
+            let np = lu(LK_NP);
+            var f = vec4<f32>(tables[lu(LK_FILM_BASE) + i], 0.0, 0.0, 0.0);
+            var l = vec4<f32>(0.0);
+            for (var c = 0u; c < 3u; c++) {
+                if c < nf {
+                    f[c + 1u] = tables[lu(LK_FILM_DYES) + c * BANDS + i];
+                }
+                if c < np {
+                    l[c] = tables[lu(LK_PRT_LS) + c * BANDS + i];
+                }
+            }
+            ps_film[i] = f;
+            ps_light[i] = l;
+        }
+        var d = vec4<f32>(tables[lu(LK_SCN_BASE) + i], 0.0, 0.0, 0.0);
+        for (var c = 0u; c < 3u; c++) {
+            if c < ns {
+                d[c + 1u] = tables[lu(LK_SCN_DYES) + c * BANDS + i];
+            }
+        }
+        ps_scan[i] = d;
+        let cmfs = lu(LK_SCN_CMFS);
+        ps_cmfs[i] = vec4<f32>(tables[cmfs + i], tables[cmfs + BANDS + i], tables[cmfs + 2u * BANDS + i], 0.0);
+    }
+}
+
+/// `Plan::print_and_scan` (after `ps_load`).
 fn print_scan_px(film: vec3<f32>) -> vec3<f32> {
-    let nf = lu(LK_NF);
     var scanned = film;
     if lflag(F_PRINT) {
         let np = lu(LK_NP);
-        let base = lu(LK_FILM_BASE);
-        let dyes = lu(LK_FILM_DYES);
-        let ls = lu(LK_PRT_LS);
         var raw = vec3<f32>(0.0);
         for (var i = 0u; i < BANDS; i++) {
-            var d = tables[base + i];
-            for (var c = 0u; c < nf; c++) {
-                d += film[c] * tables[dyes + c * BANDS + i];
-            }
-            let t = exp(-d * LN10);
-            for (var c = 0u; c < np; c++) {
-                raw[c] += t * tables[ls + c * BANDS + i];
-            }
+            let a = ps_film[i];
+            let d = a.x + film.x * a.y + film.y * a.z + film.z * a.w;
+            raw += exp(-d * LN10) * ps_light[i].xyz;
         }
         scanned = vec3<f32>(0.0);
         for (var c = 0u; c < np; c++) {
@@ -878,18 +965,11 @@ fn print_scan_px(film: vec3<f32>) -> vec3<f32> {
             scanned[c] = curve(lu(LK_PRT_CURVE + c), log_raw(exposed));
         }
     }
-    let ns = lu(LK_NS);
-    let base = lu(LK_SCN_BASE);
-    let dyes = lu(LK_SCN_DYES);
-    let cmfs = lu(LK_SCN_CMFS);
     var xyz = vec3<f32>(0.0);
     for (var i = 0u; i < BANDS; i++) {
-        var d = tables[base + i];
-        for (var c = 0u; c < ns; c++) {
-            d += scanned[c] * tables[dyes + c * BANDS + i];
-        }
-        let t = exp(-d * LN10);
-        xyz += t * vec3<f32>(tables[cmfs + i], tables[cmfs + BANDS + i], tables[cmfs + 2u * BANDS + i]);
+        let a = ps_scan[i];
+        let d = a.x + scanned.x * a.y + scanned.y * a.z + scanned.z * a.w;
+        xyz += exp(-d * LN10) * ps_cmfs[i].xyz;
     }
     let rgb = lm3(LK_XYZ_TO_RGB) * (max(xyz, vec3<f32>(0.0)) + vec3<f32>(1e-10));
     if lflag(F_GAMUT) {
@@ -900,7 +980,12 @@ fn print_scan_px(film: vec3<f32>) -> vec3<f32> {
 
 /// Film density (r, film lanes) to linear output RGB (w, three lanes).
 @compute @workgroup_size(16, 16)
-fn print_scan(@builtin(global_invocation_id) id: vec3<u32>) {
+fn print_scan(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) li: u32,
+) {
+    ps_load(li);
+    workgroupBarrier();
     let p = px(id);
     if !p.ok {
         return;

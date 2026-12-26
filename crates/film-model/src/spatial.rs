@@ -17,6 +17,8 @@ pub const SMALL_SIGMA_MAX: f64 = 3.0;
 const FIR_TRUNCATE: f64 = 3.0;
 const FIR_STRIP: usize = 16;
 const IIR_COLUMN_CHUNK: usize = 32;
+/// Rows the horizontal recursive pass steps together.
+const IIR_ROWS: usize = 4;
 /// How far an IIR blur is treated as reaching, in sigmas. The recursive
 /// filter never quite ends; past 4 sigma its weight is below 1e-4.
 pub const IIR_REACH_SIGMAS: f64 = 4.0;
@@ -130,11 +132,54 @@ pub(crate) fn yvv(sigma: f64) -> [f64; 4] {
     [1.0 - (b1 + b2 + b3) / b0, b1 / b0, b2 / b0, b3 / b0]
 }
 
-fn iir_row(row: &mut [f32], line: &mut [f64], c: &[f64; 4]) {
+/// The horizontal pass on `rows` whole rows of `src` into `dst`, the rows
+/// stepped together so their recursions overlap (each row's arithmetic is
+/// the same as alone). `line` holds `IIR_ROWS * w` values.
+fn iir_rows(src: &[f32], dst: &mut [f32], w: usize, line: &mut [f64], c: &[f64; 4]) {
+    const R: usize = IIR_ROWS;
     let [b, b1, b2, b3] = *c;
-    let x0 = row[0] as f64;
+    let rows = src.len() / w;
+    if rows != R {
+        for (s, d) in src.chunks_exact(w).zip(dst.chunks_exact_mut(w)) {
+            iir_rows_one(s, d, &mut line[..w], c);
+        }
+        return;
+    }
+    let (mut s1, mut s2, mut s3) = ([0.0f64; R], [0.0f64; R], [0.0f64; R]);
+    for k in 0..R {
+        let x0 = src[k * w] as f64;
+        (s1[k], s2[k], s3[k]) = (x0, x0, x0);
+    }
+    for j in 0..w {
+        for k in 0..R {
+            let v = b * src[k * w + j] as f64 + b1 * s1[k] + b2 * s2[k] + b3 * s3[k];
+            line[j * R + k] = v;
+            s3[k] = s2[k];
+            s2[k] = s1[k];
+            s1[k] = v;
+        }
+    }
+    for k in 0..R {
+        let xn = line[(w - 1) * R + k];
+        (s1[k], s2[k], s3[k]) = (xn, xn, xn);
+    }
+    for j in (0..w).rev() {
+        for k in 0..R {
+            let v = b * line[j * R + k] + b1 * s1[k] + b2 * s2[k] + b3 * s3[k];
+            dst[k * w + j] = v as f32;
+            s3[k] = s2[k];
+            s2[k] = s1[k];
+            s1[k] = v;
+        }
+    }
+}
+
+/// [`iir_rows`] for one row.
+fn iir_rows_one(src: &[f32], dst: &mut [f32], line: &mut [f64], c: &[f64; 4]) {
+    let [b, b1, b2, b3] = *c;
+    let x0 = src[0] as f64;
     let (mut w1, mut w2, mut w3) = (x0, x0, x0);
-    for (l, &v) in line.iter_mut().zip(row.iter()) {
+    for (l, &v) in line.iter_mut().zip(src.iter()) {
         let w = b * v as f64 + b1 * w1 + b2 * w2 + b3 * w3;
         *l = w;
         w3 = w2;
@@ -143,7 +188,7 @@ fn iir_row(row: &mut [f32], line: &mut [f64], c: &[f64; 4]) {
     }
     let xn = *line.last().expect("non-empty row");
     let (mut y1, mut y2, mut y3) = (xn, xn, xn);
-    for (l, o) in line.iter().zip(row.iter_mut()).rev() {
+    for (l, o) in line.iter().zip(dst.iter_mut()).rev() {
         let y = b * l + b1 * y1 + b2 * y2 + b3 * y3;
         *o = y as f32;
         y3 = y2;
@@ -164,55 +209,60 @@ fn iir_vertical(data: &mut [f32], w: usize, h: usize, c: &[f64; 4]) {
     let [b, b1, b2, b3] = *c;
     let ptr = Columns(data.as_mut_ptr());
     let chunks = w.div_ceil(IIR_COLUMN_CHUNK);
-    (0..chunks).into_par_iter().for_each(|ci| {
-        let p = ptr;
-        let j0 = ci * IIR_COLUMN_CHUNK;
-        let cs = IIR_COLUMN_CHUNK.min(w - j0);
-        // The forward pass kept in f64 so the backward pass reads it unrounded.
-        let mut fwd = vec![0.0f64; cs * h];
-        let (mut s1, mut s2, mut s3) = (
-            [0.0f64; IIR_COLUMN_CHUNK],
-            [0.0f64; IIR_COLUMN_CHUNK],
-            [0.0f64; IIR_COLUMN_CHUNK],
-        );
-        // SAFETY: rows i < h and columns j0..j0+cs are inside `data`, and this
-        // task is the only one touching these columns.
-        let at = |i: usize, k: usize| unsafe { p.0.add(i * w + j0 + k) };
-        for k in 0..cs {
-            let x0 = unsafe { *at(0, k) } as f64;
-            (s1[k], s2[k], s3[k]) = (x0, x0, x0);
-        }
-        for i in 0..h {
+    (0..chunks)
+        .into_par_iter()
+        .for_each_init(Vec::new, |fwd, ci| {
+            let p = ptr;
+            let j0 = ci * IIR_COLUMN_CHUNK;
+            let cs = IIR_COLUMN_CHUNK.min(w - j0);
+            // The forward pass kept in f64 so the backward pass reads it unrounded.
+            fwd.resize(cs * h, 0.0);
+            let (mut s1, mut s2, mut s3) = (
+                [0.0f64; IIR_COLUMN_CHUNK],
+                [0.0f64; IIR_COLUMN_CHUNK],
+                [0.0f64; IIR_COLUMN_CHUNK],
+            );
+            // SAFETY: rows i < h and columns j0..j0+cs are inside `data`, and this
+            // task is the only one touching these columns.
+            let at = |i: usize, k: usize| unsafe { p.0.add(i * w + j0 + k) };
             for k in 0..cs {
-                let x = unsafe { *at(i, k) } as f64;
-                let v = b * x + b1 * s1[k] + b2 * s2[k] + b3 * s3[k];
-                fwd[i * cs + k] = v;
-                s3[k] = s2[k];
-                s2[k] = s1[k];
-                s1[k] = v;
+                let x0 = unsafe { *at(0, k) } as f64;
+                (s1[k], s2[k], s3[k]) = (x0, x0, x0);
             }
-        }
-        for k in 0..cs {
-            let xn = fwd[(h - 1) * cs + k];
-            (s1[k], s2[k], s3[k]) = (xn, xn, xn);
-        }
-        for i in (0..h).rev() {
+            for i in 0..h {
+                for k in 0..cs {
+                    let x = unsafe { *at(i, k) } as f64;
+                    let v = b * x + b1 * s1[k] + b2 * s2[k] + b3 * s3[k];
+                    fwd[i * cs + k] = v;
+                    s3[k] = s2[k];
+                    s2[k] = s1[k];
+                    s1[k] = v;
+                }
+            }
             for k in 0..cs {
-                let v = b * fwd[i * cs + k] + b1 * s1[k] + b2 * s2[k] + b3 * s3[k];
-                unsafe { *at(i, k) = v as f32 };
-                s3[k] = s2[k];
-                s2[k] = s1[k];
-                s1[k] = v;
+                let xn = fwd[(h - 1) * cs + k];
+                (s1[k], s2[k], s3[k]) = (xn, xn, xn);
             }
-        }
-    });
+            for i in (0..h).rev() {
+                for k in 0..cs {
+                    let v = b * fwd[i * cs + k] + b1 * s1[k] + b2 * s2[k] + b3 * s3[k];
+                    unsafe { *at(i, k) = v as f32 };
+                    s3[k] = s2[k];
+                    s2[k] = s1[k];
+                    s1[k] = v;
+                }
+            }
+        });
 }
 
 fn iir(src: &[f32], dst: &mut [f32], w: usize, h: usize, sigma: f64) {
     let c = yvv(sigma);
-    dst.copy_from_slice(src);
-    dst.par_chunks_mut(w)
-        .for_each_init(|| vec![0.0f64; w], |line, row| iir_row(row, line, &c));
+    dst.par_chunks_mut(w * IIR_ROWS)
+        .zip(src.par_chunks(w * IIR_ROWS))
+        .for_each_init(
+            || vec![0.0f64; w * IIR_ROWS],
+            |line, (d, s)| iir_rows(s, d, w, line, &c),
+        );
     iir_vertical(dst, w, h, &c);
 }
 
@@ -227,6 +277,11 @@ pub fn gaussian_into(src: &[f32], dst: &mut [f32], w: usize, h: usize, sigma: f6
         dst.copy_from_slice(src);
     } else if sigma >= SMALL_SIGMA_MAX {
         iir(src, dst, w, h, sigma);
+    } else if reach(sigma) == 0 {
+        // A one-tap kernel of weight 1.
+        dst.par_iter_mut()
+            .zip(src.par_iter())
+            .for_each(|(d, &s)| *d = s);
     } else {
         fir(src, dst, w, h, sigma);
     }
