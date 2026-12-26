@@ -106,8 +106,11 @@ On a 5K display the Fit base and one 1:1 window take about 266 MiB, so
 going back and forth between Fit and 1:1 never renders again, and there
 is room for a second 1:1 window, so panning back to the last 1:1 area
 does not render either.
-It drops least recently used windows first and protects the Fit base
-where it fits. This budget counts only retained film outputs, not the
+Each view's newest output is kept outside the cap, so a still view or a
+slider after the film can always reuse it, even where one output is
+bigger than the cap (an 8 GB Mac at 1:1 on a 5K display). The rest share
+the cap: drafts and partial outputs go first, then least recently used
+windows, and the Fit base last. This budget counts only retained film outputs, not the
 renderer and its working buffers. A photo switch, an edit the film
 reads, a change to the film look or stage parameters, or leaving
 Develop and the Loupe drops that view's outputs. A slider after the film

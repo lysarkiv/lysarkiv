@@ -9,10 +9,14 @@ const UNKNOWN_RAM_BYTES: u64 = 128 * MIB;
 
 #[derive(Default)]
 pub(in crate::tiled) struct FilmCache {
-    // Least recently used first. A whole-frame base survives ordinary
-    // window eviction, but bases still compete under the compositor's cap.
+    // Least recently used first. Each scope's newest output is outside the
+    // cap, so a view can always reuse its last film output (a slider after
+    // the film, a still view) whatever the budget. The rest share the cap;
+    // a whole-frame base survives ordinary window eviction, but bases still
+    // compete under it.
     entries: VecDeque<FilmOutput>,
     bytes: u64,
+    cap: Option<u64>,
 }
 
 impl FilmCache {
@@ -22,7 +26,7 @@ impl FilmCache {
 
     /// Keeps only the scope's last output, as a view outside Develop does.
     pub(super) fn keep_last_only(&mut self, scope: u64) {
-        self.remove_where(|output| output.scope == scope && output.retained);
+        self.remove_where(|output| output.scope == scope && (!output.last || output.retained));
     }
 
     pub(super) fn entries(&self) -> &VecDeque<FilmOutput> {
@@ -35,18 +39,22 @@ impl FilmCache {
         self.entries.back().expect("film cache hit")
     }
 
+    /// Overrides the cap (tests of a small machine's budget).
+    pub(super) fn set_cap(&mut self, cap: u64) {
+        self.cap = Some(cap);
+        self.evict(cap);
+    }
+
     pub(super) fn insert(&mut self, output: FilmOutput) {
-        let cap = *BUDGET.get_or_init(|| {
-            physical_ram().map_or(UNKNOWN_RAM_BYTES, |ram| (ram / 32).min(MAX_BYTES))
+        let cap = self.cap.unwrap_or_else(|| {
+            *BUDGET.get_or_init(|| {
+                physical_ram().map_or(UNKNOWN_RAM_BYTES, |ram| (ram / 32).min(MAX_BYTES))
+            })
         });
         self.insert_with_cap(output, cap);
     }
 
     fn insert_with_cap(&mut self, mut output: FilmOutput, cap: u64) {
-        let bytes = output.bytes();
-        if bytes > cap {
-            return;
-        }
         self.remove_where(|old| {
             old.scope == output.scope
                 && (old.input == output.input || (!old.retained && !output.retained))
@@ -63,38 +71,41 @@ impl FilmCache {
                 old.base = false;
             }
         }
-        let pinned = self
+        for old in self
             .entries
-            .iter()
-            .filter(|old| old.base)
-            .map(FilmOutput::bytes)
-            .sum::<u64>();
-        if !output.base && pinned + bytes > cap {
-            return;
-        }
-        if !output.retained
-            && bytes
-                + self
-                    .entries
-                    .iter()
-                    .filter(|old| old.retained)
-                    .map(FilmOutput::bytes)
-                    .sum::<u64>()
-                > cap
+            .iter_mut()
+            .filter(|old| old.scope == output.scope)
         {
-            return;
+            old.last = false;
         }
-        while self.bytes + bytes > cap {
-            let index = self
+        output.last = true;
+        self.bytes += output.bytes();
+        self.entries.push_back(output);
+        self.evict(cap);
+    }
+
+    /// Drops outputs other than each scope's last until the rest fit `cap`:
+    /// drafts and partial outputs first, then windows, then bases.
+    fn evict(&mut self, cap: u64) {
+        let capped = |entries: &VecDeque<FilmOutput>| {
+            entries
+                .iter()
+                .filter(|old| !old.last)
+                .map(FilmOutput::bytes)
+                .sum::<u64>()
+        };
+        while capped(&self.entries) > cap {
+            let Some(index) = self
                 .entries
                 .iter()
-                .position(|old| !old.retained)
-                .or_else(|| self.entries.iter().position(|old| !old.base))
-                .unwrap_or(0);
+                .position(|old| !old.last && !old.retained)
+                .or_else(|| self.entries.iter().position(|old| !old.last && !old.base))
+                .or_else(|| self.entries.iter().position(|old| !old.last))
+            else {
+                break;
+            };
             self.bytes -= self.entries.remove(index).expect("cache eviction").bytes();
         }
-        self.bytes += bytes;
-        self.entries.push_back(output);
     }
 
     fn remove_where(&mut self, mut remove: impl FnMut(&FilmOutput) -> bool) {

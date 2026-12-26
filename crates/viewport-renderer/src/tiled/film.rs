@@ -67,6 +67,8 @@ pub(super) struct FilmOutput {
     scope: u64,
     retained: bool,
     base: bool,
+    /// The scope's newest output, kept outside the cap ([`FilmCache`]).
+    last: bool,
     source_scale: f64,
     input: FilmInput,
     /// The look it renders: the film's settings and the pass before it,
@@ -832,6 +834,16 @@ impl TiledCompositor {
             .invalidate(scope, None);
     }
 
+    /// Sets the film output cap instead of the one from physical RAM (tests
+    /// of a small machine). Each view's last output stays outside it.
+    #[doc(hidden)]
+    pub fn set_film_cache_cap(&self, bytes: u64) {
+        self.film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_cap(bytes);
+    }
+
     /// Bytes of film output textures retained across all visible panes.
     pub fn film_cache_bytes(&self) -> u64 {
         self.film_cache
@@ -970,6 +982,7 @@ impl TiledCompositor {
                     scope: policy.scope,
                     retained,
                     base: retained && (x, y) == (0, 0) && (width, height) == geometry.size,
+                    last: true,
                     source_scale: policy.source_scale,
                     input,
                     look,

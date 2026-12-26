@@ -5153,6 +5153,31 @@ fn a_moving_view_shows_the_film_output_moved_or_scaled() {
     assert!(in_pane_as(&closer, 3, false));
     assert!(!in_pane_as(&fit, 3, false));
     assert_eq!(compositor.film_cache_bytes(), one);
+
+    // A machine whose cap is smaller than one output (an 8 GB Mac at 1:1
+    // on a 5K display): the view's last output stays, so a slider after
+    // the film still reuses it; older outputs leave.
+    compositor.clear_film_cache(3);
+    compositor.set_film_cache_cap(one / 4);
+    assert!(!in_pane_as(&fit, 4, true));
+    assert_eq!(compositor.film_cache_bytes(), one);
+    for grade in [20.0, 40.0, 60.0] {
+        let graded = ComposeView {
+            grading: Some(ColourGrading {
+                shadows: GradeRange {
+                    hue: grade,
+                    saturation: 30.0,
+                    luminance: 0.0,
+                },
+                ..ColourGrading::NEUTRAL
+            }),
+            ..fit
+        };
+        assert!(in_pane_as(&graded, 4, true), "graded {grade}");
+    }
+    assert!(!in_pane_as(&closer, 4, true));
+    assert!(!in_pane_as(&fit, 4, true), "the older output left");
+    assert_eq!(compositor.film_cache_bytes(), one);
     install_film_renderer(None);
 }
 

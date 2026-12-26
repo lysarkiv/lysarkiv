@@ -2935,7 +2935,10 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
     assert_eq!(harness.pixels(&frame), expected);
     // A slider after the film (Tone Curve) keeps the film: each drag frame
     // reuses the kept output at full quality, and nothing waits to settle.
+    // Also where the cap is smaller than the output (a small machine).
+    compositor.set_film_cache_cap(8 << 20);
     let kept = compositor.film_cache_bytes();
+    assert!(kept > 8 << 20, "the last output is over the cap");
     // Past the exposure drag's settle delay, as a hand moving to another
     // slider is.
     std::thread::sleep(SETTLE_DELAY);
