@@ -224,6 +224,7 @@ fn film_previews_in_the_main_view(starter: &Path) {
     std::fs::copy(starter, &zip).expect("copy starter pack");
     let catalog = root.join("catalog.sqlite3");
     let mut ui = Harness::start(&catalog);
+    ui.resize(1100, 1000);
     ui.editor.develop.start_on(compositor);
     ui.app.global::<LibraryState>().set_active(false);
     layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
@@ -325,7 +326,17 @@ fn film_previews_in_the_main_view(starter: &Path) {
     };
     let other_row = format!("develop.film.row.{other}");
     hover(&other_row);
-    let hovered = rendering(&ui).expect("hover shows film");
+    let hovered_render = rendering(&ui).expect("hover shows film");
+    let hovered = ui
+        .editor
+        .edits
+        .borrow()
+        .document()
+        .live()
+        .adjustments
+        .film
+        .clone()
+        .expect("hovered film recipe");
     assert_eq!(hovered.stock.sha256, stock_hash(other));
     assert_eq!(hovered.exposure_ev, 1.0);
     assert_ne!(shown_frame(&ui, true).0, committed_frame);
@@ -340,7 +351,7 @@ fn film_previews_in_the_main_view(starter: &Path) {
     for _ in 0..=other {
         ui.press_key(Key::DownArrow);
     }
-    assert_eq!(rendering(&ui).as_ref(), Some(&hovered));
+    assert_eq!(rendering(&ui), Some(hovered_render));
     ui.press_key(Key::Escape);
     assert_eq!(rendering(&ui), saved_render);
     assert_eq!(steps(&ui), saved_steps);

@@ -104,14 +104,6 @@ impl PanelLayout {
         self.presets_height = normalized_list_height(height);
     }
 
-    pub(crate) fn normalized_list_height(height: u16) -> Option<u16> {
-        // Match the splitter's 3, 12 (default) and 30 row heights.
-        match height {
-            0 | 264 => None,
-            height => Some(height.clamp(66, 660)),
-        }
-    }
-
     pub fn presets_height(&self) -> u16 {
         self.presets_height.unwrap_or_default()
     }
@@ -248,6 +240,14 @@ pub fn publish(app: &AppWindow, layout: &PanelLayout) {
     state.set_custom(!layout.is_default());
     let film = app.global::<FilmState>();
     film.set_section_shown(layout.shown(FILM_HEADING));
+}
+
+pub(crate) fn normalized_list_height(height: u16) -> Option<u16> {
+    // Match the splitter's 3, 12 (default) and 30 row heights.
+    match height {
+        0 | 264 => None,
+        height => Some(height.clamp(66, 660)),
+    }
 }
 
 /// Shows the section menu where a heading or the panel was right-pressed.

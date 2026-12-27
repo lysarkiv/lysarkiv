@@ -118,35 +118,6 @@ export component PanelScrollView inherits Rectangle {
             }
         }
 
-        // A scrollable list inside the Develop panel's own scroll view.
-        export component LookListScrollView inherits Rectangle {
-            out property <length> visible-width <=> list.visible-width;
-            in-out property <length> viewport-height <=> list.viewport-height;
-            in-out property <length> viewport-y <=> list.viewport-y;
-            min-height: list.min-height;
-            horizontal-stretch: 1;
-
-            list := PanelScrollView {
-                @children
-            }
-            Rectangle {
-                x: 0px;
-                y: root.height - self.height;
-                width: list.visible-width;
-                height: 10px;
-                visible: root.viewport-height + root.viewport-y - root.height > 1px;
-                background: @linear-gradient(180deg, transparent, Palette.panel);
-            }
-            Rectangle {
-                x: 0px;
-                y: 0px;
-                width: root.width;
-                height: root.height;
-                border-radius: Metrics.radius-sm;
-                border-width: Metrics.divider-width;
-                border-color: Palette.border;
-            }
-        }
         moved => {
             if (self.pressed) {
                 root.scroll-to(root.grab-offset + (self.mouse-y - root.grab-y)
@@ -174,5 +145,35 @@ export component PanelScrollView inherits Rectangle {
         height: root.thumb-length;
         border-radius: self.thickness / 2;
         background: root.active ? Palette.scroll-thumb-active : Palette.scroll-thumb;
+    }
+}
+
+// A scrollable list inside the Develop panel's own scroll view.
+export component LookListScrollView inherits Rectangle {
+    out property <length> visible-width <=> list.visible-width;
+    in-out property <length> viewport-height <=> list.viewport-height;
+    in-out property <length> viewport-y <=> list.viewport-y;
+    min-height: list.min-height;
+    horizontal-stretch: 1;
+
+    list := PanelScrollView {
+        @children
+    }
+    Rectangle {
+        x: 0px;
+        y: root.height - self.height;
+        width: list.visible-width;
+        height: 10px;
+        visible: root.viewport-height + root.viewport-y - root.height > 1px;
+        background: @linear-gradient(180deg, transparent, Palette.panel);
+    }
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        border-radius: Metrics.radius-sm;
+        border-width: Metrics.divider-width;
+        border-color: Palette.border;
     }
 }

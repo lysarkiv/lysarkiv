@@ -198,13 +198,13 @@ fn shortcuts_work_after_film_sliders() {
     let run = |id: &str, params| commands.execute(id, &params).expect(id);
     run("film.pack.install", json!({"path": zip}));
     let app = ui.app.clone_strong();
-    let film = app.global::<FilmState>();
+    let film = app.global::<FilmBrowserState>();
     let portra = film
-        .get_stocks()
+        .get_rows()
         .iter()
-        .position(|name| name == "Kodak Portra 400")
-        .and_then(|index| film.get_stock_ids().row_data(index))
-        .expect("Portra");
+        .find(|row| row.name == "Kodak Portra 400")
+        .expect("Portra")
+        .hash;
     run("develop.film.stock", json!({"sha256": portra.as_str()}));
     run(
         "develop.panel.show",
