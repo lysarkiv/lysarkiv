@@ -207,7 +207,7 @@ pub fn sections(photo: &LibraryPhoto, details: Option<&PhotoDetails>) -> Vec<Sec
                 "Aspect",
                 metadata
                     .in_camera_aspect
-                    .map(|(width, height)| format!("{width}:{height}")),
+                    .map(|aspect| in_camera_aspect(aspect, metadata.width.zip(metadata.height))),
             );
     }
     capture.finish(&mut sections);
@@ -514,6 +514,27 @@ pub fn value<'a>(sections: &'a [Section], title: &str, label: &str) -> Option<&'
         .map(|(_, value)| value.as_str())
 }
 
+/// The aspect the camera was set to and, when it crops the frame the
+/// Dimensions row gives, the size of that crop (#519), so the two rows agree.
+fn in_camera_aspect((across, down): (u32, u32), frame: Option<(u32, u32)>) -> String {
+    let ratio = format!("{across}:{down}");
+    let Some((width, height)) = frame.filter(|_| across > 0 && down > 0) else {
+        return ratio;
+    };
+    let (wide, high) = (u64::from(width), u64::from(height));
+    let (across, down) = (u64::from(across), u64::from(down));
+    let (crop_width, crop_height) = if wide * down >= high * across {
+        (high * across / down, high)
+    } else {
+        (wide, wide * down / across)
+    };
+    // Rounding in the camera's numbers is not a crop.
+    if crop_width * 100 >= wide * 99 && crop_height * 100 >= high * 99 {
+        return ratio;
+    }
+    format!("{ratio}, cropped in camera to {crop_width} \u{d7} {crop_height}")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::PathBuf;
@@ -585,6 +606,7 @@ pub(crate) mod tests {
             Some("2024-05-01 10:20:30 +02:00")
         );
         assert_eq!(value(&sections, CAPTURE, "Dimensions"), Some("6032 × 4032"));
+        assert_eq!(value(&sections, CAPTURE, "Aspect"), Some("3:2"));
         assert_eq!(value(&sections, FILE, "Size"), Some("52.4 MB"));
         assert_eq!(value(&sections, FILE, "Format"), Some("RAF"));
         assert_eq!(
@@ -729,6 +751,21 @@ pub(crate) mod tests {
         assert_eq!(report["sections"][0]["rows"][1]["label"], "Support");
         canon.index_state = IndexState::Unsupported;
         assert_eq!(value(&sections(&canon, None), CAMERA, "Support"), None);
+    }
+
+    #[test]
+    fn an_in_camera_crop_says_its_size() {
+        // A GFX 50R set to 65:24 (#519).
+        assert_eq!(
+            in_camera_aspect((65, 24), Some((8256, 6192))),
+            "65:24, cropped in camera to 8256 \u{d7} 3048"
+        );
+        assert_eq!(
+            in_camera_aspect((1, 1), Some((8256, 6192))),
+            "1:1, cropped in camera to 6192 \u{d7} 6192"
+        );
+        assert_eq!(in_camera_aspect((4, 3), Some((8256, 6192))), "4:3");
+        assert_eq!(in_camera_aspect((65, 24), None), "65:24");
     }
 
     #[test]

@@ -252,8 +252,12 @@ fn develop_uncorrected(
 }
 
 pub(crate) fn is_xtrans(camera: &CameraRaw) -> bool {
+    is_xtrans_raw(&camera.raw)
+}
+
+pub(crate) fn is_xtrans_raw(raw: &rawler::RawImage) -> bool {
     matches!(
-        &camera.raw.photometric,
+        &raw.photometric,
         RawPhotometricInterpretation::Cfa(config) if config.cfa.flat_pattern().len() == 36
     )
 }
@@ -610,7 +614,10 @@ pub(crate) fn interpolate_xtrans_channel(
 /// with five black rows on top, against the recorded 6000x4000 at left 16,
 /// top 21), so the recorded crop is preferred.
 pub(crate) fn xtrans_frame(camera: &CameraRaw) -> Rect {
-    let raw = &camera.raw;
+    xtrans_frame_of(&camera.raw)
+}
+
+pub(crate) fn xtrans_frame_of(raw: &rawler::RawImage) -> Rect {
     let full = Rect::new(Default::default(), raw.dim());
     match raw.crop_area {
         Some(crop)
@@ -632,10 +639,14 @@ pub(crate) fn xtrans_frame(camera: &CameraRaw) -> Rect {
 }
 
 pub(crate) fn default_crop_fits_active_area(camera: &CameraRaw) -> bool {
-    let Some(crop) = camera.raw.crop_area else {
+    crop_fits_active_area(&camera.raw)
+}
+
+pub(crate) fn crop_fits_active_area(raw: &rawler::RawImage) -> bool {
+    let Some(crop) = raw.crop_area else {
         return true;
     };
-    let Some(active) = camera.raw.active_area else {
+    let Some(active) = raw.active_area else {
         return true;
     };
 

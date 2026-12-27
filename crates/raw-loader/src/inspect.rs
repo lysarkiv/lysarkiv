@@ -281,8 +281,15 @@ fn inspect_source(
     let linear_raw = dummy
         .as_ref()
         .is_some_and(|raw| matches!(raw.photometric, RawPhotometricInterpretation::LinearRaw));
+    // The size the frame develops to (#519), without the margins some
+    // files store around it (a GFX 50R's 8256x6192 is stored 9216x6210).
     let dimensions = dummy.and_then(|raw| {
-        let (width, height) = reduced.unwrap_or((raw.width, raw.height));
+        let developed = if linear_raw {
+            crate::linear::developed_rect_of(&raw)
+        } else {
+            crate::mosaic::developed_rect_of(&raw)
+        };
+        let (width, height) = reduced.unwrap_or((developed.width, developed.height));
         Dimensions::new(u32::try_from(width).ok()?, u32::try_from(height).ok()?).ok()
     });
     let exif_orientation = metadata.exif.orientation.is_some();
