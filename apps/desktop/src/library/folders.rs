@@ -833,10 +833,10 @@ impl LibraryController {
             return;
         }
         self.folders.subfolders = on;
-        if let Some(Source::Folder(folder)) = self.source.clone() {
-            let rows = self
-                .catalog_folder_rows(&folder)
-                .unwrap_or_else(|| self.scoped(self.rows.clone()));
+        if let Some(Source::Folder(folder)) = self.source.clone()
+            && !self.reload_folder_rows(&folder)
+        {
+            let rows = self.scoped(self.rows.clone());
             self.replace_rows(rows);
             self.refilter();
             self.set_scroll(self.scroll);
@@ -1159,6 +1159,8 @@ impl LibraryController {
         let Some(rows) = rows else {
             return false;
         };
+        // Newer than a worker's read of the folder (#518).
+        self.forget_folder_load();
         self.replace_rows(rows);
         true
     }

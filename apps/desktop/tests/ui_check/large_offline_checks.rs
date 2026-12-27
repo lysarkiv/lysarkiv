@@ -480,3 +480,119 @@ fn thumbnails_are_made_a_little_ahead_of_scrolling() {
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// Holds the folder workers this thread starts after they have read,
+/// until the guard goes.
+struct HeldFolderReads(std::sync::Arc<crate::worker::Hooks>);
+
+impl HeldFolderReads {
+    fn new() -> Self {
+        use std::sync::atomic::Ordering;
+        let hooks = crate::worker::hooks();
+        hooks.hold_from.store(1, Ordering::Release);
+        hooks.hold.store(true, Ordering::Release);
+        Self(hooks)
+    }
+}
+
+impl Drop for HeldFolderReads {
+    fn drop(&mut self) {
+        self.0
+            .hold
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// A thumbnail from Lightroom's preview made while the folder's photos are
+/// read is newer than the worker's copy of the row: it stays once the
+/// worker's list comes in, rather than the tile going blank. (The scan's
+/// snapshot keeps it the same way.)
+#[test]
+fn thumbnails_made_while_a_folder_is_read_stay() {
+    let (mut ui, library, installed, fixture, workspace) = imported("fresh", 1_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    library.borrow_mut().viewport_changed(1_120.0, 700.0, 0.0);
+    let held = HeldFolderReads::new();
+    // The volume above the added folder opens without a scan: only the
+    // worker's list comes.
+    let volume = archive.parent().expect("volume");
+    library.borrow_mut().browse_folder(volume).expect("open");
+    assert_eq!(
+        library.borrow().folder_mode(),
+        Some(library::FolderMode::Catalog)
+    );
+    let without: Vec<_> = library
+        .borrow()
+        .photos()
+        .iter()
+        .filter(|photo| photo.thumbnail.is_none())
+        .map(|photo| photo.id.clone())
+        .collect();
+    let made = |library: &LibraryController| -> Vec<_> {
+        library
+            .photos()
+            .iter()
+            .filter(|photo| photo.thumbnail.is_some() && without.contains(&photo.id))
+            .map(|photo| photo.id.clone())
+            .collect()
+    };
+    pump(&mut ui, &library, "thumbnails on screen", |library| {
+        !made(library).is_empty()
+    });
+    assert!(library.borrow().reading_folder());
+    let fresh = made(&library.borrow());
+    drop(held);
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    let library_ref = library.borrow();
+    assert_eq!(library_ref.photos().len(), 1_000);
+    for id in &fresh {
+        let photo = library_ref
+            .photos()
+            .into_iter()
+            .find(|photo| photo.id == *id);
+        assert!(photo.expect("shown").thumbnail.is_some(), "{id:?}");
+    }
+    drop(library_ref);
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Turning Include Subfolders off while the folder's photos are read: the
+/// older read, with its subfolders, never comes back. The big folder holds
+/// no photos itself.
+#[test]
+fn include_subfolders_while_a_folder_is_read_wins() {
+    let (mut ui, library, installed, fixture, workspace) = imported("scope", 1_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    let held = HeldFolderReads::new();
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    assert_eq!(library.borrow().photos().len(), 400);
+    assert!(library.borrow().reading_folder());
+    library.borrow_mut().set_include_subfolders(false);
+    assert!(library.borrow().photos().is_empty());
+    drop(held);
+    let waited = Instant::now();
+    pump(&mut ui, &library, "the older read", |library| {
+        library.is_idle() && waited.elapsed() > Duration::from_millis(500)
+    });
+    assert!(library.borrow().photos().is_empty());
+    // On again: the whole folder, read again with its subfolders.
+    library.borrow_mut().set_include_subfolders(true);
+    assert_eq!(library.borrow().photos().len(), 400);
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    assert_eq!(library.borrow().photos().len(), 1_000);
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

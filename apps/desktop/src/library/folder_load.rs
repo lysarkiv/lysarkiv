@@ -3,16 +3,21 @@
 //! while a worker reads all of them. Reading 105,000 photos takes over a
 //! second, which the window would otherwise wait for.
 //!
-//! Only the latest opening's worker is kept: opening another folder, or
-//! the same one again, drops the older worker, so its rows can never
-//! replace newer ones. A scan's snapshot of the folder is newer than the
-//! worker's read and replaces it too.
+//! Only the latest read's worker is kept: opening another folder, the same
+//! one again, turning Include Subfolders on or off, or a change to the
+//! catalog (a removal, a relink, its undo) starts a new one or drops the
+//! older one, so its rows can never replace newer ones. A scan's snapshot
+//! of the folder, or a check's, is newer than the worker's read and
+//! replaces it too. Rows that change while a full list is on its way (a
+//! thumbnail from Lightroom's preview, a photo indexed) are newer than the
+//! list's copies, and are kept when it comes in.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
-use catalog_sqlite::{Library, LibraryPhoto, PhotoFilter};
+use catalog_sqlite::{Library, LibraryPhoto, PhotoFilter, PhotoId};
 
 use super::LibraryController;
 use super::collections::Source;
@@ -26,6 +31,12 @@ pub(super) const FIRST_PHOTOS: usize = 400;
 pub(super) struct FolderLoad {
     job: Job<Result<Vec<LibraryPhoto>, String>>,
     folder: PathBuf,
+    /// Include Subfolders, as the worker read with it.
+    subfolders: bool,
+    /// The scroll offset to go back to once every photo is in, and the one
+    /// the first photos allowed: a reload keeps the place in a long folder
+    /// unless the user scrolled meanwhile.
+    scroll: Option<(f32, f32)>,
 }
 
 impl LibraryController {
@@ -34,6 +45,7 @@ impl LibraryController {
     /// rest from a worker when there are more ([`Self::drain_folder_load`]).
     pub(super) fn first_folder_rows(&mut self, folder: &Path) -> Option<Vec<LibraryPhoto>> {
         self.folder_load = None;
+        self.newer_rows.clear();
         let (volume, relative) = self.place_of(folder)?;
         let catalog = self.catalog.as_ref().ok()?;
         let subfolders = self.folders.subfolders;
@@ -53,8 +65,8 @@ impl LibraryController {
             false,
             "Reading photos",
             move || notify(),
-            move |_| {
-                Library::open(&path)
+            move |progress| {
+                let rows = Library::open(&path)
                     .and_then(|library| {
                         library.photos_in_folder(
                             volume,
@@ -63,7 +75,11 @@ impl LibraryController {
                             &PhotoFilter::default(),
                         )
                     })
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| error.to_string());
+                // Read: a check can hold the worker here, before its list
+                // comes in.
+                progress(1, 1);
+                rows
             },
         );
         match started {
@@ -71,6 +87,8 @@ impl LibraryController {
                 self.folder_load = Some(FolderLoad {
                     job,
                     folder: folder.to_path_buf(),
+                    subfolders,
+                    scroll: None,
                 });
                 Some(first)
             }
@@ -85,6 +103,72 @@ impl LibraryController {
     /// snapshot).
     pub(super) fn forget_folder_load(&mut self) {
         self.folder_load = None;
+        self.stop_noting_newer_rows();
+    }
+
+    /// Another source shows: nothing more of the folder comes.
+    pub(super) fn forget_folder_lists(&mut self) {
+        self.awaiting_snapshot = false;
+        self.forget_folder_load();
+    }
+
+    fn stop_noting_newer_rows(&mut self) {
+        if self.folder_load.is_none() && !self.awaiting_snapshot {
+            self.newer_rows = HashSet::new();
+        }
+    }
+
+    /// Reads folder source `folder` again (Include Subfolders turned on or
+    /// off, or the catalog changed): the first photos now and the rest
+    /// from a worker, back at the same scroll offset once they are all in.
+    /// Returns false, with no read pending, when the folder could not be
+    /// read.
+    pub(super) fn reload_folder_rows(&mut self, folder: &Path) -> bool {
+        let wanted = self.scroll;
+        let Some(rows) = self.first_folder_rows(folder) else {
+            return false;
+        };
+        self.replace_rows(rows);
+        self.refilter();
+        self.set_scroll(wanted);
+        let shown = self.scroll;
+        if let Some(load) = &mut self.folder_load {
+            load.scroll = Some((wanted, shown));
+        }
+        true
+    }
+
+    /// Notes rows that changed while a full list of the folder's photos is
+    /// on its way (the worker's, or the scan's snapshot), so the list's
+    /// older copies do not replace them.
+    pub(super) fn note_newer_rows<'a>(&mut self, photos: impl IntoIterator<Item = &'a PhotoId>) {
+        if self.folder_load.is_some() || self.awaiting_snapshot {
+            self.newer_rows.extend(photos.into_iter().cloned());
+        }
+    }
+
+    /// Puts the rows that changed since `rows` were read in their place: a
+    /// thumbnail from Lightroom's preview made meanwhile stays, rather than
+    /// its tile going blank.
+    pub(super) fn keep_newer_rows(&self, rows: &mut Vec<LibraryPhoto>) {
+        let mut newer: HashMap<PhotoId, LibraryPhoto> = self
+            .newer_rows
+            .iter()
+            .filter_map(|id| {
+                let row = *self.row_of.get(id)?;
+                Some((id.clone(), self.rows[row].clone()))
+            })
+            .collect();
+        if newer.is_empty() {
+            return;
+        }
+        for row in rows.iter_mut() {
+            if let Some(photo) = newer.remove(&row.id) {
+                *row = photo;
+            }
+        }
+        // Added since they were read.
+        rows.extend(newer.into_values());
     }
 
     /// Whether the folder's photos are still being read.
@@ -111,16 +195,27 @@ impl LibraryController {
         let Some(load) = self.folder_load.take() else {
             return false;
         };
-        if self.source != Some(Source::Folder(load.folder.clone())) {
+        if self.source != Some(Source::Folder(load.folder.clone()))
+            || self.folders.subfolders != load.subfolders
+        {
+            self.stop_noting_newer_rows();
             return false;
         }
         match result {
-            Ok(rows) => {
+            Ok(mut rows) => {
+                self.keep_newer_rows(&mut rows);
+                self.stop_noting_newer_rows();
                 self.replace_rows(rows);
                 self.refilter();
+                if let Some((wanted, shown)) = load.scroll
+                    && self.scroll == shown
+                {
+                    self.set_scroll(wanted);
+                }
                 true
             }
             Err(error) => {
+                self.stop_noting_newer_rows();
                 eprintln!("library: could not read {}: {error}", load.folder.display());
                 // The first photos stay; the status no longer says more
                 // are coming.

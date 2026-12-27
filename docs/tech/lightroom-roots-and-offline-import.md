@@ -53,8 +53,10 @@ with volumes. No schema change: library v11 already has what it needs.
   under `ThumbnailStore::lightroom_key`, with origin `lightroom` and the
   preview's stem as the fingerprint. The JPEG goes in the durable store
   when the volume keeps thumbnails durably. Photos on screen (from
-  `prioritize`) go first, 48 at a time with every worker at utility
-  priority. The rest go 16 at a time on one worker at background
+  `prioritize`) go first, then the offline photos one screen past the
+  grid in the direction it last scrolled, nearest first
+  (`GridLayout::ahead_range`). They go 48 at a time with every worker
+  at utility priority. The rest go 16 at a time on one worker at background
   priority, with a rest twice as long as the batch between batches (#518):
   on the 105,000-photo synthetic archive that is about 10 thumbnails a
   second at under half a core. `set_lightroom_thumbnails` records each
@@ -115,8 +117,13 @@ slow. What changed:
   first 400 photos in path order through the `photos_source` index
   (6 ms); the grid shows them at once. A worker (`folder_load.rs`)
   reads the whole folder and replaces the rows if the same folder is
-  still shown, so a newer click always wins. The scan's own snapshot
-  takes over when it arrives. Loading rows only as the user scrolls is a
+  still shown with the same Include Subfolders, so a newer click always
+  wins. Turning Include Subfolders on or off and a catalog change (a
+  removal, a relink, its undo) read the folder again the same way,
+  dropping the older worker; a check's reload drops it too. The scan's
+  own snapshot takes over when it arrives. Rows that change while either
+  list is on its way (a thumbnail from Lightroom's preview, a photo
+  indexed) are kept over the list's older copies. Loading rows only as the user scrolls is a
   separate issue.
 - **Thumbnails.** See *Thumbnails from Lightroom's previews* above. A
   batch now refreshes only the tiles, not the whole window.

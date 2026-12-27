@@ -526,6 +526,11 @@ pub struct LibraryController {
     lightroom_thumbnails: Option<LightroomThumbnails>,
     /// The worker reading the shown folder's photos (#518).
     folder_load: Option<folder_load::FolderLoad>,
+    /// Whether the shown folder's scan is still to send its snapshot.
+    awaiting_snapshot: bool,
+    /// Photos whose rows changed since the shown folder's rows were read,
+    /// while a full list of them is on its way (#518).
+    newer_rows: HashSet<PhotoId>,
     /// Makes embedded and Lightroom thumbnails again whose cached file is
     /// gone (the system may empty the cache at any time).
     rebuilder: Option<ThumbnailRebuilder>,
@@ -736,6 +741,8 @@ impl LibraryController {
             offline_view: offline_view::OfflineView::default(),
             lightroom_thumbnails,
             folder_load: None,
+            awaiting_snapshot: false,
+            newer_rows: HashSet::new(),
             rebuilder,
             resume_top: None,
             lightroom_delta_e: None,
@@ -878,6 +885,7 @@ impl LibraryController {
         if let Some(rows) = self.first_folder_rows(&folder) {
             self.replace_rows(rows);
         }
+        self.awaiting_snapshot = mode != FolderMode::Catalog;
         self.refilter();
         self.invalidate_sequence();
         self.progress = ScanProgress::default();
@@ -1000,7 +1008,9 @@ impl LibraryController {
             } => {
                 self.adopt_root(scanned, root.volume);
                 if folder {
-                    let photos = self.scoped(photos);
+                    let mut photos = self.scoped(photos);
+                    self.awaiting_snapshot = false;
+                    self.keep_newer_rows(&mut photos);
                     self.forget_folder_load();
                     self.replace_rows(photos);
                 }
@@ -1531,6 +1541,7 @@ impl LibraryController {
         self.adopt_row_keywords(&mut photos);
         let mut added = false;
         let reindexed: HashSet<PhotoId> = photos.iter().map(|photo| photo.id.clone()).collect();
+        self.note_newer_rows(&reindexed);
         for mut photo in photos {
             self.metadata.index.insert(&photo);
             if let Some(culling) = self.culled.get(&photo.id) {

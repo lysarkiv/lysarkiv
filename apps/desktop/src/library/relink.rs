@@ -829,11 +829,8 @@ impl LibraryController {
         self.reload_folders();
         self.recount_photos();
         if let Some(Source::Folder(folder)) = self.source.clone() {
-            if let Some(rows) = self.catalog_folder_rows(&folder) {
-                self.replace_rows(rows);
-                self.refilter();
-                self.set_scroll(self.scroll);
-            }
+            // A worker reading the folder before the change is dropped.
+            self.reload_folder_rows(&folder);
         } else if matches!(self.source, Some(Source::Volume(volume)) if self.folders.tree.volume(volume).is_none())
         {
             // Its last catalogued folder was removed.
