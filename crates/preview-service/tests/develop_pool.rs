@@ -135,6 +135,78 @@ fn prefetched_neighbour_is_promoted_with_its_draft_and_no_new_decode() {
     pool.shutdown();
 }
 
+/// One version of a photo: its own id and edits (#526).
+fn version(index: usize, id: &str, stops: f32) -> PhotoRequest {
+    let edits =
+        EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(stops).unwrap());
+    PhotoRequest::new(fixture(PHOTOS[index]), edits).with_version(Some(id))
+}
+
+/// Switching back to the photo just left reuses its decoded RAW, even
+/// when the two are not next to each other in the filmstrip (#526).
+#[test]
+fn switching_back_to_the_photo_just_left_reads_no_raw_again() {
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut now = Instant::now();
+    for round in 0..3 {
+        for index in [2, 0] {
+            now += Duration::from_secs(5);
+            let shown = pool.show(request(index), Vec::new(), now);
+            pump_until(&mut pool, has_draft);
+            eprintln!(
+                "round {round}, photo {index}: {shown:?}, {:?}",
+                pool.stats()
+            );
+            if round > 0 {
+                assert_eq!(shown, Shown::Prefetched { draft: true }, "{index}");
+            }
+        }
+    }
+    let stats = pool.stats();
+    assert_eq!(stats.raw_reads, 2, "{stats:?}");
+    assert_eq!(stats.prefetch_wasted, 0, "{stats:?}");
+    pool.shutdown();
+}
+
+/// Two versions of one file read the RAW once: switching between them
+/// only renders the other edits (#526). The other version is first the
+/// visible one's neighbour (two cells of an open stack), then not (picked
+/// from the versions list).
+#[test]
+fn versions_of_one_file_share_one_raw_read() {
+    for neighbours in [true, false] {
+        let Some(mut pool) = pool(PoolConfig::default()) else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let [first, second] = [version(2, "v1", 0.0), version(2, "v2", 1.0)];
+        let around = |other: &PhotoRequest| {
+            if neighbours {
+                vec![other.clone()]
+            } else {
+                Vec::new()
+            }
+        };
+        let mut now = Instant::now();
+        pool.show(first.clone(), around(&second), now);
+        pump_until(&mut pool, has_draft);
+        for round in 0..3 {
+            for (shown, other) in [(&second, &first), (&first, &second)] {
+                now += Duration::from_secs(5);
+                let result = pool.show(shown.clone(), around(other), now);
+                pump_until(&mut pool, has_draft);
+                let stats = pool.stats();
+                eprintln!("neighbours {neighbours}, round {round}: {result:?}, {stats:?}");
+                assert_eq!(stats.raw_reads, 1, "{stats:?}");
+            }
+        }
+        pool.shutdown();
+    }
+}
+
 #[test]
 fn a_view_under_another_process_version_is_never_reused() {
     let Some(mut pool) = pool(PoolConfig::default()) else {

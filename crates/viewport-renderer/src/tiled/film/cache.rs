@@ -24,6 +24,12 @@ impl FilmCache {
         self.remove_where(|output| output.scope == scope && keep != Some(&output.look));
     }
 
+    /// Keeps only the scope's last output, retained or not: a view stepped
+    /// away from (#526), shown again later under the same edits.
+    pub(super) fn keep_last(&mut self, scope: u64) {
+        self.remove_where(|output| output.scope == scope && !output.last);
+    }
+
     /// Keeps only the scope's last output, as a view outside Develop does.
     pub(super) fn keep_last_only(&mut self, scope: u64) {
         self.remove_where(|output| output.scope == scope && (!output.last || output.retained));

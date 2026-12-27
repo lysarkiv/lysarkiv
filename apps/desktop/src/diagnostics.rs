@@ -66,7 +66,7 @@ impl DiagnosticsController {
 /// The prefetched neighbours and every view's retained memory.
 fn format_pool(stats: &PoolStats) -> String {
     format!(
-        "prefetch: {} parked, {} decoding ({} abandoned)\nmosaics {} | GPU (all views) {}\nopens {} visible, {} prefetch | {} hits, {} wasted",
+        "prefetch: {} parked, {} decoding ({} abandoned)\nmosaics {} | GPU (all views) {}\nopens {} visible, {} prefetch, {} RAW reads | {} hits, {} wasted",
         stats.parked,
         stats.decoding,
         stats.retiring,
@@ -74,6 +74,7 @@ fn format_pool(stats: &PoolStats) -> String {
         format_bytes(stats.gpu_bytes),
         stats.visible_opens,
         stats.prefetch_opens,
+        stats.raw_reads,
         stats.prefetch_hits,
         stats.prefetch_wasted,
     )

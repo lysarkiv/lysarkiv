@@ -216,6 +216,7 @@ pub fn render(report: &RenderReport, error: Option<&str>) -> Value {
             "gpu_bytes": pool.gpu_bytes,
             "visible_opens": pool.visible_opens,
             "prefetch_opens": pool.prefetch_opens,
+            "raw_reads": pool.raw_reads,
             "prefetch_hits": pool.prefetch_hits,
             "prefetch_wasted": pool.prefetch_wasted,
             "companion": pool.companion,

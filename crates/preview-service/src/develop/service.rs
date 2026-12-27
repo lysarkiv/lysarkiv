@@ -372,10 +372,13 @@ impl DevelopService {
             white_balance,
             compositor,
             config,
+            None,
         )
     }
 
-    /// As [`Self::start`], for a photo's [`SourceVariant`].
+    /// As [`Self::start`], for a photo's [`SourceVariant`]. With `decoded`,
+    /// the RAW another service already decoded for this file and variant,
+    /// the file is not read again: only the planes are binned (#526).
     pub fn start_variant(
         path: PathBuf,
         source_id: SourceId,
@@ -383,6 +386,7 @@ impl DevelopService {
         white_balance: WhiteBalance,
         compositor: Arc<TiledCompositor>,
         config: DevelopConfig,
+        decoded: Option<Arc<MosaicSource>>,
     ) -> Result<Self, DevelopServiceError> {
         let (sender, events) = mpsc::channel();
         let shared = Arc::new(Shared {
@@ -412,7 +416,7 @@ impl DevelopService {
         service.threads.push(
             thread::Builder::new()
                 .name(DEVELOP_OPEN_THREAD_NAME.into())
-                .spawn(move || open_image(&open, path, variant, white_balance, config))
+                .spawn(move || open_image(&open, path, variant, white_balance, config, decoded))
                 .map_err(DevelopServiceError::Spawn)?,
         );
         for index in 0..config.tile_workers.max(1) {
@@ -587,9 +591,10 @@ fn open_image(
     variant: SourceVariant,
     white_balance: WhiteBalance,
     config: DevelopConfig,
+    decoded: Option<Arc<MosaicSource>>,
 ) {
     let _finished = OpenFinished(shared);
-    if let Err(error) = try_open_image(shared, path, variant, white_balance, config) {
+    if let Err(error) = try_open_image(shared, path, variant, white_balance, config, decoded) {
         shared.fail(error);
     }
 }
@@ -600,15 +605,21 @@ fn try_open_image(
     variant: SourceVariant,
     white_balance: WhiteBalance,
     config: DevelopConfig,
+    decoded: Option<Arc<MosaicSource>>,
 ) -> Result<(), DevelopServiceError> {
     let process = variant.process;
-    let camera = RawDecoder
-        .decode_as(&path, variant.options().jpeg_xl, None)
-        .map_err(DevelopServiceError::Decode)?;
-    let source = Arc::new(
-        MosaicSource::with_options(camera, variant.options())
-            .map_err(DevelopServiceError::Develop)?,
-    );
+    let source = match decoded {
+        Some(source) => source,
+        None => {
+            let camera = RawDecoder
+                .decode_as(&path, variant.options().jpeg_xl, None)
+                .map_err(DevelopServiceError::Decode)?;
+            Arc::new(
+                MosaicSource::with_options(camera, variant.options())
+                    .map_err(DevelopServiceError::Develop)?,
+            )
+        }
+    };
     let decoded_after = shared.started.elapsed();
     let mut binned = Vec::new();
     for &factor in source.layout().bin_factors() {
