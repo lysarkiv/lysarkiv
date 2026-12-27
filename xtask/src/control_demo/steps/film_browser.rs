@@ -11,10 +11,12 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         return Ok(());
     };
     let client = demo.client.as_mut().expect("connected demo");
-    if demo.only {
-        client.execute("library.open", json!({}))?;
+    if client.call("ui.inspect", json!({}))?["mode"] != "develop" {
+        client.execute("view.develop", json!({}))?;
+        client.call("ui.settle", json!({"timeout_ms": SETTLE_TIMEOUT_MS}))?;
     }
     client.execute("develop.section", json!({"section": "presets", "expanded": true}))?;
+    client.execute("develop.preset.filter", json!({"text": ""}))?;
     let names: Vec<String> = (1..=18).map(|index| format!("Browser Look {index:02}")).collect();
     for name in &names {
         client.execute("develop.preset.save", json!({"name": name, "group": "Demo Looks"}))?;
@@ -76,6 +78,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         client.call("ui.drag", json!({"id": "develop.film.resize", "dx": 0, "dy": -66}))?;
     } else {
         // Run this step with the previous app to capture the same photo and stocks.
+        show_panel_row(client, "develop.film.previews")?;
         client.call("ui.click", json!({"id": "develop.film.previews"}))?;
         show_panel_row(client, "develop.film.stock")?;
     }
