@@ -309,9 +309,11 @@ by ΔE00 0.078 with a 32 px margin, 0.002 with 96 px and 0.000 with 256 px.
 
 Camera diffusion fits spektrafilm's default Black Pro-Mist kernel with
 weighted separable blurs so it can use the same CPU and GPU blur passes.
-The wider blurs run on a smaller grid aligned to the frame, not the tile.
-The margin adds seven widths of the widest diffusion blur, plus the
-grid's sampling reach, before the halation margin. At zero strength the
+The wider blurs run on a half- or quarter-resolution grid aligned to the
+frame, not the tile. Its reach is seven widths of the widest diffusion
+blur, plus the grid's sampling reach; the margin adds only the part of it
+the later steps' margins do not already cover, and at least half of it
+(`Plan::diffusion_reach`). At zero strength the
 step adds no margin or blur passes. Enlarger diffusion is still unported:
 it would need a separate print exposure step before print development.
 At 60 MP the widest blur's σ is about 150 px, so a full-quality margin is

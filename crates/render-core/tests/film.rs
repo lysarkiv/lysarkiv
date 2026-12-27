@@ -642,7 +642,9 @@ impl FilmRenderer for Copied {
 
 /// The viewport's film on the GPU (no readback of the input, no upload of
 /// the output) gives the frame the copied path gives, in one tile and in
-/// several, with the photo's frame inside the viewport.
+/// several, with the photo's frame inside the viewport. Only the copied
+/// path counts its input and output against the scratch budget, so with a
+/// small budget the two may tile differently and differ by an 8-bit step.
 #[test]
 fn the_film_on_the_gpu_matches_the_copied_film() {
     let _serial = serial();
@@ -723,8 +725,20 @@ fn the_film_on_the_gpu_matches_the_copied_film() {
         let tiles = adapter.gpu_stats(&device).map_or(0, |stats| stats.tiles);
         assert!(budget.is_none() || tiles > 1, "{tiles} tiles");
         let (max, mean, _) = delta_e(&frames[0], &frames[1]);
-        println!("film on the GPU vs copied ({tiles} tiles): ΔE00 max {max:.1e}, mean {mean:.1e}");
-        assert!(max < 0.05, "ΔE00 {max}");
+        let step = frames[0]
+            .iter()
+            .zip(&frames[1])
+            .map(|(a, b)| ((a - b).abs() * 255.0).round() as u32)
+            .max()
+            .unwrap_or(0);
+        println!(
+            "film on the GPU vs copied ({tiles} tiles): ΔE00 max {max:.1e}, mean {mean:.1e}, \
+             largest 8-bit step {step}"
+        );
+        assert!(
+            step <= 1 && mean < 1e-3,
+            "ΔE00 {max}, mean {mean}, step {step}"
+        );
     }
     install_film_renderer(None);
     develop_settings::film::install_stage(None);
@@ -1055,6 +1069,189 @@ fn pan_zoom_timing() {
         frames,
         changed_frame(1.0, offset(752.0), false),
     );
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+}
+
+/// Camera diffusion (Film ▸ Diffusion) in the Develop view: Gold 200 at
+/// Diffusion 0, 25 and 100 on a 5184 × 3456 photo (a 5D Mark III-class
+/// CR2) and an 8256 × 6192 one (a GFX 50R), in a 4476 × 2984 viewport (a
+/// 3008 × 1692 window at 2×). It times what a Diffusion change costs: a
+/// drag of the slider (draft frames, each a new look), the sharp frame on
+/// release, and a pan at 1:1. With `FILM_DIFFUSION_TIMING=1` only; it takes
+/// a minute.
+#[test]
+fn diffusion_timing() {
+    if !required("FILM_DIFFUSION_TIMING") {
+        return;
+    }
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let Some((device, queue)) = film_gpu::headless_device() else {
+        gpu();
+        return;
+    };
+    let adapter = Arc::new(FilmAdapter::new(folder_resolver(&pack)));
+    install(adapter.clone());
+    install_film_renderer(Some(adapter.clone()));
+    let compositor = TiledCompositor::new(device.clone(), queue).expect("compositor");
+    let (width, height) = (4476u32, 2984u32);
+    let scope = 1;
+    for (photo, photo_w, photo_h) in [("CR2", 5184u32, 3456u32), ("GFX", 8256, 6192)] {
+        let levels: Vec<_> = [1u32, 2, 4]
+            .into_iter()
+            .map(|f| {
+                let (w, h) = (photo_w / f, photo_h / f);
+                let plane = compositor
+                    .upload_plane(w, h, &pack_rgba16f(&scene(w, h)))
+                    .expect("plane");
+                (plane, 1.0 / f64::from(f))
+            })
+            .collect();
+        let (pw, ph) = (f64::from(photo_w), f64::from(photo_h));
+        let fit = (pw / f64::from(width)).max(ph / f64::from(height));
+        let middle = (pw / 2.0, ph / 2.0);
+        let compose = |s: f64, centre: (f64, f64), draft: bool, stock: &FilmLook| {
+            let (tx, ty) = (
+                centre.0 - s * f64::from(width) / 2.0,
+                centre.1 - s * f64::from(height) / 2.0,
+            );
+            let frame = [-tx / s, -ty / s, (pw - tx) / s, (ph - ty) / s];
+            // The finest level no finer than the screen, as the app draws.
+            let (plane, level_scale) = levels
+                .iter()
+                .rev()
+                .find(|(_, scale)| s * scale >= 1.0 - 1e-9)
+                .unwrap_or(&levels[0]);
+            let level = (pw * level_scale, ph * level_scale);
+            let draws = [TileDraw {
+                plane,
+                placement: DrawPlacement {
+                    level_scale: *level_scale,
+                    level_origin: (0.0, 0.0),
+                    texel_origin: (0, 0),
+                    core: [0.0, 0.0, level.0, level.1],
+                },
+                correction: None,
+            }];
+            let view = ComposeView {
+                width,
+                height,
+                screen_to_stored: [s, 0.0, 0.0, s, tx, ty].into(),
+                exposure_scale: 1.0,
+                tone_curve: None,
+                tone: ToneAdjustments::IDENTITY,
+                clip: Some(frame),
+                lut: None,
+                curves: None,
+                grading: None,
+                vignettes: Vignettes {
+                    film: Some(FilmField {
+                        key: film_key(stock),
+                        seed: 9,
+                        frame,
+                        stored_long_edge: pw,
+                        draft,
+                        content: 0,
+                    }),
+                    ..Vignettes::OFF
+                },
+                profile: None,
+            };
+            let policy = FilmCachePolicy {
+                scope,
+                source_scale: *level_scale,
+                ..FilmCachePolicy::default()
+            };
+            let started = Instant::now();
+            let texture = compositor
+                .compose_with_film(&view, &draws, false, policy)
+                .expect("compose");
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("poll");
+            drop(texture);
+            let stats = compositor.film_stats().expect("a film frame");
+            assert_eq!(stats.uncovered, 0);
+            let tiles = adapter.gpu_stats(&device).map_or(0, |gpu| gpu.tiles);
+            (started.elapsed(), stats, tiles)
+        };
+        let summary = |frames: &[(Duration, viewport_renderer::film::FilmStats, usize)]| {
+            let mut times: Vec<f64> = frames.iter().map(|(t, _, _)| ms(*t)).collect();
+            times.sort_by(f64::total_cmp);
+            let last = frames[frames.len() - 1].1;
+            format!(
+                "median {:.1} ms, worst {:.1} ms ({} renders, window {}x{}, draft {})",
+                times[times.len() / 2],
+                times[times.len() - 1],
+                frames.iter().filter(|(_, stats, _)| !stats.reused).count(),
+                last.window.0,
+                last.window.1,
+                last.draft,
+            )
+        };
+        println!("{photo} {photo_w}x{photo_h} in a {width}x{height} viewport, Gold 200:");
+        for diffusion in [0.0f32, 25.0, 100.0] {
+            let mut stock = look(&pack, "kodak_gold_200");
+            stock.diffusion = diffusion;
+            // A drag of the slider: eight drafts, each a new look, then the
+            // sharp frame on release. At 0 a Film slider that is not
+            // Diffusion moves, for comparison.
+            let drag = |s: f64| {
+                compositor.clear_film_cache(scope);
+                compose(s, middle, false, &stock);
+                let mut moved = stock.clone();
+                let frames: Vec<_> = (1..=8)
+                    .map(|i| {
+                        if diffusion == 0.0 {
+                            moved.exposure_ev = 0.05 * i as f32;
+                        } else {
+                            moved.diffusion = diffusion - i as f32;
+                        }
+                        compose(s, middle, true, &moved)
+                    })
+                    .collect();
+                let settled = compose(s, middle, false, &moved);
+                (frames, settled)
+            };
+            for (name, s) in [("Fit", fit), ("1:1", 1.0)] {
+                let (frames, settled) = drag(s);
+                println!(
+                    "  Diffusion {diffusion}, {name}: drag {}; sharp frame {:.1} ms (window {}x{}, \
+                     {} tiles)",
+                    summary(&frames),
+                    ms(settled.0),
+                    settled.1.window.0,
+                    settled.1.window.1,
+                    settled.2,
+                );
+            }
+            // A pan at 1:1: 40 device pixels a frame, then the sharp frame.
+            compositor.clear_film_cache(scope);
+            compose(1.0, middle, false, &stock);
+            let frames: Vec<_> = (1..=20)
+                .map(|i| {
+                    compose(
+                        1.0,
+                        (middle.0 + 40.0 * f64::from(i), middle.1),
+                        true,
+                        &stock,
+                    )
+                })
+                .collect();
+            let settled = compose(1.0, (middle.0 + 800.0, middle.1), false, &stock);
+            println!(
+                "  Diffusion {diffusion}, pan at 1:1: {}; sharp frame {:.1} ms (window {}x{}, {} \
+                 tiles)",
+                summary(&frames),
+                ms(settled.0),
+                settled.1.window.0,
+                settled.1.window.1,
+                settled.2,
+            );
+        }
+        compositor.clear_film_cache(scope);
+    }
     install_film_renderer(None);
     develop_settings::film::install_stage(None);
 }

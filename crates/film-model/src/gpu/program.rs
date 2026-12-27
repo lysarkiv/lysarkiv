@@ -4,7 +4,7 @@
 //! [`Plan::render_region`]'s plane pipeline and on the same crops.
 
 use super::{Entry, PASS_F, PASS_U, PASS_WORDS};
-use crate::diffusion::{Diffusion, SCALE};
+use crate::diffusion::Diffusion;
 use crate::error::{Error, Result};
 use crate::grain::{Stream, hash32};
 use crate::plan::Plan;
@@ -529,40 +529,46 @@ impl Builder {
         let nf = raw.len();
         let (direct, weights): (Vec<_>, Vec<_>) = (0..nf).map(|ch| model.blend(ch, pitch)).unzip();
         let sigma = Diffusion::taps(pitch);
-        let mut add = false;
-        let mut blurs = |builder: &mut Self, rect, src: &[usize], dst: &[usize], coarse| {
+        // The lobes of one grid (1: full resolution), each blurred and
+        // added to `dst` with its weight (set by the first unless `add`).
+        let blurs = |builder: &mut Self, rect, src: &[usize], dst: &[usize], scale, add: bool| {
+            let mut first = !add;
             for (i, s) in sigma.into_iter().enumerate() {
-                if Diffusion::is_coarse(s) != coarse {
+                if Diffusion::grid(s) != scale {
                     continue;
                 }
                 let combine: Vec<_> = weights
                     .iter()
                     .map(|w| {
-                        if add {
-                            Combine::Add(w[i])
-                        } else {
+                        if first {
                             Combine::Set(w[i])
+                        } else {
+                            Combine::Add(w[i])
                         }
                     })
                     .collect();
-                let s = if coarse {
-                    Diffusion::coarse_sigma(s)
+                let s = if scale > 1 {
+                    Diffusion::coarse_sigma(s, scale)
                 } else {
                     s
                 };
                 builder.blur(rect, src, dst, &[s; 3][..nf], &combine);
-                add = true;
+                first = false;
             }
         };
 
-        let acc = if sigma.into_iter().any(Diffusion::is_coarse) {
+        // Allocated after the first grid's blur, so diffusion needs no
+        // more planes than halation (the half-resolution grid's lobes take
+        // the small FIR, which needs no scratch).
+        let mut acc: Option<Vec<usize>> = None;
+        for scale in Diffusion::grids(pitch) {
             let reduced = self.alloc(nf);
             let blurred = self.alloc(nf);
             let small = Rect {
                 x: 0,
                 y: 0,
-                w: Diffusion::coarse_size(rect.w),
-                h: Diffusion::coarse_size(rect.h),
+                w: Diffusion::coarse_size(rect.w, scale),
+                h: Diffusion::coarse_size(rect.h, scale),
             };
             self.dispatch(
                 Entry::DiffusionReduce,
@@ -571,34 +577,45 @@ impl Builder {
                 six(slots(raw), NONE3),
                 six(slots(&reduced), NONE3),
                 |p| {
-                    p.u(0, SCALE as u32);
+                    p.u(0, scale as u32);
                     p.u(1, rect.w as u32);
                     p.u(2, rect.h as u32);
                 },
             );
             let stride = std::mem::replace(&mut self.stride, small.w);
-            blurs(self, small, &reduced, &blurred, true);
+            blurs(self, small, &reduced, &blurred, scale, false);
             self.stride = stride;
             self.release(&reduced);
-            let acc = self.alloc(nf);
+            let add = acc.is_some();
+            let dst = acc.get_or_insert_with(|| self.alloc(nf)).clone();
+            // The mix reads only `out`.
             self.dispatch(
                 Entry::DiffusionExpand,
-                rect,
+                out,
                 nf,
                 six(slots(&blurred), NONE3),
-                six(slots(&acc), NONE3),
+                six(slots(&dst), NONE3),
                 |p| {
-                    p.u(0, SCALE as u32);
+                    p.u(0, scale as u32);
                     p.u(1, small.w as u32);
                     p.u(2, small.h as u32);
+                    p.u(3, add as u32);
                 },
             );
             self.release(&blurred);
-            acc
-        } else {
-            self.alloc(nf)
-        };
-        blurs(self, rect, raw, &acc, false);
+        }
+        let add = acc.is_some();
+        let acc = acc.unwrap_or_else(|| self.alloc(nf));
+        // As the CPU: the fine lobes blur `out` with their own reach, not
+        // the whole exposure crop, which is there for the coarse grids.
+        if sigma.into_iter().any(|s| Diffusion::grid(s) == 1) {
+            let fine = intersect(
+                grow(out, Diffusion::fine_reach(pitch), usize::MAX, usize::MAX),
+                rect,
+            );
+            // Outside `out` `acc` holds nothing the mix reads.
+            blurs(self, fine, raw, &acc, 1, add);
+        }
         self.mix(out, raw, &acc, &direct, &[1.0; 3][..nf]);
         self.release(&acc);
     }
@@ -619,6 +636,17 @@ impl Builder {
                 }
             },
         );
+    }
+}
+
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = ((a.x + a.w).min(b.x + b.w), (a.y + a.h).min(b.y + b.h));
+    Rect {
+        x: x0,
+        y: y0,
+        w: x1.saturating_sub(x0),
+        h: y1.saturating_sub(y0),
     }
 }
 

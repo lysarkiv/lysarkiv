@@ -512,15 +512,18 @@ fn diffusion_expand(@builtin(global_invocation_id) id: vec3<u32>) {
     let scale = pu(0u);
     let phase = pass_.geo.zw % vec2<u32>(scale);
     let end = vec2<u32>(pu(1u), pu(2u)) - vec2<u32>(1u);
-    let q = clamp((vec2<f32>(id.xy + phase) + 0.5) / f32(scale) - 0.5,
+    let q = clamp((vec2<f32>(pass_.rect.xy + id.xy + phase) + 0.5) / f32(scale) - 0.5,
                   vec2<f32>(0.0), vec2<f32>(end));
     let lo = vec2<u32>(q);
     let hi = min(lo + 1u, end);
     let f = fract(q);
+    // `u[3]`: add to what the plane holds rather than set it.
+    let add = pu(3u) == 1u;
     for (var l = 0u; l < lanes(); l++) {
         let top = mix(rd(l, lo.y * pu(1u) + lo.x), rd(l, lo.y * pu(1u) + hi.x), f.x);
         let bottom = mix(rd(l, hi.y * pu(1u) + lo.x), rd(l, hi.y * pu(1u) + hi.x), f.x);
-        wset(l, p.i, mix(top, bottom, f.y));
+        let base = select(0.0, wget(l, p.i), add);
+        wset(l, p.i, base + mix(top, bottom, f.y));
     }
 }
 

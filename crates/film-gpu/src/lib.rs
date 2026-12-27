@@ -262,12 +262,17 @@ fn max_binding(limits: &wgpu::Limits) -> u64 {
 }
 
 /// The scratch one program needs: `(largest single buffer, total)`.
-fn needs(p: &Program) -> (u64, u64) {
+/// `copies`: the input and output go through buffers of this stage's own
+/// (not when the caller's buffers are read and written directly).
+fn needs(p: &Program, copies: bool) -> (u64, u64) {
     let plane = p.plane_len() as u64 * 4;
     let c0 = p.crops[0];
     let c4 = p.crops[4];
-    let input = (c0.w * c0.h * 12) as u64;
-    let output = (c4.w * c4.h * 12) as u64;
+    let (input, output) = if copies {
+        ((c0.w * c0.h * 12) as u64, (c4.w * c4.h * 12) as u64)
+    } else {
+        (0, 0)
+    };
     let params = (p.dispatches.len() * PASS_BYTES) as u64;
     (
         plane.max(input).max(output),
@@ -432,7 +437,7 @@ impl FilmGpu {
         opts: &RenderOptions,
     ) -> Result<Vec<f32>> {
         check_input(input, width, height)?;
-        let programs = self.fitting_tiles(width, height, region, opts)?;
+        let programs = self.fitting_tiles(width, height, region, opts, true)?;
         self.run(input, width, region, &programs)
     }
 
@@ -448,7 +453,7 @@ impl FilmGpu {
         opts: &RenderOptions,
     ) -> Result<Vec<f32>> {
         check_input(input, width, height)?;
-        let (region, programs) = self.window_programs(width, height, origin, opts)?;
+        let (region, programs) = self.window_programs(width, height, origin, opts, true)?;
         self.run(input, width, region, &programs)
     }
 
@@ -477,7 +482,7 @@ impl FilmGpu {
                 )));
             }
         }
-        let (region, mut programs) = self.window_programs(width, height, origin, opts)?;
+        let (region, mut programs) = self.window_programs(width, height, origin, opts, false)?;
         for p in &mut programs {
             let [c0, .., c4] = p.crops;
             for d in &mut p.dispatches {
@@ -503,13 +508,15 @@ impl FilmGpu {
         )
     }
 
-    /// The tiles of a window at `origin` in its frame.
+    /// The tiles of a window at `origin` in its frame (`copies` as in
+    /// [`FilmGpu::fitting_tiles`]).
     fn window_programs(
         &self,
         width: usize,
         height: usize,
         origin: (usize, usize),
         opts: &RenderOptions,
+        copies: bool,
     ) -> Result<(Region, Vec<Program>)> {
         let (Ok(ox), Ok(oy)) = (u32::try_from(origin.0), u32::try_from(origin.1)) else {
             return Err(GpuError::TooLarge("the window origin needs a u32".into()));
@@ -520,7 +527,7 @@ impl FilmGpu {
             width,
             height,
         };
-        let mut programs = self.fitting_tiles(width, height, region, opts)?;
+        let mut programs = self.fitting_tiles(width, height, region, opts, copies)?;
         // Words 6 and 7 of each pass are the frame position of the planes'
         // origin, which grain and camera diffusion use to align their grids.
         for dispatch in programs.iter_mut().flat_map(|p| &mut p.dispatches) {
@@ -550,10 +557,10 @@ impl FilmGpu {
         };
         let programs = tiles(plan, width, height, region, width, rows.max(1), opts, false)?;
         let limit = max_binding(&self.device.limits());
-        if let Some(p) = programs.iter().find(|p| needs(p).0 > limit) {
+        if let Some(p) = programs.iter().find(|p| needs(p, true).0 > limit) {
             return Err(GpuError::TooLarge(format!(
                 "a band needs a {} MB buffer, the device allows {} MB",
-                needs(p).0 >> 20,
+                needs(p, true).0 >> 20,
                 limit >> 20
             )));
         }
@@ -563,18 +570,22 @@ impl FilmGpu {
     /// The fewest tiles of `region` whose buffers fit the device and the
     /// budget: the whole region, then full-width bands of halving height,
     /// then narrower columns.
+    /// `copies`: the input and output go through this stage's own buffers,
+    /// which count against the budget; read and written in place, they are
+    /// the caller's.
     fn fitting_tiles(
         &self,
         width: usize,
         height: usize,
         region: Region,
         opts: &RenderOptions,
+        copies: bool,
     ) -> Result<Vec<Program>> {
         let plan = &self.look.as_ref().ok_or(GpuError::NoPlan)?.plan;
         let limit = max_binding(&self.device.limits());
         let fits = |ps: &[Program]| {
             ps.iter().all(|p| {
-                let (largest, total) = needs(p);
+                let (largest, total) = needs(p, copies);
                 largest <= limit && total <= self.scratch_budget
             })
         };
@@ -975,8 +986,9 @@ mod tests {
     }
 
     /// A window from and to GPU buffers (RGBA, rows longer than the
-    /// window) gives exactly the pixels of the CPU-copy path, in one tile
-    /// or in several.
+    /// window) gives the pixels of the CPU-copy path, in one tile or in
+    /// several: exactly in the same tiles. The caller's buffers do not
+    /// count against the scratch budget, so it can take fewer tiles.
     #[test]
     fn a_window_on_the_gpu_matches_the_copied_window() {
         use wgpu::util::DeviceExt;
@@ -1026,11 +1038,15 @@ mod tests {
         gpu.render_window(&img, w, h, origin, &opts).unwrap();
         let whole = gpu.stats().scratch_bytes;
         gpu.scratch = Scratch::default();
-        for budget in [DEFAULT_SCRATCH_BUDGET, whole * 2 / 3] {
+        for (budget, copied_tiles, gpu_tiles) in [
+            (DEFAULT_SCRATCH_BUDGET, false, false),
+            (whole * 2 / 3, true, false),
+            (whole / 3, true, true),
+        ] {
             gpu.scratch_budget = budget;
             let copied = gpu.render_window(&img, w, h, origin, &opts).unwrap();
             let tiles = gpu.stats().tiles;
-            assert_eq!(tiles > 1, budget != DEFAULT_SCRATCH_BUDGET);
+            assert_eq!(tiles > 1, copied_tiles, "budget {budget}");
             let image = |buffer| GpuImage {
                 buffer,
                 row,
@@ -1038,7 +1054,8 @@ mod tests {
             };
             gpu.render_window_on_gpu(image(&input), image(&output), w, h, origin, &opts)
                 .unwrap();
-            assert_eq!(gpu.stats().tiles, tiles);
+            let gpu_tiles_now = gpu.stats().tiles;
+            assert_eq!(gpu_tiles_now > 1, gpu_tiles, "budget {budget}");
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, output.size());
             queue.submit([encoder.finish()]);
@@ -1057,7 +1074,16 @@ mod tests {
                     .collect()
             };
             readback.unmap();
-            assert_eq!(on_gpu, copied, "budget {budget}");
+            if gpu_tiles_now == tiles {
+                assert_eq!(on_gpu, copied, "budget {budget}");
+            } else {
+                let worst = on_gpu
+                    .iter()
+                    .zip(&copied)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(worst < 5e-5, "budget {budget}: {worst}");
+            }
         }
     }
 }

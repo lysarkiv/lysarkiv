@@ -25,7 +25,9 @@ the look's input space in, output space and encoding out.
 
 - **Tiles:** a render is split into full-width bands (then narrower tiles)
   when its planes do not fit the device's buffer limits or
-  `FilmGpu::scratch_budget` (2 GiB by default). Each tile carries the
+  `FilmGpu::scratch_budget` (2 GiB by default; the input and output
+  count only when film-gpu copies them, not for
+  `render_window_on_gpu`). Each tile carries the
   margins the spatial steps need, as `Plan::render_region` does, so tiles
   join without seams and a tile gives the whole frame's pixels.
 - **Scratch:** planes and staging buffers are kept and only grow, so
