@@ -1497,9 +1497,15 @@ fn scanned(pack: &Path, stock: &str) -> FilmLook {
 /// The brightness match on the GFX 50R fixture at `exposure_ev`: the
 /// frame, and `look` matched on it.
 fn matched(pack: &Path, look: &FilmLook, exposure_ev: f32) -> (MatchFrame, FilmLook) {
-    installed(FilmAdapter::new(folder_resolver(pack)));
     let mut settings = DevelopSettings::default();
     settings.adjustments.light.exposure_ev = exposure_ev;
+    matched_at(pack, look, &settings)
+}
+
+/// The brightness match on the GFX 50R fixture at `settings`.
+fn matched_at(pack: &Path, look: &FilmLook, settings: &DevelopSettings) -> (MatchFrame, FilmLook) {
+    installed(FilmAdapter::new(folder_resolver(pack)));
+    let settings = settings.clone();
     let edits = settings.to_edit_parameters().expect("settings");
     let control = RenderControl::default();
     let source = develop_source(&raw(RAWS[2]), edits, &control).expect("source");
@@ -1563,6 +1569,65 @@ fn a_night_shot_stays_dark() {
         shown < 0.02 && stops(shown, frame.target()) < 0.1,
         "{shown}"
     );
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+}
+
+/// A low-key frame whose centre is crushed to black has no midtones to
+/// match: before, the match took the end of the exposure range for it.
+/// Now it measures higher up the frame if any of it is lit, and otherwise
+/// keeps the exposure.
+#[test]
+fn a_black_centre_keeps_the_exposure_in_range() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let provia = FilmLook {
+        exposure_ev: 0.5,
+        ..scanned(&pack, "fujifilm_provia_100f")
+    };
+    let portra = FilmLook {
+        print_exposure_ev: 0.25,
+        ..look(&pack, "kodak_portra_400")
+    };
+    let crushed = |exposure_ev: f32, shadows: f32, contrast: f32| {
+        let mut settings = DevelopSettings::default();
+        let light = &mut settings.adjustments.light;
+        light.exposure_ev = exposure_ev;
+        light.blacks = -100.0;
+        light.shadows = shadows;
+        light.contrast = contrast;
+        settings
+    };
+    for (settings, share) in [
+        (crushed(-4.0, 0.0, 0.0), 0.75),
+        (crushed(-2.0, -100.0, 100.0), 0.9),
+    ] {
+        for look in [&provia, &portra] {
+            let (frame, matched) = matched_at(&pack, look, &settings);
+            assert_eq!(frame.share(), Some(share));
+            let ev = if look.paper.is_some() {
+                matched.print_exposure_ev
+            } else {
+                matched.exposure_ev
+            };
+            let (_, min, max) = FilmLook::RANGES[usize::from(look.paper.is_some())];
+            assert!(min < ev && ev < max, "{ev} within {min}..{max}");
+            // Matched, or kept where the film cannot be as dark (a print
+            // on paper with a lighter black than the photo).
+            let shown = frame.brightness(&matched, ev).unwrap();
+            assert!(
+                stops(shown, frame.target()) < 0.15 || (&matched == look && shown > frame.target()),
+                "{shown} vs {}",
+                frame.target()
+            );
+        }
+    }
+    let black = crushed(-5.0, 0.0, 0.0);
+    for look in [&provia, &portra] {
+        let (frame, matched) = matched_at(&pack, look, &black);
+        assert_eq!(frame.share(), None);
+        assert_eq!(&matched, look, "the exposure is kept");
+    }
     install_film_renderer(None);
     develop_settings::film::install_stage(None);
 }

@@ -6,6 +6,7 @@ use slint::{ComponentHandle, Model};
 
 use develop_settings::film::FilmLook;
 
+use super::AtOnce;
 use super::store::BrowserStock;
 use crate::{AppWindow, Editor, FilmBrowserRow, FilmBrowserState};
 
@@ -20,7 +21,8 @@ pub(super) struct PackGroup {
 /// How long a row must stay highlighted before a film not yet matched on
 /// the photo is matched and previewed: holding an arrow key or sweeping the
 /// pointer down the list matches only the row it stops on. Until then the
-/// photo stays as it is, so no preview shows at an unmatched exposure.
+/// row shows at the exposure last matched on the photo for its route, or,
+/// before any match there, the photo stays as it is.
 pub(crate) const MATCH_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 
 #[derive(Default)]
@@ -29,9 +31,37 @@ pub(crate) struct Browser {
     collapsed: BTreeSet<String>,
     /// Matches and previews a row once it has stayed put ([`MATCH_DELAY`]).
     settle: slint::Timer,
-    /// The stock that `settle` will preview.
-    pending: Option<String>,
+    /// What `settle` will preview, and the state it was asked in.
+    pending: Option<Pending>,
     editor: std::rc::Weak<Editor>,
+}
+
+/// A preview waiting for its match.
+struct Pending {
+    stock: String,
+    /// The photo and its settings (committed, and shown) when the row was
+    /// previewed. An undo, another edit or another photo in the meantime
+    /// leaves the match unwanted.
+    state: State,
+}
+
+#[derive(PartialEq)]
+struct State {
+    photo: Option<std::path::PathBuf>,
+    committed: develop_settings::DevelopSettings,
+    live: develop_settings::DevelopSettings,
+}
+
+impl State {
+    fn now(editor: &Editor) -> Self {
+        let edits = editor.edits.borrow();
+        let document = edits.document();
+        Self {
+            photo: editor.develop.path(),
+            committed: document.committed().clone(),
+            live: document.live().clone(),
+        }
+    }
 }
 
 fn row(app: &AppWindow, index: i32) -> Option<FilmBrowserRow> {
@@ -148,14 +178,22 @@ fn preview(app: &AppWindow, editor: &Editor, index: i32) {
     let look = super::stock_look(&editor.films.borrow(), current.as_ref(), &row.hash);
     match look {
         Ok(look) => match super::chosen_at_once(editor, current.as_ref(), &look) {
-            Some(shown) => {
+            AtOnce::Matched(shown) => {
                 stop_pending(editor);
                 let change = editor.edits.borrow_mut().preview_film_stock(shown);
                 editor.apply(Ok(change));
             }
-            None => {
+            shown => {
+                if let AtOnce::Estimate(estimate) = shown {
+                    let change = editor.edits.borrow_mut().preview_film_stock(estimate);
+                    editor.apply(Ok(change));
+                }
+                let state = State::now(editor);
                 let mut browser = editor.film_browser.borrow_mut();
-                browser.pending = Some(row.hash.to_string());
+                browser.pending = Some(Pending {
+                    stock: row.hash.to_string(),
+                    state,
+                });
                 let weak = browser.editor.clone();
                 browser
                     .settle
@@ -174,10 +212,12 @@ fn preview(app: &AppWindow, editor: &Editor, index: i32) {
 }
 
 /// Matches `look` ([`super::chosen`]) and previews it, if its row is
-/// still the one waiting.
+/// still the one waiting and nothing else has changed since.
 fn settle(editor: &Editor, current: Option<&FilmLook>, look: FilmLook) {
-    let waiting = editor.film_browser.borrow_mut().pending.take();
-    if waiting.as_deref() != Some(look.stock.sha256.as_str()) {
+    let Some(waiting) = editor.film_browser.borrow_mut().pending.take() else {
+        return;
+    };
+    if waiting.stock != look.stock.sha256 || waiting.state != State::now(editor) {
         return;
     }
     let matched = super::chosen(editor, current, look);

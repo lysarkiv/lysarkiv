@@ -529,8 +529,6 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     assert_eq!(on.exposure_ev, look.exposure_ev);
     assert_eq!(steps(), steps_before + 1);
 
-    // Holding an arrow key down the list previews each row as it passes
-    // and matches only the row it stops on.
     let live = || {
         ui.editor
             .edits
@@ -549,6 +547,73 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     state.invoke_filter_edited("".into());
     let rows = state.get_rows().row_count();
     assert!(rows > 5, "a list to move through: {rows} rows");
+
+    // Previews of films not yet matched on this photo. No print has been
+    // matched here, so the first print keeps the picture until its match;
+    // the next one shows at once at that print's EV, then its own match.
+    let hash = |index: usize| {
+        state
+            .get_rows()
+            .row_data(index)
+            .expect("row")
+            .hash
+            .to_string()
+    };
+    let prints: Vec<i32> = state
+        .get_rows()
+        .iter()
+        .enumerate()
+        .filter(|(index, row)| !row.hash.is_empty() && row.note != "Scanned" && *index + 1 < rows)
+        .map(|(index, _)| index as i32)
+        .collect();
+    assert!(prints.len() >= 3, "{prints:?}");
+    let settle = || {
+        ui.wait(500);
+        slint::platform::update_timers_and_animations();
+    };
+    let matches = film::match_count();
+    state.invoke_hovered(prints[0]);
+    assert_eq!(live(), Some(on.clone()), "the first print waits");
+    settle();
+    let print = live().expect("the print matched");
+    assert_eq!(print.stock.sha256, hash(prints[0] as usize));
+    assert!(print.paper.is_some());
+    assert_eq!(film::match_count(), matches + 1);
+    state.invoke_hovered(prints[1]);
+    let estimate = live().expect("a print estimate");
+    assert_eq!(estimate.stock.sha256, hash(prints[1] as usize));
+    assert_eq!(estimate.print_exposure_ev, print.print_exposure_ev);
+    settle();
+    let next = live().expect("matched");
+    assert_eq!(next.stock.sha256, hash(prints[1] as usize));
+    assert_eq!(film::match_count(), matches + 2);
+    eprintln!(
+        "print estimate {} EV, then matched {} EV",
+        estimate.print_exposure_ev, next.print_exposure_ev
+    );
+    let last_print = next.print_exposure_ev;
+    // An undo before the match is due: no preview lands, nothing matches.
+    state.invoke_left();
+    run("develop.film.set", json!({"grain_amount": 10.0}));
+    let grained = film();
+    state.invoke_hovered(prints[2]);
+    assert_eq!(
+        live().map(|look| look.print_exposure_ev),
+        Some(last_print),
+        "the estimate shows"
+    );
+    run("edit.undo", json!({}));
+    assert_eq!(film(), Some(on.clone()));
+    settle();
+    assert_eq!(film::match_count(), matches + 2, "no match after the undo");
+    assert_eq!(live(), Some(on.clone()), "no preview after the undo");
+    run("edit.redo", json!({}));
+    assert_eq!(film(), grained);
+    run("edit.undo", json!({}));
+    let steps_before = steps();
+
+    // Holding an arrow key down the list previews each row as it passes
+    // and matches only the row it stops on.
     // Up and down the list, ending on its last row, as a held key repeats.
     let sweeps = 100usize.div_ceil(2 * rows) * 2 + 1;
     let matches = film::match_count();
@@ -575,19 +640,21 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
         .get_rows()
         .row_data(state.get_highlighted() as usize)
         .expect("a highlighted row");
-    // A film not yet matched on the photo shows nothing until it is
-    // matched: no frame at an unmatched exposure.
-    assert_ne!(
-        live().map(|look| look.stock.sha256),
-        Some(last.hash.to_string()),
-        "the last row waits for its match"
+    // A film not yet matched on the photo shows at once at the exposure
+    // last matched there for its route: the last row is a print.
+    let shown = live().expect("the estimate");
+    assert_eq!(shown.stock.sha256, last.hash.as_str());
+    assert!(shown.paper.is_some(), "{shown:?}");
+    assert_eq!(
+        shown.print_exposure_ev, last_print,
+        "at the last print's EV"
     );
     ui.wait(500);
     slint::platform::update_timers_and_animations();
     assert_eq!(film::match_count(), matches + 1, "the last row is matched");
     let settled = live().expect("previewing");
     assert_eq!(settled.stock.sha256, last.hash.as_str());
-    assert_eq!(steps(), steps_before + 1, "previews record nothing");
+    assert_eq!(steps(), steps_before, "previews record nothing");
     eprintln!(
         "{} presses over {rows} rows in {held:?}; matched {} EV, print {} EV",
         sweeps * rows,

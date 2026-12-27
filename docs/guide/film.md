@@ -38,10 +38,12 @@ When you choose a stock, change **Output**, or turn Film on, the app sets the
 exposure so the film's midtones are about as bright as the photo's without
 it. For a scan it sets **Camera exposure**. For a print it sets **Print
 exposure** and keeps your camera exposure. A night shot stays dark. The app
-measures the whole uncropped frame and gives the middle more weight. A film
-you preview in the list shows once its exposure is set, and right away if
-you tried it before on the same photo, so moving quickly through the list
-stays smooth. The new value is part of the same undo step, and you can
+measures the whole uncropped frame and gives the middle more weight. If
+the middle is mostly black, or darker than the film can be, the exposure
+stays as it is. A film you preview in the list shows right away, at the
+exposure last set on this photo, and then at its own once the row has
+stayed highlighted for a moment. A film you tried before on the same photo
+shows at its own exposure at once. The new value is part of the same undo step, and you can
 change it like any other setting. Photos that already have a film look,
 presets and pasted settings keep the exposure they hold. To keep your
 exposure when you choose a film, turn off **Match film brightness to the

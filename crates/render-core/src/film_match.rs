@@ -34,12 +34,21 @@ pub const MATCH_LONG_EDGE: u32 = 256;
 const SIGMA: f64 = 0.2;
 /// The bisection stops once the exposure is known this closely, stops.
 const TOLERANCE_EV: f32 = 0.02;
+/// The shares of the weight the match may measure at, in order: the
+/// median, or a higher point if the photo is black there.
+const SHARES: [f64; 3] = [0.5, 0.75, 0.9];
+/// Display luminance at or below this is black for the match: the
+/// no-film side is 8-bit, and sRGB 5/255 decodes to 0.0015.
+const BLACK: f64 = 0.0015;
 
 /// What the match measures, for one photo at one set of settings: the
 /// brightness of the photo without film, and the film's input.
 pub struct MatchFrame {
     /// The photo's display luminance without film, with each pixel's weight.
     shown: Vec<(f64, f64)>,
+    /// The share of the weight measured ([`SHARES`]); `None` when the
+    /// photo is black at all of them, and the match keeps the exposure.
+    share: Option<f64>,
     film: FilmInput,
 }
 
@@ -82,12 +91,21 @@ impl MatchFrame {
         rendered?;
         let film =
             film.ok_or_else(|| RenderError::Film("the film stage is not installed".into()))?;
-        Ok(Self { shown, film })
+        let share = measured_share(&shown);
+        Ok(Self { shown, share, film })
     }
 
-    /// The photo's brightness without film ([`midtones`]).
+    /// The photo's brightness without film: its midtones ([`midtones`]),
+    /// or a higher point of the weight if its centre is mostly black.
     pub fn target(&self) -> f64 {
-        median(&self.shown)
+        percentile(&self.shown, self.share.unwrap_or(0.5))
+    }
+
+    /// The share of the weight the match measures at: 0.5 (the
+    /// midtones), higher if the photo's centre is mostly black, or `None`
+    /// when it is black throughout and the match keeps the exposure.
+    pub fn share(&self) -> Option<f64> {
+        self.share
     }
 
     /// `look`'s brightness on this frame with its Camera exposure (a scan)
@@ -113,13 +131,21 @@ impl MatchFrame {
             )
             .map_err(|error| error.to_string())?;
         let pixels = out.chunks_exact(3).map(|p| [p[0], p[1], p[2]]);
-        Ok(median(&weighted(pixels, film.width, film.height)))
+        Ok(percentile(
+            &weighted(pixels, film.width, film.height),
+            self.share.unwrap_or(0.5),
+        ))
     }
 
     /// `look` with the Camera exposure (a scan) or Print exposure (a print)
     /// that makes it about as bright as the photo without film, within the
-    /// control's range. Other settings are kept.
+    /// control's range. Other settings are kept, and so is the exposure
+    /// if the photo is black where it would be measured, or darker than
+    /// the film can be.
     pub fn matched(&self, look: &FilmLook) -> Result<FilmLook, String> {
+        if self.share.is_none() {
+            return Ok(look.clone());
+        }
         let target = self.target();
         let print = look.paper.is_some();
         let control = usize::from(print);
@@ -129,9 +155,12 @@ impl MatchFrame {
         let sign = if print { -1.0 } else { 1.0 };
         let at = |x: f32| self.brightness(look, sign * x);
         let (mut low, mut high) = if print { (-max, -min) } else { (min, max) };
-        let x = if target <= at(low)? {
-            low
-        } else if target >= at(high)? {
+        if target <= at(low)? {
+            // The film cannot get as dark as the photo (a paper's black,
+            // say): the end of the range would only look like a match.
+            return Ok(look.clone());
+        }
+        let x = if target >= at(high)? {
             high
         } else {
             while high - low > TOLERANCE_EV {
@@ -160,7 +189,16 @@ impl MatchFrame {
 /// luminance below which half the weight of a Gaussian of [`SIGMA`] of the
 /// long edge around the centre lies.
 pub fn midtones(pixels: impl Iterator<Item = [f32; 3]>, width: usize, height: usize) -> f64 {
-    median(&weighted(pixels, width, height))
+    percentile(&weighted(pixels, width, height), 0.5)
+}
+
+/// The first of [`SHARES`] at which `shown` is brighter than [`BLACK`].
+/// A centre that is half crushed to black has no median to match: the
+/// film would be pushed to the end of the exposure range to reach it.
+fn measured_share(shown: &[(f64, f64)]) -> Option<f64> {
+    SHARES
+        .into_iter()
+        .find(|&share| percentile(shown, share) > BLACK)
 }
 
 /// Each pixel's display luminance and centre weight.
@@ -186,15 +224,15 @@ fn weighted(
         .collect()
 }
 
-/// The luminance below which half the weight lies.
-fn median(pixels: &[(f64, f64)]) -> f64 {
+/// The luminance below which `share` of the weight lies.
+fn percentile(pixels: &[(f64, f64)], share: f64) -> f64 {
     let mut sorted = pixels.to_vec();
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let half = 0.5 * sorted.iter().map(|(_, weight)| weight).sum::<f64>();
+    let part = share * sorted.iter().map(|(_, weight)| weight).sum::<f64>();
     let mut below = 0.0;
     for (luminance, weight) in &sorted {
         below += weight;
-        if below >= half {
+        if below >= part {
             return *luminance;
         }
     }
@@ -244,5 +282,29 @@ mod tests {
             )
         };
         assert!(spot(true) > spot(false));
+    }
+
+    #[test]
+    fn a_black_centre_is_measured_higher_up_or_not_at_all() {
+        let frame = |centre: f32, edge: f32| {
+            weighted(
+                (0..400).map(|at| {
+                    let (x, y) = (at % 20, at / 20);
+                    let inside = (5..15).contains(&x) && (5..15).contains(&y);
+                    [if inside { centre } else { edge }; 3]
+                }),
+                20,
+                20,
+            )
+        };
+        // A lit frame is matched at its median.
+        assert_eq!(measured_share(&frame(0.4, 0.2)), Some(0.5));
+        // A black centre with lit edges is matched on the edges.
+        let dark_centre = frame(0.0, 0.4);
+        assert!(percentile(&dark_centre, 0.5) <= BLACK);
+        let share = measured_share(&dark_centre).expect("a lit part");
+        assert!(share > 0.5 && percentile(&dark_centre, share) > BLACK);
+        // An all but black frame keeps its exposure.
+        assert_eq!(measured_share(&frame(0.0, 0.01)), None);
     }
 }
