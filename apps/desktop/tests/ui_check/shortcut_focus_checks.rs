@@ -184,10 +184,10 @@ fn shortcuts_work_after_using_develop_controls() {
 /// took the keys with it.
 #[test]
 fn shortcuts_work_after_film_sliders() {
-    let Some(starter) = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK") else {
-        eprintln!(
-            "Skipping Film shortcut check: set PHOTO_WORKFLOW_FILM_PACK to the starter pack ZIP."
-        );
+    let Some(starter) = std::env::var_os("LYSARKIV_FILM_PACK")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
+    else {
+        eprintln!("Skipping Film shortcut check: set LYSARKIV_FILM_PACK to the starter pack ZIP.");
         return;
     };
     let (workspace, mut ui, library) = develop_from_library("shortcut-focus-film");
