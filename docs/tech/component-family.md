@@ -242,7 +242,7 @@ with `Flush::Durable`, to `preferences` in `presets::user_data_dir()`
 a `preferences=1` header and `appearance=graphite|warm`,
 `appearance.accent=theme|blue|amber|lime|aqua|lavender|pink|#rrggbb`,
 `appearance.text=normal|larger`, `launch=reopen|import` lines. Only a missing
-file triggers migration from the current archive's `.layout`; a malformed
+file triggers migration from the current archive's `settings/layout`; a malformed
 file is left intact and reports a visible warning while using defaults.
 Unknown `key=value` lines survive writes. Unknown values of known keys
 use that key's default and retain their original line until the user

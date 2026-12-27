@@ -114,6 +114,15 @@ pub struct LibraryPaths {
     pub cache_dir: PathBuf,
 }
 
+impl LibraryPaths {
+    pub fn for_bundle(bundle: &Path) -> Self {
+        Self {
+            catalog: crate::catalogs::bundle::database(bundle),
+            cache_dir: bundle.to_path_buf(),
+        }
+    }
+}
+
 /// What a culling command did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Culled {
@@ -541,9 +550,13 @@ impl LibraryController {
                         Arc::clone(&mounts),
                         Some(Arc::clone(&notify)),
                     );
-                    let config = IndexConfig::new(paths.catalog, paths.cache_dir)
+                    let mut config = IndexConfig::new(paths.catalog, paths.cache_dir)
                         .with_notify(Arc::clone(&notify))
                         .with_volumes(monitor.handle());
+                    if let Some(bundle) = crate::catalogs::bundle::containing(&config.catalog_path)
+                    {
+                        config.store_dir = bundle.join(crate::catalogs::bundle::PREVIEWS);
+                    }
                     let index = IndexService::new(config);
                     let loader = ThumbnailLoader::new(
                         index.thumbnails(),
@@ -4027,48 +4040,6 @@ fn count_label(count: usize, noun: &str) -> String {
     format!("{grouped} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
-/// The thumbnail cache directory for the default catalog: the platform's
-/// cache location, never next to originals.
-pub fn default_cache_dir() -> Option<PathBuf> {
-    if let Some(dir) = develop_settings::presets::user_data_dir_override() {
-        return Some(dir.join("Cache"));
-    }
-    let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-    if cfg!(target_os = "macos") {
-        env("HOME").map(|home| PathBuf::from(home).join("Library/Caches/Lysarkiv"))
-    } else if cfg!(windows) {
-        env("LOCALAPPDATA").map(|data| PathBuf::from(data).join("Lysarkiv").join("cache"))
-    } else {
-        env("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".cache")))
-            .map(|cache| cache.join("lysarkiv"))
-    }
-}
-
-/// The catalog and cache for a launch: an explicit `--catalog` keeps its
-/// thumbnails in a `<catalog>.cache` directory beside it, so test and
-/// measurement catalogs never share the user's cache.
-pub fn library_paths(
-    explicit_catalog: Option<&Path>,
-    default_catalog: Option<PathBuf>,
-) -> Option<LibraryPaths> {
-    match explicit_catalog {
-        Some(catalog) => {
-            let mut cache = catalog.as_os_str().to_owned();
-            cache.push(".cache");
-            Some(LibraryPaths {
-                catalog: catalog.to_path_buf(),
-                cache_dir: PathBuf::from(cache),
-            })
-        }
-        None => Some(LibraryPaths {
-            catalog: default_catalog?,
-            cache_dir: default_cache_dir()?,
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4098,23 +4069,5 @@ mod tests {
         paths.sort_by(|a, b| path_order(a, b));
         let sorted: Vec<_> = paths.iter().map(|path| path.to_str().unwrap()).collect();
         assert_eq!(sorted, ["/a.b/c.pef", "/a/B.pef", "/a/b.pef", "/a/b/c.raf"]);
-    }
-
-    #[test]
-    fn caches_are_never_beside_originals() {
-        let explicit =
-            library_paths(Some(Path::new("/tmp/test/catalog.sqlite3")), None).expect("explicit");
-        assert_eq!(
-            explicit.cache_dir,
-            Path::new("/tmp/test/catalog.sqlite3.cache")
-        );
-        if let Some(root) = develop_settings::presets::user_data_dir_override() {
-            let default = library_paths(None, Some(PathBuf::from("/c.sqlite3"))).expect("default");
-            assert_eq!(default.cache_dir, root.join("Cache"));
-        } else if cfg!(target_os = "macos") && std::env::var_os("HOME").is_some() {
-            let default = library_paths(None, Some(PathBuf::from("/c.sqlite3"))).expect("default");
-            assert!(default.cache_dir.ends_with("Library/Caches/Lysarkiv"));
-        }
-        assert!(library_paths(None, None).is_none());
     }
 }

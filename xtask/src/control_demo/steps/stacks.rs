@@ -17,7 +17,7 @@ pub(super) fn prepare(
     }
     Ok(Some(context.launch(
         "app-stacks.log",
-        &context.dir.join("stacks.sqlite3"),
+        &context.dir.join("stacks.lysarkiv"),
         Some(&folder),
     )?))
 }

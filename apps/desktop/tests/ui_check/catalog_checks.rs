@@ -25,34 +25,43 @@ fn workspace(name: &str) -> PathBuf {
 
 fn switch_item(name: &str, command: &str, panel: bool) {
     let dir = workspace(name);
-    let current = dir.join("Current.sqlite3");
-    let target = dir.join("Trip \"2026\".sqlite3");
+    let archive = dir.join("Current.lysarkiv");
+    drop(catalogs::prepare(&archive, true).unwrap());
+    let paths = library::LibraryPaths::for_bundle(&archive);
+    let target = dir.join("Trip \"2026\".lysarkiv");
     if command != "catalog.new" {
         drop(catalogs::prepare(&target, true).unwrap());
     }
-    let mut ui = Harness::start(&current);
+    let mut ui = Harness::start(&paths.catalog);
     super::event_queue::enable();
-    let library = super::test_library(
-        &ui,
-        library::LibraryPaths {
-            catalog: current.clone(),
-            cache_dir: dir.join("cache"),
-        },
-    );
+    let library = super::test_library(&ui, paths);
     Preferences::remember(&target).unwrap();
     let installed = install_library(&ui.app, &library, &ui.editor);
     assert_eq!(catalogs::inspect(&ui.app)["title"], "Current — Lysarkiv");
+    assert_eq!(
+        catalogs::inspect(&ui.app)["path"],
+        archive.to_str().unwrap()
+    );
     let commands = std::rc::Rc::clone(&ui.editor.commands);
     if panel {
         commands.execute(command, &json!({})).unwrap();
         let request = picker::pending().unwrap();
-        assert_eq!(request.save_name.is_some(), command == "catalog.new");
-        assert!(request.files && !request.directories);
+        assert_eq!(
+            request.save_name.as_deref(),
+            (command == "catalog.new").then_some("Untitled.lysarkiv")
+        );
+        assert!(request.files);
+        assert_eq!(request.directories, command == "catalog.open");
         picker::complete(Ok(None));
         ui.render();
         assert!(!ui.app.global::<CatalogState>().get_switching());
         commands.execute(command, &json!({})).unwrap();
-        picker::complete(Ok(Some(target.clone())));
+        let chosen = if command == "catalog.new" {
+            target.with_extension("")
+        } else {
+            target.clone()
+        };
+        picker::complete(Ok(Some(chosen)));
         ui.render();
     } else {
         let entry = ui
@@ -114,7 +123,7 @@ fn catalog_recent_uses_the_same_switch_path_and_escapes_file_names() {
 fn catalog_missing_recent_explains_the_path_and_preferences_writes_keep_recent() {
     let dir = workspace("missing");
     let current = dir.join("Current.sqlite3");
-    let missing = dir.join("Disconnected.sqlite3");
+    let missing = dir.join("Disconnected.lysarkiv");
     let mut ui = Harness::start(&current);
     let library = super::test_library(
         &ui,
@@ -156,7 +165,7 @@ fn catalog_missing_recent_explains_the_path_and_preferences_writes_keep_recent()
     commands.execute("catalog.missing", &json!({})).unwrap();
     let problem = crate::help::inspect_problem(&ui.app).to_string();
     assert!(problem.contains("Missing archives"));
-    assert!(problem.contains("Disconnected.sqlite3"));
+    assert!(problem.contains("Disconnected.lysarkiv"));
     commands
         .execute("catalog.at_launch", &json!({"open": "default"}))
         .unwrap();
@@ -245,7 +254,7 @@ fn catalog_switch_waits_for_move_to_trash_and_its_catalog_commit() {
         )
         .unwrap();
     commands
-        .execute("catalog.new", &json!({"path": dir.join("Next.sqlite3")}))
+        .execute("catalog.new", &json!({"path": dir.join("Next.lysarkiv")}))
         .unwrap();
     assert!(library.borrow().trash_busy());
     for _ in 0..5 {
@@ -261,7 +270,7 @@ fn catalog_switch_waits_for_move_to_trash_and_its_catalog_commit() {
     // the app quits normally and releases the new catalog instead of restarting.
     assert!(installed.catalogs.exec_target().is_none());
     drop(when_released(|| {
-        catalogs::prepare(&dir.join("Next.sqlite3"), false)
+        catalogs::prepare(&dir.join("Next.lysarkiv"), false)
     }));
     assert!(!library.borrow_mut().settle_for_catalog_switch().unwrap());
     assert!(shoot.join("photo.pef").exists());
@@ -318,7 +327,7 @@ fn catalog_switch_cancels_an_import_at_its_normal_boundary() {
     assert!(!library.borrow().inspect_import()["running"].is_null());
     ui.editor
         .commands
-        .execute("catalog.new", &json!({"path": dir.join("Next.sqlite3")}))
+        .execute("catalog.new", &json!({"path": dir.join("Next.lysarkiv")}))
         .unwrap();
     assert!(!library.borrow_mut().settle_for_catalog_switch().unwrap());
     while !library.borrow_mut().settle_for_catalog_switch().unwrap() {

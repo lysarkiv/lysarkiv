@@ -7,7 +7,7 @@ pub(super) fn prepare(context: &LaunchContext<'_>, _: bool) -> Result<Option<App
     fs::create_dir_all(&folder)?;
     let fixture = context.root.join(FIXTURES).join("pentax-k10d-iso100.pef");
     fs::copy(fixture, folder.join(COPY))?;
-    let catalog = context.dir.join("sidecar-writing.sqlite3");
+    let catalog = context.dir.join("sidecar-writing.lysarkiv");
     Ok(Some(context.launch("app-sidecars.log", &catalog, Some(&folder))?))
 }
 

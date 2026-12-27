@@ -360,12 +360,10 @@ fn collapsed_by_default(id: &str) -> bool {
 impl Layout {
     /// The file next to `catalog` that keeps the layout.
     pub fn path_for(catalog: &Path) -> PathBuf {
-        let mut name = catalog.file_name().unwrap_or_default().to_os_string();
-        name.push(".layout");
-        catalog.with_file_name(name)
+        crate::catalogs::bundle::setting(catalog, "layout")
     }
 
-    /// The layout kept next to `catalog`, or the default.
+    /// The layout kept in the archive, or the default.
     pub fn read(catalog: &Path) -> Self {
         std::fs::read_to_string(Self::path_for(catalog))
             .map_or_else(|_| Self::default(), |text| Self::parse(&text))

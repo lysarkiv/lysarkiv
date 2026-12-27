@@ -9,7 +9,7 @@ pub(super) fn prepare(
     let shoot = copy_removal_fixtures(&context.root.join(FIXTURES), &removal.join("Shoot"))?;
     Ok(Some(context.launch(
         "app-remove-photos.log",
-        &removal.join("catalog.sqlite3"),
+        &removal.join("Archive.lysarkiv"),
         Some(&shoot),
     )?))
 }

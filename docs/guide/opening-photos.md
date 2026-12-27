@@ -25,8 +25,8 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   as large as fits) on the main screen.
 - Opened without a photo or folder, the app **reopens where you left
   off**: the same view, source, filter,
-  selection and grid scroll. It keeps them next to the archive
-  (`ARCHIVE_PATH.session`) whenever they change and at quit, so a crash
+  selection and grid scroll. It keeps them inside the archive whenever
+  they change and at quit, so a crash
   still restores.
   - A folder or volume that is gone, offline or not responding gives
     way to **All Photos**, with a note on the status line. A collection or keyword
@@ -52,24 +52,15 @@ CR2 and CRW, Nikon NEF, Fujifilm RAF and Pentax PEF (see
   or to a holding folder on a share. **Delete Permanently…** requires a
   separate confirmation and cannot be undone. See [Culling](culling.md#deleting-rejected-photos).
   Your work lives in the
-  **archive**, a SQLite file: the photo index, culling, and every
+  **archive**, a `.lysarkiv` bundle: the photo index, culling, and every
   photo's develop settings and undo history. It defaults to
-  `~/Library/Application Support/Lysarkiv/catalog.sqlite3`; pass
-  **File > New Archive...** to try things in a throwaway one, or pass
-  `--catalog /tmp/try.sqlite3`. See [Archives](catalogs.md) for opening,
+  `~/Pictures/Lysarkiv.lysarkiv`; use **File > New Archive...** to try
+  things in a throwaway one, or pass `--catalog /tmp/try.lysarkiv`.
+  See [Archives](catalogs.md) for opening,
   switching, recent archives and the At Launch choice.
-- If you used the app under its old name, quit the old build before opening
-  Lysarkiv. On macOS, Lysarkiv moves the `Photo Workflow Lab` folder in
-  `~/Library/Application Support` to `Lysarkiv`, keeping its archives,
-  preferences, presets, LUTs and film packs together. If the new folder
-  already exists, it is used and the old folder is left alone. If the move
-  fails, the app keeps using the old folder and logs why. Thumbnails can be
-  rebuilt, and macOS may ask again for access to files and folders.
-- Thumbnails are cached in `~/Library/Caches/Lysarkiv/` (in
-  `ARCHIVE_PATH.cache/` with an explicit `--catalog`), never next to the
-  originals. Panel layout is kept in `ARCHIVE_PATH.layout`, the last
-  session in `ARCHIVE_PATH.session` and imported LUTs in
-  `ARCHIVE_PATH.luts/`.
+- Old `.sqlite3` archives stay where they are and are not converted.
+  Thumbnails, layout, the last session and imported LUTs now stay inside
+  each archive, not beside the originals.
 
 ### Importing photos
 

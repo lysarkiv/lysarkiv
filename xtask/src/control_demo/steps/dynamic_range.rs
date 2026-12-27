@@ -29,7 +29,7 @@ pub(super) fn run(
 pub(super) const DYNAMIC_RANGE_FIXTURE: &str = "fujifilm-x-pro2-iso500-compressed.raf";
 const DR100_COPY: &str = "x-pro2-dr100.raf";
 const DR200_COPY: &str = "x-pro2-dr200.raf";
-const DYNAMIC_RANGE_CATALOG: &str = "dynamic-range.sqlite3";
+const DYNAMIC_RANGE_CATALOG: &str = "dynamic-range.lysarkiv";
 
 /// Writes the dynamic range step's folder (#174): no committed fixture was
 /// shot at DR 200 % or 400 %, so it holds a copy of the X-Pro2 fixture and
@@ -59,7 +59,7 @@ pub(in crate::control_demo) fn seed_dynamic_range(
         .ok_or("the X-Pro2 fixture records no dynamic range setting")?;
     let dr200 = target.join(DR200_COPY);
     fs::write(&dr200, &bytes)?;
-    let mut edits = EditCatalog::open(&dir.join(DYNAMIC_RANGE_CATALOG))?;
+    let mut edits = EditCatalog::open(&seed_archive(&dir.join(DYNAMIC_RANGE_CATALOG))?)?;
     for path in [&plain, &dr200] {
         let photo = edits.photo_for_source(path)?;
         let mut settings = DevelopSettings {

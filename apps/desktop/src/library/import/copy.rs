@@ -107,11 +107,9 @@ impl Default for ImportSettings {
 }
 
 impl ImportSettings {
-    /// `<catalog>.import-settings`, beside the export's.
+    /// Archive-local import settings, beside the export settings.
     pub(super) fn path_for(catalog: &Path) -> PathBuf {
-        let mut name = catalog.file_name().unwrap_or_default().to_os_string();
-        name.push(".import-settings");
-        catalog.with_file_name(name)
+        crate::catalogs::bundle::setting(catalog, "import-settings")
     }
 
     /// The remembered choices; defaults where there are none.

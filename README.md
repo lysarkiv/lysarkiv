@@ -47,7 +47,7 @@ cd photo-workflow-lab
 
 # Open a folder in the grid, with a throwaway archive:
 cargo run --release --locked -p lysarkiv -- \
-  --catalog /tmp/try.sqlite3 fixtures/raw
+  --catalog /tmp/try.lysarkiv fixtures/raw
 
 # Or build a local app bundle and install it in ~/Applications:
 cargo xtask bundle-mac --install
@@ -56,8 +56,9 @@ cargo xtask bundle-mac --install
 The bundle uses the Lysarkiv icon, built from
 [`apps/desktop/assets/icon/lysarkiv.svg`](apps/desktop/assets/icon/lysarkiv.svg)
 when packaging. It is unsigned and for local use; launched from Finder it opens the
-grid (**File ▸ Import Photos…**, Shift-Cmd-I). Without `--catalog` the archive is
-`~/Library/Application Support/Lysarkiv/catalog.sqlite3`.
+grid (**File ▸ Import Photos…**, Shift-Cmd-I). The default archive is
+`~/Pictures/Lysarkiv.lysarkiv`. Finder shows each archive as one item;
+double-click it to open it in Lysarkiv.
 The bundle includes the offline guide (**Help ▸ Lysarkiv User Guide**).
 See [Development](docs/development.md) for tests, bundling and benchmarks.
 

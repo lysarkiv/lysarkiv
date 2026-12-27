@@ -175,9 +175,7 @@ impl CropPresets {
 
     /// Where the presets of the catalog at `catalog` are kept.
     pub fn path_for(catalog: &Path) -> PathBuf {
-        let mut name = catalog.file_name().unwrap_or_default().to_os_string();
-        name.push(".crop-presets");
-        catalog.with_file_name(name)
+        crate::catalogs::bundle::setting(catalog, "crop-presets")
     }
 
     /// The presets kept at `path`; none when it is missing or unreadable.

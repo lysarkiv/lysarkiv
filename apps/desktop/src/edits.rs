@@ -2,7 +2,7 @@
 //! persistence. The UI forwards control input here and renders whatever
 //! [`EditController::edit_parameters`] reports.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use catalog_sqlite::{EditCatalog, PhotoId};
 use develop_settings::{
@@ -1909,12 +1909,6 @@ fn lookup(id: &str) -> Result<&'static ControlSpec, SettingsError> {
     control(id).ok_or_else(|| SettingsError::UnknownControl(id.to_owned()))
 }
 
-/// The default catalog location for this platform, in the per-user data
-/// folder ([`develop_settings::presets::user_data_dir`]).
-pub fn default_catalog_path() -> Option<PathBuf> {
-    develop_settings::presets::user_data_dir().map(|data| data.join("catalog.sqlite3"))
-}
-
 pub(crate) fn sync_process_and_history(app: &crate::AppWindow, edits: &EditController) {
     app.set_process_version(process_number(edits.process_version()));
     crate::info_overlay::set_process(app, edits.photo_id(), edits.process_version().number());
@@ -1944,6 +1938,7 @@ mod tests {
     use develop_settings::{ControlId, DevelopSettings};
     use raw_loader::{AsShotDynamicRange, DynamicRangeMode};
     use std::fs;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     const EXPOSURE: &str = ControlId::EXPOSURE.as_str();

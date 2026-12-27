@@ -1321,6 +1321,9 @@ impl Live {
             Err(error) => return self.fail(error),
         };
         let preset = presets::Preset::capture(&entry.name, &source, &groups);
+        if let Err(error) = self.editor.luts.borrow().keep_for_preset(&preset, &store) {
+            return self.fail(error);
+        }
         if let Err(error) = store.save(&entry.group, &preset, true) {
             return self.fail(error);
         }

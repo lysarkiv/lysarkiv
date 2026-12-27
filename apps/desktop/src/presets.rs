@@ -9,8 +9,8 @@
 //!   step. In the Library it applies at 100 % to the selection as one
 //!   archive step, like a paste.
 //! - **Save** captures groups of the open photo's settings (in the
-//!   Library, the current photo's); its LUT is in the app-wide LUT store
-//!   (#368), so the preset works in any catalog.
+//!   Library, the current photo's); its LUT is copied to the shared LUT store
+//!   so the preset works in any archive.
 //! - **Rename, delete, import, export** work on the files; a preset that
 //!   cannot be read is listed with why and never rewritten.
 //! - **Import Presets…** (in [`import`], #175, #255) imports Lysarkiv,
@@ -21,7 +21,7 @@
 //! - A failure shows in the problem banner (#255), not only in the
 //!   status line and the log.
 //!
-//! The folder is the per-user data folder's (the default catalog's)
+//! The folder is the per-user data folder's
 //! unless `--presets-root` names another; without a window (tests,
 //! `--commands`) there is none until one is set, so nothing but the app
 //! ever writes to the user's presets.
@@ -48,10 +48,9 @@ use crate::edits::Change;
 use crate::library::LibraryController;
 use crate::{AppWindow, CompareState, Editor, LibraryState, LoupeState};
 
-/// The per-user data folder presets live in by default: the default
-/// catalog's folder (on macOS `~/Library/Application Support/Lysarkiv`).
+/// The per-user data folder presets live in by default, separate from archives.
 pub fn default_root() -> Option<PathBuf> {
-    crate::edits::default_catalog_path().and_then(|catalog| catalog.parent().map(Path::to_path_buf))
+    presets::user_data_dir()
 }
 
 /// The presets, as last listed, and the last preset applied in Develop.
@@ -623,7 +622,20 @@ impl Live {
         }
         self.editor.finish_crop();
         let (preset, lut_note) = match store.prepare_lut(&preset) {
-            LutOutcome::None | LutOutcome::Present => (preset, None),
+            LutOutcome::None => (preset, None),
+            LutOutcome::Present => {
+                let kept = self
+                    .editor
+                    .luts
+                    .borrow_mut()
+                    .keep_for_archive(&preset, &store);
+                match kept {
+                    Ok(true) => crate::lut::publish_rows(&self.app, &self.editor),
+                    Ok(false) => {}
+                    Err(error) => return self.fail(error),
+                }
+                (preset, None)
+            }
             LutOutcome::Missing { name } => (
                 preset.without_lut(),
                 Some(format!("; LUT “{name}” missing, so the rest was applied")),
@@ -741,6 +753,9 @@ impl Live {
         };
         let preset = Preset::capture(name, &source, &groups);
         let group = group.unwrap_or(DEFAULT_GROUP);
+        if let Err(error) = self.editor.luts.borrow().keep_for_preset(&preset, &store) {
+            return self.fail(error);
+        }
         if let Err(error) = store.save(group, &preset, replace) {
             return self.fail(error);
         }
@@ -915,13 +930,5 @@ mod tests {
         );
         assert!(parse_groups("tone,nope").is_err());
         assert!(parse_groups(" , ").is_err());
-    }
-
-    #[test]
-    fn the_default_root_is_the_default_catalogs_folder() {
-        if let (Some(root), Some(catalog)) = (default_root(), crate::edits::default_catalog_path())
-        {
-            assert_eq!(catalog.parent(), Some(root.as_path()));
-        }
     }
 }

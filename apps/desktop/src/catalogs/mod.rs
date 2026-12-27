@@ -2,7 +2,9 @@
 //! old decode threads and the closed process-wide write gate cannot leak
 //! into the next catalog.
 
+pub mod bundle;
 pub mod lock;
+pub(crate) mod open_event;
 pub mod preferences;
 
 use std::cell::RefCell;
@@ -21,42 +23,50 @@ use preferences::Preferences;
 mod tests;
 
 pub fn prepare(path: &Path, create: bool) -> Result<CatalogLock, String> {
+    bundle::validate(path)?;
     let created = if create {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|error| {
-                format!(
-                    "Cannot create {} (existing files are never replaced): {error}",
-                    path.display()
-                )
-            })?;
-        match file.metadata() {
-            Ok(created) => Some(created),
-            Err(error) => {
-                // Without its identity, remove the file create_new just made.
-                drop(file);
-                if let Err(remove) = std::fs::remove_file(path) {
-                    eprintln!("archive: could not remove {}: {remove}", path.display());
-                }
-                return Err(format!("Cannot create {}: {error}", path.display()));
-            }
-        }
+        std::fs::create_dir(path).map_err(|error| {
+            format!(
+                "Cannot create {} (existing items are never replaced): {error}",
+                path.display()
+            )
+        })?;
+        Some(
+            std::fs::symlink_metadata(path)
+                .map_err(|error| format!("Cannot check {}: {error}", path.display()))?,
+        )
     } else {
+        if !bundle::is_available(path) {
+            return Err(format!(
+                "Cannot open {}: the archive bundle or its database is missing.",
+                path.display()
+            ));
+        }
         None
     };
-    let result = open_prepared(path, create);
-    // A failed New must not leave an empty file that blocks a retry.
-    if result.is_err()
-        && let Some(created) = created
-    {
-        remove_created(path, &created);
+    let lock = match CatalogLock::acquire(path) {
+        Ok(lock) => lock,
+        Err(error) => {
+            if created.is_some()
+                && let Err(remove) = std::fs::remove_dir(path)
+                && remove.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("archive: could not remove {}: {remove}", path.display());
+            }
+            return Err(error);
+        }
+    };
+    if let Err(error) = open_prepared(&lock, create) {
+        // A failed New must not leave an empty bundle that blocks a retry.
+        if let Some(created) = created {
+            remove_created(&lock.path, &created);
+        }
+        return Err(error);
     }
-    result
+    Ok(lock)
 }
 
-/// Removes only the file this launch created, never one that replaced it.
+/// Removes only known entries in the bundle this launch created.
 fn remove_created(path: &Path, created: &std::fs::Metadata) {
     #[cfg(unix)]
     {
@@ -69,14 +79,37 @@ fn remove_created(path: &Path, created: &std::fs::Metadata) {
     }
     #[cfg(not(unix))]
     let _ = created;
-    if let Err(error) = std::fs::remove_file(path) {
+    for name in [
+        "archive.sqlite3",
+        "archive.sqlite3-wal",
+        "archive.sqlite3-shm",
+        bundle::LOCK,
+    ] {
+        if let Err(error) = std::fs::remove_file(path.join(name))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "archive: could not remove {}: {error}",
+                path.join(name).display()
+            );
+        }
+    }
+    for name in bundle::FOLDERS {
+        if let Err(error) = std::fs::remove_dir(path.join(name))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "archive: could not remove {}: {error}",
+                path.join(name).display()
+            );
+        }
+    }
+    if let Err(error) = std::fs::remove_dir(path) {
         eprintln!("archive: could not remove {}: {error}", path.display());
     }
 }
 
 /// True if `catalog` is the default catalog, under any path that names it.
-/// It then keeps the platform cache folder even when opened with --catalog,
-/// as a switch back to it does.
 pub fn is_default(catalog: &Path, default: Option<&Path>) -> bool {
     let canonical = |path: &Path| path.canonicalize().ok();
     default
@@ -84,16 +117,18 @@ pub fn is_default(catalog: &Path, default: Option<&Path>) -> bool {
         .is_some_and(|default| canonical(catalog) == Some(default))
 }
 
-fn open_prepared(path: &Path, create: bool) -> Result<CatalogLock, String> {
-    let lock = CatalogLock::acquire(path)?;
+fn open_prepared(lock: &CatalogLock, create: bool) -> Result<(), String> {
+    let path = &lock.path;
+    let database = bundle::database(path);
     if !create {
-        catalog_sqlite::check_catalog(&lock.path)
+        catalog_sqlite::check_catalog(&database)
             .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
     }
+    bundle::ensure_folders(path)?;
     // The usual migration runner owns backups and version checks.
-    catalog_sqlite::Library::open(&lock.path)
+    catalog_sqlite::Library::open(&database)
         .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
-    Ok(lock)
+    Ok(())
 }
 
 pub fn startup(
@@ -101,7 +136,8 @@ pub fn startup(
     default: Option<PathBuf>,
 ) -> Result<(PathBuf, Option<String>), String> {
     if let Some(path) = explicit {
-        return Ok((crate::data_migration::archive_path(path), None));
+        bundle::validate(&path)?;
+        return Ok((path, None));
     }
     let prefs = match Preferences::load() {
         Ok(prefs) => prefs,
@@ -117,7 +153,7 @@ pub fn startup(
     if !prefs.always_default
         && let Some(last) = prefs.last
     {
-        if last.is_file() {
+        if bundle::is_available(&last) {
             return Ok((last, None));
         }
         return Ok((
@@ -148,23 +184,26 @@ fn publish(app: &AppWindow) -> Result<(), String> {
     let entries: Vec<_> = prefs
         .recent
         .iter()
-        .map(|path| CatalogRecent {
-            label: format!(
-                "{} — {}{}",
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy(),
-                path.parent().unwrap_or(path).display(),
-                if path.is_file() {
-                    ""
-                } else {
-                    " (missing — disk disconnected?)"
-                }
-            )
-            .into(),
-            path: path.to_string_lossy().into_owned().into(),
-            params: json!({"path": path}).to_string().into(),
-            available: path.is_file(),
+        .map(|path| {
+            let available = bundle::is_available(path);
+            CatalogRecent {
+                label: format!(
+                    "{} — {}{}",
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy(),
+                    path.parent().unwrap_or(path).display(),
+                    if available {
+                        ""
+                    } else {
+                        " (missing — disk disconnected?)"
+                    }
+                )
+                .into(),
+                path: path.to_string_lossy().into_owned().into(),
+                params: json!({"path": path}).to_string().into(),
+                available,
+            }
         })
         .collect();
     let state = app.global::<CatalogState>();
@@ -235,7 +274,10 @@ pub fn install(
             }
         },
     );
-    let current = editor.catalog_path.clone();
+    let current = editor
+        .catalog_path
+        .as_deref()
+        .map(|path| bundle::containing(path).unwrap_or(path).to_owned());
     if let Some(path) = &current {
         let state = app.global::<CatalogState>();
         state.set_path(path.to_string_lossy().into_owned().into());
@@ -290,22 +332,27 @@ pub fn install(
                 crate::library::picker::run(
                     &app,
                     report(app.as_weak(), async move {
+                        let parent = current.as_deref().and_then(Path::parent);
                         let chosen = match path {
                             Some(path) => Some(path),
-                            None if create => crate::library::picker::pick_new_catalog().await?,
-                            None => crate::library::picker::pick_catalog().await?,
+                            None if create => {
+                                crate::library::picker::pick_new_catalog(parent).await?
+                            }
+                            None => crate::library::picker::pick_catalog(parent).await?,
                         };
                         let Some(mut path) = chosen else {
                             return Ok(());
                         };
                         if create && path.extension().is_none() {
-                            path.set_extension("sqlite3");
+                            path.set_extension(bundle::EXTENSION);
                         }
-                        if path
-                            .canonicalize()
-                            .ok()
-                            .as_ref()
-                            .is_some_and(|path| Some(path) == current.as_ref())
+                        bundle::validate(&path)?;
+                        if !create
+                            && path
+                                .canonicalize()
+                                .ok()
+                                .as_ref()
+                                .is_some_and(|path| Some(path) == current.as_ref())
                         {
                             return Ok(());
                         }
@@ -408,7 +455,7 @@ pub fn install(
         CommandSpec::new("catalog.missing", "Missing Archives…", "Explain where missing recent archives were.").menu("File"),
         || true,
         move |_, _| {
-            let missing: Vec<_> = Preferences::load()?.recent.into_iter().filter(|path| !path.is_file()).map(|path| path.display().to_string()).collect();
+            let missing: Vec<_> = Preferences::load()?.recent.into_iter().filter(|path| !bundle::is_available(path)).map(|path| path.display().to_string()).collect();
             if let Some(app) = weak.upgrade() {
                 crate::help::show_problem(&app, &format!("Missing archives (their disks may be disconnected): {}. Reconnect the disk, then use Open Archive…. Nothing was moved or deleted.", missing.join("; ")));
             }

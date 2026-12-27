@@ -85,7 +85,7 @@ ProRAW; cameras outside the reviewed fixtures open with a
 \"Camera not validated\" note, and files that cannot be developed (Sigma
 X3F, film-scanner NEFs, Canon sRAW) say why. When no path is given, the app
 reopens where the last session left off (the view, the source and its
-filter, the selection and the grid's scroll, kept in ARCHIVE_PATH.session);
+filter, the selection and the grid's scroll, kept inside the archive);
 Lysarkiv > Settings… > At Launch > Show the import screen opens File > Import Photos…
 instead. A source that is gone or offline gives way to All Photos. Without a
 session, a source-checkout run on the default archive, without --catalog,
@@ -206,7 +206,7 @@ or hide the Info panel, the photo's read-only metadata: beside the grid
 (hidden at first), or the Loupe's side panel. In the Loupe and Develop, I
 (View > Info Overlay) cycles a few lines of it over the photo: Off, Info 1,
 Info 2, chosen in Settings > Info Overlay. The grid, Compare, the Loupe and Develop each remember their own
-panels, in ARCHIVE_PATH.layout. Lysarkiv > Settings… (Cmd-,) keeps
+panels inside the archive. Lysarkiv > Settings… (Cmd-,) keeps
 Appearance, Larger Text, At Launch and the Info Overlay app-wide in Application Support's
 Lysarkiv/preferences file.
 
@@ -219,14 +219,13 @@ the same archive; crash locks are released automatically. Settings > At Launch
 chooses the last archive (default) or always the default; a missing last archive
 falls back to the default with a note. --catalog overrides that choice.
 
-The archive holds your photo index and every photo's develop settings and undo
-history. ARCHIVE_PATH defaults to the platform data directory (on macOS
-~/Library/Application Support/Lysarkiv/catalog.sqlite3), with
-thumbnails in the platform cache directory (~/Library/Caches/Lysarkiv/);
-an explicit ARCHIVE_PATH keeps them in ARCHIVE_PATH.cache/.
+The archive is a .lysarkiv bundle. It holds your photo index, edits, undo
+history, previews, thumbnails, LUTs and archive settings, not your photos.
+ARCHIVE_PATH defaults to ~/Pictures/Lysarkiv.lysarkiv. Older .sqlite3
+archives stay where they are and are not opened or converted.
 Develop presets are per user, shared by every archive: DIR/Presets, one
-JSON file per preset in group folders, with their LUTs in DIR/Preset LUTs.
-DIR is the platform data directory above (the default archive's folder)
+JSON file per preset in group folders, with their LUTs in DIR/LUTs.
+DIR is the platform app data directory (on macOS ~/Library/Application Support/Lysarkiv)
 unless --presets-root DIR names another.
 
 Click the photo to zoom to 100 % at that pixel and click again for Fit; drag
@@ -337,50 +336,49 @@ fn run() -> Result<(), Box<dyn Error>> {
         return print_commands();
     }
     #[cfg(target_os = "macos")]
-    let migration_note = data_migration::migrate(launch::running_from_app_bundle())?;
-    #[cfg(not(target_os = "macos"))]
-    let migration_note = None;
-    let default_catalog = edits::default_catalog_path();
-    let (catalog_path, launch_note) =
-        catalogs::startup(options.catalog_path.clone(), default_catalog.clone())?;
-    let launch_note = match (migration_note, launch_note) {
-        (Some(first), Some(second)) => Some(format!("{first}\n\n{second}")),
-        (first, second) => first.or(second),
-    };
-    if let Some(parent) = catalog_path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let catalog_lock = catalogs::prepare(&catalog_path, !catalog_path.exists())?;
-    let catalog_path = catalog_lock.path.clone();
-    // A restart always passes --catalog, so match the default by path:
-    // switching back to it keeps its platform cache folder.
-    let use_default_cache = catalogs::is_default(&catalog_path, default_catalog.as_deref());
-    let start = match options.raw_path {
-        Some(path) if path.is_dir() => Start::Folder(path),
-        Some(path) => Start::Photo(path),
-        None => Start::Resume(if use_default_cache && options.catalog_path.is_none() {
-            launch::default_raw_path(launch::running_from_app_bundle())
-        } else {
-            None
-        }),
-    };
-    let library_paths = library::library_paths(
-        (!use_default_cache).then_some(catalog_path.as_path()),
-        default_catalog,
-    );
+    data_migration::migrate(launch::running_from_app_bundle());
     let control_dir = control::requested_dir(
         options.control_dir,
         std::env::var_os(control::VARIABLE).or_else(|| std::env::var_os("PHOTO_WORKFLOW_CONTROL")),
         launch::running_from_app_bundle(),
     )?;
+    let window_session =
+        window_session::enabled(control_dir.is_some()).then(window_session::WindowSession::load);
+    if let Some(window_session) = &window_session {
+        slint_render_bridge::select_wgpu_backend_with_attributes(window_session.attributes())?;
+    } else {
+        slint_render_bridge::select_wgpu_backend()?;
+    }
+    let native_archive = catalogs::open_event::startup(
+        launch::running_from_app_bundle()
+            && options.catalog_path.is_none()
+            && options.raw_path.is_none(),
+    )?;
+    let default = catalogs::bundle::default_path();
+    let explicit = native_archive.clone().or(options.catalog_path);
+    let (archive, launch_note) = catalogs::startup(explicit.clone(), default.clone())?;
+    if let Some(parent) = archive.parent().filter(|path| !path.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let create = native_archive.is_none() && !archive.try_exists()?;
+    let catalog_lock = catalogs::prepare(&archive, create)?;
+    let archive = &catalog_lock.path;
+    let start = match options.raw_path {
+        Some(path) if path.is_dir() => Start::Folder(path),
+        Some(path) => Start::Photo(path),
+        None => Start::Resume(
+            if explicit.is_none() && catalogs::is_default(archive, default.as_deref()) {
+                launch::default_raw_path(launch::running_from_app_bundle())
+            } else {
+                None
+            },
+        ),
+    };
     let presets_root = options.presets_root.or_else(presets::default_root);
     let result = run_window(
         start,
-        Some(catalog_path),
-        library_paths,
+        archive,
+        window_session,
         control_dir.clone(),
         presets_root.clone(),
         launch_note,
@@ -494,22 +492,14 @@ enum Start {
 /// [`Editor::open_photo`].
 fn run_window(
     start: Start,
-    catalog_path: Option<PathBuf>,
-    library_paths: Option<library::LibraryPaths>,
+    archive: &Path,
+    window_session: Option<window_session::WindowSession>,
     control_dir: Option<PathBuf>,
     presets_root: Option<PathBuf>,
     launch_note: Option<String>,
 ) -> Result<Option<catalogs::lock::CatalogLock>, Box<dyn Error>> {
-    if let Some(catalog_path) = &catalog_path {
-        eprintln!("archive: {}", catalog_path.display());
-    }
-    let window_session =
-        window_session::enabled(control_dir.is_some()).then(window_session::WindowSession::load);
-    if let Some(window_session) = &window_session {
-        slint_render_bridge::select_wgpu_backend_with_attributes(window_session.attributes())?;
-    } else {
-        slint_render_bridge::select_wgpu_backend()?;
-    }
+    eprintln!("archive: {}", archive.display());
+    let library_paths = library::LibraryPaths::for_bundle(archive);
     let app = AppWindow::new()?;
     if let Some(size) = window_session.as_ref().and_then(|window| window.size()) {
         app.window().set_size(size);
@@ -522,7 +512,7 @@ fn run_window(
     motion::sync_appearance(&app);
     window_session::follow_events(&app, window_session.as_ref());
 
-    let editor = Rc::new(Editor::new(&app, catalog_path));
+    let editor = Rc::new(Editor::new(&app, Some(library_paths.catalog.clone())));
     editor.set_data_root(presets_root.as_deref());
     app.set_controls(editor.controls.clone().into());
     editor.sync_ui(&app);
@@ -534,7 +524,7 @@ fn run_window(
 
     let library = Rc::new(RefCell::new(LibraryController::new(
         &app,
-        library_paths,
+        Some(library_paths),
         std::sync::Arc::new(library::volumes::DesktopMounts),
     )));
     let installed = install_library(&app, &library, &editor);
@@ -581,6 +571,7 @@ fn run_window(
         help::show_problem(&app, &note);
     }
     quit_event::install(&app);
+    catalogs::open_event::connect(&app, &editor.commands);
     app.show()?;
     slint::run_event_loop()?;
     // A Dock Quit or logout still waiting (the window closed) may go on.
@@ -686,7 +677,7 @@ pub struct Editor {
     profiles_listener: RefCell<Option<Box<dyn Fn()>>>,
     /// Every user action, for menus, keys and the control channel (#32).
     pub commands: Rc<commands::Registry>,
-    /// The app-wide LUT store and the LUTs panel (#81, #368).
+    /// The archive's LUT store and the LUTs panel (#81, #368).
     pub luts: RefCell<lut::LutLibrary>,
     pub films: RefCell<film::store::FilmStore>,
     /// The Film panel's previews of the open photo on each stock (#481).
@@ -1134,7 +1125,7 @@ impl Editor {
     }
 
     /// Uses the per-user data folder `root` (or none, as in `--commands`)
-    /// for presets, LUTs, and film packs.
+    /// for presets, profiles, and film packs.
     pub fn set_data_root(&self, root: Option<&Path>) {
         self.presets.borrow_mut().set_root(root);
         self.luts.borrow_mut().set_root(root);
@@ -1525,20 +1516,20 @@ mod tests {
     fn cli_accepts_a_catalog_path_in_either_form_and_position() {
         let expected = Some(LaunchOptions {
             raw_path: Some(PathBuf::from("photo.pef")),
-            catalog_path: Some(PathBuf::from("/tmp/edits.sqlite3")),
+            catalog_path: Some(PathBuf::from("/tmp/edits.lysarkiv")),
             list_commands: false,
             control_dir: None,
             presets_root: None,
         });
         assert_eq!(
-            options(&["--catalog", "/tmp/edits.sqlite3", "photo.pef"]).expect("before"),
+            options(&["--catalog", "/tmp/edits.lysarkiv", "photo.pef"]).expect("before"),
             expected
         );
         assert_eq!(
-            options(&["photo.pef", "--catalog=/tmp/edits.sqlite3"]).expect("after"),
+            options(&["photo.pef", "--catalog=/tmp/edits.lysarkiv"]).expect("after"),
             expected
         );
-        let default_raw = options(&["--catalog", "c.sqlite3"])
+        let default_raw = options(&["--catalog", "c.lysarkiv"])
             .expect("catalog only")
             .expect("options");
         assert_eq!(default_raw.raw_path, None);

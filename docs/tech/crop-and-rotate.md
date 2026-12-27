@@ -188,7 +188,7 @@ keep their typed label but compare by proportion in either orientation,
 since every preset applies in the crop's own orientation and X turns it. A
 typed ratio equal to a built-in one is that built-in. Saved ratios are an
 app preference, not a develop setting: the desktop keeps up to 12, one
-label per line, in `<archive>.crop-presets` next to the archive. When the
+label per line, in `settings/crop-presets` inside the archive. When the
 tool opens on a crop that matches no built-in, the first saved ratio it has
 becomes the shown preset. Stored crops stay normalised rectangles, so the
 settings schema is unchanged. The panel's ratio field (Aspect ▸ Custom…) and the commands

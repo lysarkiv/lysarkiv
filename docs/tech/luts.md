@@ -20,16 +20,14 @@ cover each, plus every truncation of a small file and 4000 seeded
 random corruptions of it. Inputs outside the domain are clamped to it,
 and the output to `[0, 1]`.
 
-**Import, not reference: one store for the app (#368).** LUTs live in
-one folder for the whole app, `LUTs` beside `Presets` and `Profiles` in
-the per-user data folder (`develop_settings::luts::LutStore`), as ordinary
+**Import, not reference.** The LUTs panel uses the `luts/` folder in the
+open archive (`develop_settings::luts::LutStore`), as ordinary
 `<name>.cube` files, or `<folder>/<name>.cube` for one level of folders.
-Every archive uses the same store. Photos and presets reference a LUT by
+Photos and presets reference a LUT by
 its fingerprint (the SHA-256 of its file) and keep its name for display,
 so moving or deleting the original breaks nothing, importing the same
 file twice is one LUT, and renaming or moving a LUT in the store keeps
-every look that uses it (stored names follow; an archive closed during a
-rename catches up when it opens). A hidden `.index.json` caches each
+every look that uses it. A hidden `.index.json` caches each
 file's fingerprint by size and time, with the input encoding it was
 imported with. Tables are parsed once and interned for the process
 (`&'static Lut3d`, at most 256 MiB, as `EditParameters` is `Copy`); a
@@ -41,21 +39,10 @@ back. The render key carries the missing flag, so thumbnails redraw when
 the file is back. No LUT is bundled or committed: tests and the control
 demo generate theirs.
 
-Before #368 each archive had its own library, `<archive>.luts/` of
-`<sha256>.cube` files with a `luts.json` of names, and presets kept their
-LUTs in a `Preset LUTs` shelf. Opening an archive (and the presets folder)
-moves such a folder into the store (`LutStore::migrate_library`): a file
-leaves the old folder only once its copy is on the disk and hashes to the
-same fingerprint. A file that fails stays where it was and is reported
-(`ui.inspect`'s `luts_store.migration`); a later run tries again, and a
-store file of the same name but different content gets the next free name
-("Name 2") rather than being overwritten. A copy is written under a
-hidden name of its own, checked, and then linked into its free name; the
-link fails if a file already has that name, say one another copy of the
-app put there a moment earlier, and the copy tries the next name. Nothing
-but that hidden file is ever deleted. While a file is still in the old
-folder because its copy failed, photos and presets that use it keep
-finding it there. The old folder is removed once it is empty.
+Shared presets keep a copy of their LUTs in `LUTs/` beside `Presets/` in
+the per-user data folder. Applying a preset keeps a copy in the open
+archive. The old `Preset LUTs` shelf is still moved into the shared store,
+but LUTs attached to old `.sqlite3` archives are left alone.
 
 **Where it applies.** The final pass is
 

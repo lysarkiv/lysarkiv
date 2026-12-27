@@ -32,7 +32,7 @@ pub(super) fn run(
 }
 
 /// The Lightroom reference step's catalog (#185).
-const REFERENCE_CATALOG: &str = "lightroom-reference.sqlite3";
+const REFERENCE_CATALOG: &str = "lightroom-reference.lysarkiv";
 
 /// A folder for the Lightroom reference step (#185): the X-Pro2's RAF as
 /// `ferry.raf` and the K10D's PEF as `forest.pef`, and beside it a

@@ -185,7 +185,30 @@ fn info_plist(info: &BundleInfo) -> String {
             xml_escape(&value)
         ));
     }
-    plist.push_str("\t<key>NSHighResolutionCapable</key>\n\t<true/>\n</dict>\n</plist>\n");
+    plist.push_str(
+        "\t<key>CFBundleDocumentTypes</key>
+\t<array><dict>
+\t\t<key>CFBundleTypeName</key><string>Lysarkiv Archive</string>
+\t\t<key>CFBundleTypeRole</key><string>Editor</string>
+\t\t<key>LSHandlerRank</key><string>Owner</string>
+\t\t<key>LSItemContentTypes</key><array><string>io.github.lysarkiv.archive</string></array>
+\t\t<key>LSTypeIsPackage</key><true/>
+\t</dict></array>
+\t<key>UTExportedTypeDeclarations</key>
+\t<array><dict>
+\t\t<key>UTTypeIdentifier</key><string>io.github.lysarkiv.archive</string>
+\t\t<key>UTTypeDescription</key><string>Lysarkiv Archive</string>
+\t\t<key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>
+\t\t<key>UTTypeTagSpecification</key><dict>
+\t\t\t<key>public.filename-extension</key><array><string>lysarkiv</string></array>
+\t\t</dict>
+\t</dict></array>
+\t<key>NSHighResolutionCapable</key>
+\t<true/>
+</dict>
+</plist>
+",
+    );
     plist
 }
 
@@ -263,6 +286,22 @@ mod tests {
             assert!(plist.contains(expected), "missing {expected}\n{plist}");
         }
         assert!(plist.ends_with("</dict>\n</plist>\n"));
+    }
+
+    #[test]
+    fn macos_opens_lysarkiv_packages_as_documents() {
+        let plist = info_plist(&BundleInfo {
+            version: "0.1.0",
+            git_hash: "abc",
+        });
+        for expected in [
+            "<key>LSItemContentTypes</key><array><string>io.github.lysarkiv.archive</string></array>",
+            "<key>UTTypeIdentifier</key><string>io.github.lysarkiv.archive</string>",
+            "<key>UTTypeConformsTo</key><array><string>com.apple.package</string></array>",
+            "<key>public.filename-extension</key><array><string>lysarkiv</string></array>",
+        ] {
+            assert!(plist.contains(expected), "missing {expected}");
+        }
     }
 
     #[test]

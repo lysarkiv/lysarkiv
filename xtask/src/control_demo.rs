@@ -496,6 +496,7 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
         fs::remove_dir_all(&dir)?;
     }
     fs::create_dir_all(&dir)?;
+    fs::create_dir(dir.join("Archives"))?;
     let export = dir.join("export");
     fs::create_dir_all(&export)?;
     // The camera profiles every launch reads (#254): the demo's own.
@@ -511,7 +512,10 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
     };
     // The fixtures' last photo was edited under process 2 (#140).
     let outdated = if options.folder.is_none() {
-        Some(steps::seed_outdated(&folder, &dir.join("catalog.sqlite3"))?)
+        Some(steps::seed_outdated(
+            &folder,
+            &steps::seed_archive(&dir.join(steps::PRIMARY_ARCHIVE))?,
+        )?)
     } else {
         None
     };
