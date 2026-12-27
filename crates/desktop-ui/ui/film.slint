@@ -107,8 +107,8 @@ component FilmSliderRow inherits VerticalLayout {
     in property <bool> enabled;
     property <float> drag-value: root.control.value;
     changed control => { root.drag-value = root.control.value; }
-    function set(value: float) {
-        Commands.run("develop.film.set", "{\"" + root.control.id + "\":" + (round(value * 100) / 100) + "}");
+    function set(value: float, live: bool) {
+        Commands.run("develop.film.set", "{\"" + root.control.id + "\":" + (round(value * 100) / 100) + (live ? ",\"live\":true}" : "}"));
     }
     HorizontalLayout {
         Text { text: root.control.label; color: root.enabled ? Palette.text : Palette.muted; font-size: Metrics.font-body; }
@@ -128,9 +128,10 @@ component FilmSliderRow inherits VerticalLayout {
         default-value: root.control.default-value;
         value: root.drag-value;
         step: root.control.unit == " EV" ? 0.05 : 1;
-        changed(value) => { root.drag-value = value; }
-        released => { root.set(root.drag-value); root.drag-value = root.control.value; }
-        reset => { root.set(root.control.default-value); root.drag-value = root.control.value; }
+        // Each step shows on the photo at once; the release records one step.
+        changed(value) => { root.drag-value = value; root.set(value, true); }
+        released => { root.set(root.drag-value, false); root.drag-value = root.control.value; }
+        reset => { root.set(root.control.default-value, false); root.drag-value = root.control.value; }
     }
     if root.control.id == "print_exposure_ev" && root.control.adjustable: OptionNote {
         text: "More print exposure gives a darker print, as in a darkroom.";

@@ -111,7 +111,9 @@ folder, `film.file.add {path}` for a profile or paired table, and
 listed `sha256` to `develop.film.stock`, `develop.film.paper` or
 `develop.film.table`; `develop.film.paper {sha256:"scan"}` scans without
 paper. `develop.film.set` takes named controls (for example
-`{exposure_ev:0.5, grain_amount:85}`); `develop.film.enable {enabled:false}`
+`{exposure_ev:0.5, grain_amount:85}`) as one undo step; with `live:true` it
+shows them on the photo without a step, as a slider drag does, until the
+next call without it. `develop.film.enable {enabled:false}`
 turns off the look without removing it. `film.look`, `film.status` and
 `film.message` show the result.
 
