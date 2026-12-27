@@ -681,7 +681,7 @@ pub struct Editor {
     pub luts: RefCell<lut::LutLibrary>,
     pub films: RefCell<film::store::FilmStore>,
     /// The Film panel's previews of the open photo on each stock (#481).
-    pub film_previews: film::previews::Previews,
+    pub(crate) film_browser: RefCell<film::browser::Browser>,
     /// The app-wide camera profile store and Settings › Profiles (#368).
     pub profiles: RefCell<camera_profile::store::ProfileSettings>,
     /// Import from Lightroom / Camera Raw…'s review while it is open
@@ -752,7 +752,7 @@ impl Editor {
             commands: commands::registry(),
             luts: RefCell::new(lut::LutLibrary::new(catalog_path_for_luts.as_deref())),
             films: RefCell::default(),
-            film_previews: Default::default(),
+            film_browser: Default::default(),
             profiles: RefCell::default(),
             migrate: RefCell::default(),
             presets: RefCell::new(presets::PresetController::default()),
@@ -1133,7 +1133,6 @@ impl Editor {
         self.profiles.borrow_mut().set_root(root);
         *self.films.borrow_mut() = root.map(film::store::FilmStore::in_dir).unwrap_or_default();
         film_stage::use_store(&self.films.borrow());
-        self.film_previews.store_changed();
         if let Some(app) = self.app.upgrade() {
             camera_profile::store::publish(&app, self);
             film::publish(&app, self);
@@ -1148,12 +1147,9 @@ impl Editor {
         self.publish_grading(app, &edits.document().live().adjustments);
         develop::panel::sync_vignette(app, &edits);
         lut::sync(app, &edits, &self.luts.borrow());
-        film::sync(
-            app,
-            &self.films.borrow(),
-            edits.document().live().adjustments.film.as_ref(),
-        );
-        self.film_previews.kick();
+        film::sync(app, &self.films.borrow(), edits.panel_film());
+        app.global::<FilmBrowserState>()
+            .set_previewing(edits.previewing_film_stock());
         let embedded = self
             .develop
             .dng_rendering()

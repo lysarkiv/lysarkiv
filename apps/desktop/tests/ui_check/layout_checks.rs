@@ -159,8 +159,8 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
             .expect("open every section");
         let headings: Vec<String> = edits::panel_headings()
             .into_iter()
+            .take(crate::develop::panel_layout::sections().len() + 1)
             .map(|heading| heading.id)
-            .take_while(|id| id != edits::FILM_PREVIEWS)
             .collect();
         for id in &headings {
             scroll_panel_home(&mut ui);

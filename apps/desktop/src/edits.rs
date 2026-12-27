@@ -515,7 +515,6 @@ pub const PRESETS_HEADING: &str = "presets";
 /// (#81) are its rows (#437), and ui/adjustments.slint adds the list.
 pub const LUTS_HEADING: &str = "luts";
 pub const FILM_HEADING: &str = "film";
-pub const FILM_PREVIEWS: &str = "film_previews";
 /// The Profile section's heading id (#254), after Calibration.
 pub const PROFILE_HEADING: &str = "profile";
 
@@ -551,10 +550,6 @@ pub fn panel_headings() -> Vec<PanelHeading> {
         PanelHeading {
             id: FILM_HEADING.to_owned(),
             label: "Film",
-        },
-        PanelHeading {
-            id: FILM_PREVIEWS.to_owned(),
-            label: "Film previews",
         },
     ]);
     headings.extend(DISCLOSURES.iter().map(|disclosure| PanelHeading {
@@ -682,6 +677,7 @@ pub struct PhotoWhiteBalance {
 enum LookPreview {
     Preset,
     Lut,
+    Film,
 }
 
 pub struct EditController {
@@ -691,7 +687,7 @@ pub struct EditController {
     catalog_writing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     write_refused: bool,
     photo_white_balance: Option<PhotoWhiteBalance>,
-    /// A LUT or preset preview (including a preset Amount drag).
+    /// A Film, LUT or preset preview (including a preset Amount drag).
     /// Other edits drop it first so they never commit the preview.
     look_preview: Option<LookPreview>,
     /// The live preview is the white balance under the pointer while
@@ -1250,6 +1246,46 @@ impl EditController {
         }
     }
 
+    pub(crate) fn preview_film_stock(&mut self, film: develop_settings::film::FilmLook) -> Change {
+        if self.edits_paused() {
+            return self.refuse_import_edit();
+        }
+        let before = self.document.live().clone();
+        self.document.cancel_preview();
+        self.document.preview_film(Some(film));
+        self.white_balance_preview = false;
+        self.look_preview = self
+            .document
+            .has_uncommitted_preview()
+            .then_some(LookPreview::Film);
+        if *self.document.live() == before {
+            Change::None
+        } else {
+            Change::Preview
+        }
+    }
+
+    pub(crate) fn previewing_film_stock(&self) -> bool {
+        self.look_preview == Some(LookPreview::Film)
+    }
+
+    pub(crate) fn end_film_stock_preview(&mut self) -> Change {
+        if self.previewing_film_stock() && self.drop_preset_preview() {
+            Change::Preview
+        } else {
+            Change::None
+        }
+    }
+
+    pub(crate) fn panel_film(&self) -> Option<&develop_settings::film::FilmLook> {
+        let settings = if self.previewing_film_stock() {
+            self.document.committed()
+        } else {
+            self.document.live()
+        };
+        settings.adjustments.film.as_ref()
+    }
+
     /// The camera profile (#254); default for none.
     pub fn profile(&self) -> &develop_settings::ProfileAdjustments {
         &self.document.live().adjustments.profile
@@ -1755,20 +1791,23 @@ impl EditController {
 
     /// Whether the live preview is a preset's (#188) or a LUT's (#368).
     pub const fn previewing_preset(&self) -> bool {
-        self.look_preview.is_some()
+        matches!(
+            self.look_preview,
+            Some(LookPreview::Preset | LookPreview::Lut)
+        )
     }
 
     /// Ends a preset's preview, back to the committed settings; any other
     /// preview stays.
     pub fn end_preset_preview(&mut self) -> Change {
-        if self.drop_preset_preview() {
+        if !self.previewing_film_stock() && self.drop_preset_preview() {
             Change::Preview
         } else {
             Change::None
         }
     }
 
-    /// Drops a preset's preview, or a held white balance preview (#381),
+    /// Drops a look preview, or a held white balance preview (#381),
     /// before another edit, so that edit never commits it; whether there
     /// was one.
     fn drop_preset_preview(&mut self) -> bool {
@@ -2014,7 +2053,6 @@ mod tests {
                 ("profile", "Profile"),
                 ("film", "Film"),
                 // The disclosures (#172, #189): no heading rows.
-                ("film_previews", "Film previews"),
                 ("presence_detail", "Presence Detail"),
                 ("lens_vignetting", "Lens Vignetting"),
                 ("lens_defringe", "Lens Defringe"),

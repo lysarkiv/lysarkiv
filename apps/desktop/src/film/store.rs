@@ -48,6 +48,12 @@ pub enum Choice {
     Table,
 }
 
+pub(super) struct BrowserStock {
+    pub id: String,
+    pub data: FilmData,
+    pub note: String,
+}
+
 fn sort_choices(entries: &mut Vec<FilmData>) {
     entries.sort_by(|a, b| {
         a.name
@@ -342,31 +348,42 @@ impl FilmStore {
         entries
     }
 
-    pub(super) fn stock_groups(&self) -> [(&'static str, Vec<FilmData>); 3] {
-        let mut groups = [
-            ("Colour negative", Vec::new()),
-            ("B&W negative", Vec::new()),
-            ("Slide", Vec::new()),
-        ];
-        for entry in self.read().values().flat_map(|pack| &pack.entries) {
-            let Kind::Profile(info) = &entry.kind else {
-                continue;
-            };
-            if pack::is_stock(info) {
-                let group = if !pack::can_print(info) {
-                    2
-                } else if info.channel_model == ChannelModel::Bw {
-                    1
-                } else {
-                    0
-                };
-                groups[group].1.push(entry.data.clone());
-            }
-        }
-        for (_, entries) in &mut groups {
-            sort_choices(entries);
-        }
-        groups
+    pub(super) fn browser_groups(&self) -> Vec<super::browser::PackGroup> {
+        let packs = self.read();
+        packs
+            .iter()
+            .map(|(id, pack)| {
+                let entries: BTreeMap<_, _> = pack
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.path.as_str(), entry))
+                    .collect();
+                let stocks = pack
+                    .sources
+                    .files
+                    .iter()
+                    .filter_map(|source| {
+                        let entry = entries.get(source.path.as_str())?;
+                        let Kind::Profile(info) = &entry.kind else {
+                            return None;
+                        };
+                        pack::is_stock(info).then(|| BrowserStock {
+                            id: format!("{}/{}", pack.manifest.id, info.stock),
+                            data: entry.data.clone(),
+                            note: usual_paper(&packs, pack, info).map_or_else(
+                                || "Scanned".to_owned(),
+                                |paper| paper.data.name.clone(),
+                            ),
+                        })
+                    })
+                    .collect();
+                super::browser::PackGroup {
+                    id: format!("pack:{id}"),
+                    name: pack.manifest.name.clone(),
+                    stocks,
+                }
+            })
+            .collect()
     }
 
     pub(super) fn missing<'a>(&'a self, look: &'a FilmLook) -> impl Iterator<Item = &'a FilmData> {
@@ -436,20 +453,7 @@ impl FilmStore {
         }).or_else(|| pack.entries.iter().find(|entry| Choice::Table.matches(&entry.kind)))
             .or_else(|| packs.values().flat_map(|pack| &pack.entries).find(|entry| Choice::Table.matches(&entry.kind)))
             .ok_or("Install a spectral table before choosing a film stock.")?;
-        let paper = if pack::can_print(info) {
-            let target = info
-                .target_print
-                .as_deref()
-                .or((info.stock == "kodak_doublex").then_some("kodak_2302"));
-            pack.entries
-                .iter()
-                .chain(packs.values().flat_map(|pack| &pack.entries))
-                .find(|entry| {
-                    paper_for(info, entry).is_some_and(|paper| Some(paper.stock.as_str()) == target)
-                })
-        } else {
-            None
-        };
+        let paper = usual_paper(&packs, pack, info);
         let mut look = FilmLook::new(stock.data.clone(), None, table.data.clone());
         look.presets = pack.presets.clone();
         let paper = paper.map(|entry| entry.data.sha256.clone());
@@ -546,6 +550,26 @@ impl FilmStore {
         }
         super::solve::neutral(self, look, paper, preset, illuminant, base)
     }
+}
+
+fn usual_paper<'a>(
+    packs: &'a BTreeMap<String, Pack>,
+    pack: &'a Pack,
+    info: &ProfileInfo,
+) -> Option<&'a Entry> {
+    if !pack::can_print(info) {
+        return None;
+    }
+    let target = info
+        .target_print
+        .as_deref()
+        .or((info.stock == "kodak_doublex").then_some("kodak_2302"));
+    pack.entries
+        .iter()
+        .chain(packs.values().flat_map(|pack| &pack.entries))
+        .find(|entry| {
+            paper_for(info, entry).is_some_and(|paper| Some(paper.stock.as_str()) == target)
+        })
 }
 
 fn paper_for<'a>(stock: &ProfileInfo, entry: &'a Entry) -> Option<&'a ProfileInfo> {

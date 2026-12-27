@@ -262,7 +262,7 @@ blur and coupler approximations (not precision), the worst pixel is ΔE00
 | Render only the visible pixels while dragging | Already ours | Our viewport renders visible tiles from the develop pyramid. The film stage just has to work per tile (section 4). |
 | Speed-up tables for the enlarger and scanner (17³) | Maybe, measure first | spektrafilm has them too (`use_enlarger_lut`, `use_scanner_lut`). On the GPU the full spectral maths per pixel may already be fast enough; adopt only if our own benchmark shows a gain. |
 | Bake the whole colour part into one 3D LUT for previews | Only partly | The DIR couplers' spatial spread sits between two per-pixel steps, so the colour part is not a single function of the pixel (section 4). Two tables (before and after the couplers' blur) would work; one table only with coupler diffusion off. |
-| Stock previews: the current photo on every stock | Yes, in the Film panel | Small images through the preview service; cache each stock's plan. |
+| Stock previews on the current photo | Yes, in the main view | Hover or navigate the Film list; use the same draft and settled renderer as Film's sliders (#510). |
 | Grain previews scaled to match the export (`docs/grain-preview-scale.md`) | Yes | Same problem as our zoomed-out previews: scale grain size with the preview and raise its strength so the downsampled RMS matches (Negs: within 1–3%). |
 | Reuse GPU scratch buffers (`docs/memory-scratch-reuse.md`) | Yes, in the GPU stage | Halved full-frame allocations for Negs (8.8 → 5.8 GB at 60 MP). |
 | Lab-scanner looks (Frontier, Noritsu, Neutral) | Later | Neutral and Noritsu are Negs's own parametric models. Frontier uses a 33³ table from NegPy (GPL-3.0, commit `95003af8`), said to come from Fujifilm's Frontier software; where that data came from needs checking before we ship it. |
@@ -520,32 +520,31 @@ flowchart LR
 
 ```
 ┌ Film ─────────────────────────────── [on] ┐
-│ ┌──────────┐ ┌──────────┐                 │
-│ │ PORTRA   │ │ ENDURA   │  Kodak Portra   │
-│ │ 400      │ │ paper    │  400 on Kodak   │
-│ │ (card)   │ │ (card)   │  Portra Endura  │
-│ └──────────┘ └──────────┘                 │
-│ Stock   [Portra 400            ▾]         │
-│ Paper   [Portra Endura (usual) ▾]         │
-│ Output  (•) Print  ( ) Scan negative      │
-│         ( ) Lab scanner (later)           │
+│ [Filter films                   ]        │
+│ ┌─────────────────────────────────────┐  │
+│ │ ▾ Favourites                        │  │
+│ │   ✓ Kodak Portra 400         Endura │  │
+│ │ ▾ Starter                            │  │
+│ │     Fujifilm Provia 100F    Scanned │  │
+│ └──────────────────╍╍╍────────────────┘  │
+│ Output [Kodak Portra Endura    ▾]         │
 │ Camera exposure   ──────●────  +0.0 EV    │
 │ Print exposure    ─────●─────   0.0       │
 │ Filtration  Y ────●──── 0   M ────●──── 0 │
 │ Grain             ───●───────  50         │
 │ Halation          ──●────────  1.0        │
 │ Diffusion         ●──────────  0          │
-│ ▸ Stock previews (current photo)          │
-│   [ ][ ][ ][ ][ ][ ][ ][ ] …              │
 │ spektrafilm by Andrea Volpato, CC BY-SA   │
 └───────────────────────────────────────────┘
 ```
 
 - Choosing a stock selects its usual paper (the profile's `target_print`);
   the paper stays changeable. Slides default to "Scan".
-- Film and paper as cards beside a compact stock list, as in Negs 0.22.
-- Stock previews: the current photo, small, on each stock; click to
-  choose.
+- Stocks are grouped by pack with a filter and a separate Favourites
+  group. The app remembers favourites, sort order and list height.
+- Rest the pointer on a stock or highlight it with the arrow keys to
+  preview it on the photo. Click or press Enter to choose it. Nothing is
+  recorded until you choose.
 - Filtration is the enlarger's Y and M shift from the neutral filter, in
   Kodak CC units.
 - The credit line names the stock's, paper's and table's sources.
@@ -786,7 +785,7 @@ Each step is a follow-up issue, split so lanes don't overlap:
 4. **GPU stage.** WGSL for our wgpu 30 render-core, f32, checked against
    the CPU reference (ΔE00 under 0.5 everywhere), speed against the
    targets.
-5. **Film panel.** The panel, stock and paper cards, stock previews,
+5. **Film panel.** The film list, paper selection, previews on the photo,
    credits line, presets carrying a film look.
 6. **Add from file** (can follow 5): the import, the copy into the data
    folder, format checks and fuzzing, per-file credits.

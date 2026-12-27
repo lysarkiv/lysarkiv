@@ -1124,8 +1124,9 @@ export component DevelopPanel inherits Rectangle {
                         // photo's LUT's (#437), its list under them.
                         if span.count > 0 || span.heading-id == "film": VerticalLayout {
                             property <bool> is-film: span.heading-id == "film";
+                            property <bool> has-section-switch: !is-film || FilmState.has-look;
                             property <bool> expanded: !LayoutState.collapsed[span.heading];
-                            property <bool> switched-off: is-film ? !FilmState.enabled : root.sections-off[span.heading];
+                            property <bool> switched-off: is-film ? FilmState.has-look && !FilmState.enabled : root.sections-off[span.heading];
                             property <bool> dynamic-range: span.heading-id == "light" && DynamicRangeState.shown;
                             property <bool> lut-summary: !expanded && span.heading-id == "luts" && LutState.has-lut;
                             property <bool> film-summary: !expanded && is-film && FilmState.has-look;
@@ -1155,7 +1156,7 @@ export component DevelopPanel inherits Rectangle {
                                     text: span.section.to-uppercase();
                                     icon: HeadingIcons.of(span.heading-id);
                                     expanded: expanded;
-                                    has-switch: true;
+                                    has-switch: has-section-switch;
                                     switched-off: switched-off;
                                     band: false;
                                     lit: heading-row.hovered;
@@ -1211,7 +1212,8 @@ export component DevelopPanel inherits Rectangle {
                                 section-switch := SectionSwitch {
                                     section-id: span.heading-id == "luts" ? "lut" : span.heading-id;
                                     section-label: span.heading-id == "luts" ? "LUT" : span.section;
-                                    enabled: root.enabled && (!is-film || FilmState.has-look);
+                                    visible: has-section-switch;
+                                    enabled: root.enabled && has-section-switch;
                                     on: !switched-off;
                                     row-hovered: heading-row.hovered;
                                     toggled => {
@@ -1250,7 +1252,7 @@ export component DevelopPanel inherits Rectangle {
                             }
                             body := SectionBody {
                                 open: expanded;
-                                dimmed: switched-off && (!is-film || FilmState.has-look);
+                                dimmed: switched-off;
                                 if body.mounted: VerticalLayout {
                                     if is-film: FilmControls { enabled: root.enabled; }
                                     for line in span.rows: VerticalLayout {

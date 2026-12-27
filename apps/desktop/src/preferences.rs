@@ -1,13 +1,14 @@
 //! App-wide preferences, migrated once from the current catalog's layout.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use develop_settings::files::{Flush, write_atomically};
 use serde_json::json;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model, SharedString, VecModel};
 
 use crate::appearance::{self, Accent, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
@@ -15,12 +16,15 @@ use crate::develop::histogram;
 use crate::develop::panel_layout::{self, PanelLayout};
 use crate::info_overlay::{self, LINES};
 use crate::library::metadata_browser;
-use crate::{AppWindow, Appearance, Commands, HistogramState, PreferencesState};
+use crate::{AppWindow, Appearance, Commands, FilmBrowserState, HistogramState, PreferencesState};
 
 const HISTOGRAM_TYPE: &str = "develop.histogram_type";
 const PANEL_ORDER: &str = "develop.panel.order";
 const PANEL_HIDDEN: &str = "develop.panel.hidden";
 const PANEL_PRESETS_HEIGHT: &str = "develop.panel.presets_height";
+const FILM_HEIGHT: &str = "develop.panel.film_height";
+const FILM_SORT: &str = "develop.film.sort";
+const FILM_FAVOURITES: &str = "develop.film.favourites";
 const AUTO_ADD_FOLDERS: &str = "folders.auto_add";
 const METADATA_BROWSER: &str = "library.metadata";
 const ADOBE_PROFILE_FOLDERS: &str = "profiles.adobe_folders";
@@ -74,6 +78,9 @@ fn known_key(key: &str) -> bool {
             | PANEL_ORDER
             | PANEL_HIDDEN
             | PANEL_PRESETS_HEIGHT
+            | FILM_HEIGHT
+            | FILM_SORT
+            | FILM_FAVOURITES
             | AUTO_ADD_FOLDERS
             | METADATA_BROWSER
             | ADOBE_PROFILE_FOLDERS
@@ -106,6 +113,9 @@ struct Preferences {
     overlay_size: info_overlay::Size,
     /// The Develop panel's section order and hidden sections (#382).
     panel: PanelLayout,
+    film_height: u16,
+    film_sort_by_name: bool,
+    film_favourites: BTreeSet<String>,
     /// Opening an added folder in FOLDERS catalogues its new photos
     /// (#399); off, only Import and Sync Folder… do.
     auto_add_folders: bool,
@@ -129,6 +139,9 @@ impl Default for Preferences {
             overlay_briefly: true,
             overlay_size: info_overlay::Size::default(),
             panel: PanelLayout::default(),
+            film_height: 0,
+            film_sort_by_name: false,
+            film_favourites: BTreeSet::new(),
             auto_add_folders: false,
             metadata_browser: metadata_browser::Options::default(),
             adobe_profile_folders: false,
@@ -224,6 +237,29 @@ impl Preferences {
                         prefs.preserved.push(line.to_owned());
                     }
                 },
+                (FILM_HEIGHT, height) => match height.parse::<u16>() {
+                    Ok(height) => {
+                        prefs.film_height =
+                            panel_layout::normalized_list_height(height).unwrap_or_default()
+                    }
+                    Err(_) => {
+                        prefs.film_height = 0;
+                        prefs.preserved.push(line.to_owned());
+                    }
+                },
+                (FILM_SORT, "name") => prefs.film_sort_by_name = true,
+                (FILM_SORT, "pack") => prefs.film_sort_by_name = false,
+                (FILM_SORT, _) => {
+                    prefs.film_sort_by_name = false;
+                    prefs.preserved.push(line.to_owned());
+                }
+                (FILM_FAVOURITES, value) => match serde_json::from_str(value) {
+                    Ok(favourites) => prefs.film_favourites = favourites,
+                    Err(_) => {
+                        prefs.film_favourites.clear();
+                        prefs.preserved.push(line.to_owned());
+                    }
+                },
                 (METADATA_BROWSER, value) => match metadata_browser::Options::parse(value) {
                     Ok(options) => prefs.metadata_browser = options,
                     Err(_) => {
@@ -306,6 +342,15 @@ impl Preferences {
             (PANEL_ORDER, self.panel.order_text()),
             (PANEL_HIDDEN, self.panel.hidden_text()),
             (
+                FILM_HEIGHT,
+                if self.film_height == 0 {
+                    String::new()
+                } else {
+                    self.film_height.to_string()
+                },
+            ),
+            (FILM_FAVOURITES, json!(self.film_favourites).to_string()),
+            (
                 PANEL_PRESETS_HEIGHT,
                 match self.panel.presets_height() {
                     0 => String::new(),
@@ -343,6 +388,14 @@ impl Preferences {
             ),
             ("overlay.size", self.overlay_size.name()),
             (HISTOGRAM_TYPE, self.histogram_type.name()),
+            (
+                FILM_SORT,
+                if self.film_sort_by_name {
+                    "name"
+                } else {
+                    "pack"
+                },
+            ),
             (METADATA_BROWSER, metadata_browser.as_str()),
             (
                 AUTO_ADD_FOLDERS,
@@ -425,6 +478,20 @@ impl Preferences {
         app.global::<HistogramState>()
             .set_mode(self.histogram_type.name().into());
         panel_layout::publish(app, &self.panel);
+        let film = app.global::<FilmBrowserState>();
+        film.set_list_height(f32::from(self.film_height));
+        let favourites = self.film_favourites.iter().map(SharedString::from);
+        let changed_favourites = film.get_favourites().iter().ne(favourites.clone());
+        let changed_sort = film.get_sort_by_name() != self.film_sort_by_name;
+        if changed_favourites {
+            film.set_favourites(Rc::new(VecModel::from_iter(favourites)).into());
+        }
+        if changed_sort {
+            film.set_sort_by_name(self.film_sort_by_name);
+        }
+        if changed_favourites || changed_sort {
+            film.invoke_refresh();
+        }
         // What Settings shows (#423).
         let state = app.global::<PreferencesState>();
         state.set_accent_name(self.accent.name().into());
@@ -692,6 +759,59 @@ fn register_panel_layout(
     );
 }
 
+fn register_film(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<Controller>>) {
+    let state = app.global::<FilmBrowserState>();
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    state.on_save_height(move |height| {
+        let Some(app) = weak.upgrade() else { return };
+        let mut handler = handler.borrow_mut();
+        if handler
+            .change(&app, FILM_HEIGHT, |prefs| {
+                prefs.film_height =
+                    panel_layout::normalized_list_height(height.round() as u16).unwrap_or_default();
+            })
+            .inspect_err(|message| crate::help::show_problem(&app, message))
+            .is_err()
+        {
+            app.global::<FilmBrowserState>()
+                .set_list_height(f32::from(handler.preferences.film_height));
+        }
+    });
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    state.on_favourite(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        if let Err(message) = handler.borrow_mut().change(&app, FILM_FAVOURITES, |prefs| {
+            if !prefs.film_favourites.remove(id.as_str()) {
+                prefs.film_favourites.insert(id.to_string());
+            }
+        }) {
+            crate::help::show_problem(&app, &message);
+        }
+    });
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    registry.register(
+        CommandSpec::new(
+            FILM_SORT,
+            "Sort Films",
+            "Sort films within each pack by pack order or name.",
+        )
+        .param(ParamSpec::required(
+            "order",
+            ParamKind::choice(&["pack", "name"]),
+            "How to sort the films.",
+        )),
+        || true,
+        move |_, params| {
+            if let Some(app) = weak.upgrade() {
+                handler.borrow_mut().change(&app, FILM_SORT, |prefs| {
+                    prefs.film_sort_by_name = params.text("order") == Some("name");
+                })?;
+            }
+            Ok(())
+        },
+    );
+}
+
 fn install_metadata_preferences(app: &AppWindow, controller: &Rc<RefCell<Controller>>) {
     let update = {
         let weak = app.as_weak();
@@ -779,6 +899,7 @@ pub fn install(
         },
     );
     register_panel_layout(app, registry, &controller);
+    register_film(app, registry, &controller);
     let (weak, handler) = (app.as_weak(), Rc::clone(&controller));
     registry.register(
         CommandSpec::new(

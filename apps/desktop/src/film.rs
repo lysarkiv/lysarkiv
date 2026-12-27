@@ -4,8 +4,8 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{AppWindow, Editor, FilmControlRow, FilmPackRow, FilmState};
 
+pub(crate) mod browser;
 mod pack;
-pub mod previews;
 mod solve;
 pub mod store;
 
@@ -118,6 +118,13 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
     let state = app.global::<FilmState>();
     state.set_has_look(look.is_some());
     state.set_enabled(look.is_some_and(|look| look.enabled));
+    let browser = app.global::<crate::FilmBrowserState>();
+    browser.set_selected(look.map_or("", |look| look.stock.sha256.as_str()).into());
+    browser.set_selected_note(
+        look.and_then(|look| look.paper.as_ref())
+            .map_or("Scanned", |paper| paper.name.as_str())
+            .into(),
+    );
     state.set_stock_name(look.map_or("", |look| look.stock.name.as_str()).into());
     state.set_route(
         look.map(|look| match &look.paper {
@@ -143,27 +150,12 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
             .unwrap_or_default()
             .into(),
     );
-    let mut stocks = Vec::new();
-    // One flag for the placeholder at index zero, then a heading for
-    // each nonempty group and a flag for each stock below it.
-    let mut headings = vec![false];
-    for (label, entries) in store.stock_groups() {
-        if !entries.is_empty() {
-            stocks.push(FilmData::new("", label));
-            headings.push(true);
-            headings.resize(headings.len() + entries.len(), false);
-            stocks.extend(entries);
-        }
-    }
     let mut tables = store.choices(Choice::Table);
     let mut papers = look
         .map(|look| store.papers(&look.stock))
         .unwrap_or_default();
     state.set_can_choose_paper(look.is_some_and(|look| look.paper.is_some()) || !papers.is_empty());
-    state.set_has_stocks(!stocks.is_empty());
     state.set_has_tables(!tables.is_empty());
-    let stock_index = selection(&mut stocks, look.map(|look| &look.stock), "Choose film", "");
-    headings.resize(stocks.len(), false);
     let paper_index = selection(
         &mut papers,
         look.and_then(|look| look.paper.as_ref()),
@@ -176,14 +168,6 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
         "Choose table",
         "",
     );
-    state.set_stocks(model(
-        stocks.iter().map(|item| SharedString::from(&item.name)),
-    ));
-    state.set_stock_ids(model(
-        stocks.iter().map(|item| SharedString::from(&item.sha256)),
-    ));
-    state.set_stock_headings(model(headings));
-    state.set_stock_index(stock_index);
     state.set_papers(model(
         papers.iter().map(|item| SharedString::from(&item.name)),
     ));
@@ -242,10 +226,10 @@ fn set_controls(state: &FilmState<'_>, rows: Vec<FilmControlRow>) {
 }
 
 pub(crate) fn publish(app: &AppWindow, editor: &Editor) {
-    editor.film_previews.kick();
     let store = editor.films.borrow();
     let state = app.global::<FilmState>();
     state.set_available(store.available());
+    state.set_has_stocks(!store.choices(Choice::Stock).is_empty());
     state.set_model_credit(MODEL_CREDIT.into());
     state.set_packs(model(store.film_credits().into_iter().map(|pack| {
         FilmPackRow {
@@ -255,18 +239,9 @@ pub(crate) fn publish(app: &AppWindow, editor: &Editor) {
             file_credits: model(pack.files.into_iter().map(SharedString::from)),
         }
     })));
-    sync(
-        app,
-        &store,
-        editor
-            .edits
-            .borrow()
-            .document()
-            .live()
-            .adjustments
-            .film
-            .as_ref(),
-    );
+    sync(app, &store, editor.edits.borrow().panel_film());
+    drop(store);
+    browser::publish(app, editor);
 }
 
 pub(crate) fn inspect(editor: &Editor, in_develop: bool) -> Value {
@@ -291,6 +266,34 @@ pub(crate) fn inspect(editor: &Editor, in_develop: bool) -> Value {
         "tables": store.choices(Choice::Table),
         "credits": look.map(|look| store.look_credits(look)),
         "packs": store.film_credits(),
-        "previews": previews::inspect(&editor.film_previews),
+        "browser": editor.app.upgrade().map(|app| browser::inspect(&app)),
     })
+}
+
+pub(crate) fn stock_look(
+    store: &FilmStore,
+    current: Option<&FilmLook>,
+    hash: &str,
+) -> Result<FilmLook, String> {
+    if let Some(current) = current.filter(|look| look.stock.sha256 == hash) {
+        return Ok(FilmLook {
+            enabled: true,
+            ..current.clone()
+        });
+    }
+    let mut look = store.new_look(hash).map_err(|error| error.to_string())?;
+    if let Some(current) = current {
+        let mut source = current.clone();
+        for control in CONTROLS {
+            *(control.value)(&mut look) = *(control.value)(&mut source);
+        }
+        if current.table.sha256 != look.table.sha256
+            && store.resolve(&current.table.sha256).is_some()
+        {
+            store
+                .set_table(&mut look, &current.table.sha256)
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    look.sanitized().map_err(|error| error.to_string())
 }

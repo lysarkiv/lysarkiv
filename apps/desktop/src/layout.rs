@@ -39,7 +39,7 @@ use slint::ComponentHandle;
 use slint::{Model, VecModel};
 
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
-use crate::edits::{FILM_HEADING, FILM_PREVIEWS, panel_headings};
+use crate::edits::{FILM_HEADING, panel_headings};
 use crate::library::SidebarPrefs;
 use crate::{
     AppWindow, CompareState, FilmState, FilmstripState, LayoutState, LibraryState, LoupeState,
@@ -326,10 +326,9 @@ const LAYOUT_VERSION: u32 = 2;
 /// collapsed, and Colour Grading (#267), whose heading names its tinted
 /// ranges. And the camera Profile
 /// (#254), whose heading names the photo's profile while collapsed.
-pub const COLLAPSED_BY_DEFAULT: [&str; 17] = [
+pub const COLLAPSED_BY_DEFAULT: [&str; 16] = [
     crate::edits::LUTS_HEADING,
     FILM_HEADING,
-    FILM_PREVIEWS,
     // Detail ▸ Noise Reduction (#321): its six rows would push the panel
     // past a 13" screen.
     crate::edits::NOISE_REDUCTION_HEADING,
@@ -745,13 +744,11 @@ impl Controller {
             }
         }
         let film = app.global::<FilmState>();
-        film.set_previews_open(self.layout.expanded(FILM_PREVIEWS));
         film.set_panel_open(
             view == View::Develop
                 && self.layout.shows(view, Panel::Side)
                 && self.layout.expanded(FILM_HEADING),
         );
-        film.invoke_previews_visibility_changed();
     }
 
     /// Changes the current view's layout, then shows and keeps it.
@@ -1009,7 +1006,7 @@ pub fn install(
             ParamKind::choice(&ids),
             "The heading: histogram, presets, luts, white_balance, light, color, color_mixer, \
              black_white, sharpening, presence, transform, lens, effects, tone_curve, \
-             color_grading, calibration, film, film_previews or all (luts, color_mixer, tone_curve, \
+             color_grading, calibration, film or all (luts, color_mixer, tone_curve, \
              color_grading, calibration, effects, transform and others start collapsed).",
         ))
         .param(ParamSpec::optional(
@@ -1029,7 +1026,6 @@ pub fn install(
                 let headings: Vec<String> = if section == "all" {
                     panel_headings()
                         .into_iter()
-                        .filter(|heading| heading.id != FILM_PREVIEWS)
                         .map(|heading| heading.id)
                         .collect()
                 } else {
@@ -1160,7 +1156,7 @@ pub fn inspect(app: &AppWindow) -> Value {
         "collapsed": panel_headings()
             .into_iter()
             .zip(layout.get_collapsed().iter())
-            .filter(|(heading, collapsed)| *collapsed && heading.id != FILM_PREVIEWS)
+            .filter(|(_, collapsed)| *collapsed)
             .map(|(heading, _)| heading.id)
             .collect::<Vec<_>>(),
         // The Develop panel's sections in order, and those hidden (#382).

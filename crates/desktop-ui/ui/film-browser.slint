@@ -1,0 +1,238 @@
+import { Button, ButtonKind } from "button.slint";
+import { Icon, Icons } from "icon.slint";
+import { Splitter } from "layout.slint";
+import { LookFilter, MenuPanel, MenuRow } from "presets.slint";
+import { LookListScrollView } from "primitives.slint";
+import { DevelopMetrics, Metrics, Palette } from "theme.slint";
+
+export struct FilmBrowserRow {
+    group: string,
+    id: string,
+    hash: string,
+    name: string,
+    note: string,
+    expanded: bool,
+    count: int,
+    favourite: bool,
+}
+
+export global FilmBrowserState {
+    in property <[FilmBrowserRow]> rows;
+    in property <[string]> favourites;
+    in property <bool> sort-by-name;
+    in-out property <length> list-height;
+    in-out property <length> scroll-position;
+    in property <string> filter;
+    in property <string> selected;
+    in property <string> selected-note;
+    in property <int> highlighted: -1;
+    in property <bool> previewing;
+    callback refresh();
+    callback save-height(length);
+    callback favourite(string);
+    callback hovered(int);
+    callback left();
+    callback activate(int);
+    callback filter-edited(string);
+    callback step(int);
+    callback expand(bool);
+    callback accept();
+    callback escape();
+}
+
+component FilmBrowserRowView inherits Rectangle {
+    in property <FilmBrowserRow> item;
+    in property <int> index;
+    in property <bool> enabled;
+    property <bool> group: root.item.hash == "";
+    property <bool> highlighted: root.index == FilmBrowserState.highlighted;
+    property <bool> selected: !root.group && FilmBrowserState.selected == root.item.hash;
+    property <bool> previewed: false;
+    changed item => { root.previewed = false; }
+
+    height: DevelopMetrics.preset-row-height;
+    border-radius: Metrics.radius-sm;
+    background: root.highlighted ? Palette.selected : touch.has-hover ? Palette.hover : transparent;
+    accessible-role: list-item;
+    accessible-id: root.group ? "develop.film.group." + root.index : "develop.film.row." + root.index;
+    accessible-label: root.item.name;
+    accessible-description: root.group ? root.item.count + " films" : root.selected ? FilmBrowserState.selected-note : root.item.note;
+    accessible-expandable: root.group;
+    accessible-expanded: root.group && root.item.expanded;
+    accessible-item-selectable: !root.group;
+    accessible-item-selected: root.selected;
+    accessible-enabled: root.group || root.enabled;
+    accessible-action-default => {
+        if (root.group || root.enabled) {
+            FilmBrowserState.activate(root.index);
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.group || root.enabled;
+        mouse-cursor: pointer;
+        clicked => { FilmBrowserState.activate(root.index); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right && !root.group {
+                menu.show();
+            }
+        }
+        changed has-hover => {
+            if !self.has-hover {
+                root.previewed = false;
+            }
+        }
+    }
+    Timer {
+        interval: DevelopMetrics.preset-hover-delay;
+        running: touch.has-hover && !root.group && !root.previewed && root.enabled;
+        triggered => {
+            root.previewed = true;
+            FilmBrowserState.hovered(root.index);
+        }
+    }
+    HorizontalLayout {
+        padding-left: root.group ? Metrics.space-xs : DevelopMetrics.preset-indent;
+        padding-right: Metrics.space-xs;
+        spacing: Metrics.space-xs;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            width: Metrics.chevron-size;
+            icon: root.group ? (root.item.expanded ? Icons.caret-down : Icons.caret-right) : Icons.check;
+            visible: root.group || root.selected;
+            size: Metrics.chevron-size;
+            ink: root.highlighted ? Palette.on-selected : Palette.muted;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.group && !root.item.expanded ? root.item.name + " (" + root.item.count + ")" : root.item.name;
+            color: root.highlighted ? Palette.on-selected : root.group ? Palette.muted : Palette.text;
+            font-size: root.group ? Metrics.font-sm : Metrics.font-body;
+            font-weight: root.group || root.selected ? Metrics.weight-strong : Metrics.weight-normal;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            min-width: 0px;
+            max-width: root.width * 0.34;
+            text: root.selected ? FilmBrowserState.selected-note : root.item.note;
+            color: root.highlighted ? Palette.on-selected : Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if !root.group: Button {
+            kind: ButtonKind.icon;
+            icon: Icons.dots-three;
+            accessible-label: root.item.favourite ? "Film Actions, favourite" : "Film Actions";
+            accessible-id: "develop.film.menu." + root.index;
+            clicked => { menu.show(); }
+        }
+    }
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.height;
+        width: DevelopMetrics.preset-menu-width;
+        MenuPanel {}
+        VerticalLayout {
+            padding: Metrics.space-xs;
+            MenuRow {
+                label: root.item.favourite ? "Remove from Favourites" : "Add to Favourites";
+                accessible-id: "develop.film.favourite." + root.index;
+                clicked => { FilmBrowserState.favourite(root.item.id); }
+            }
+        }
+    }
+}
+
+export component FilmBrowser inherits VerticalLayout {
+    in property <bool> enabled;
+    in property <bool> shown;
+    property <length> row-height: DevelopMetrics.preset-row-height;
+    property <length> content-height: max(1, FilmBrowserState.rows.length) * root.row-height;
+    property <length> list-height: FilmBrowserState.list-height > 0px
+        ? FilmBrowserState.list-height : 12 * root.row-height;
+    changed shown => {
+        if !root.shown {
+            FilmBrowserState.left();
+        }
+    }
+    spacing: Metrics.space-xs;
+
+    LookFilter {
+        filter-text: FilmBrowserState.filter;
+        placeholder: "Filter films";
+        label: "Filter Films";
+        field-id: "develop.film.filter";
+        highlighted: FilmBrowserState.highlighted;
+        step(by) => { if root.enabled { FilmBrowserState.step(by); } }
+        expand(open) => { FilmBrowserState.expand(open); }
+        accepted => { if root.enabled { FilmBrowserState.accept(); } }
+        escape => { FilmBrowserState.escape(); }
+        edited(text) => { FilmBrowserState.filter-edited(text); }
+        blurred => { FilmBrowserState.left(); }
+    }
+    VerticalLayout {
+        list := LookListScrollView {
+            height: min(root.list-height, root.content-height);
+            viewport-height: root.content-height;
+            viewport-y <=> FilmBrowserState.scroll-position;
+            accessible-role: AccessibleRole.list;
+            accessible-label: "Films list";
+            accessible-id: "develop.film.list";
+            property <int> highlighted: FilmBrowserState.highlighted;
+            changed highlighted => {
+                if self.highlighted >= 0 {
+                    let top = self.highlighted * root.row-height;
+                    self.viewport-y = max(-top, min(self.viewport-y, self.height - top - root.row-height));
+                    self.keep-in-bounds();
+                }
+            }
+            changed viewport-height => { self.keep-in-bounds(); }
+            changed height => { self.keep-in-bounds(); }
+            function keep-in-bounds() {
+                self.viewport-y = max(min(0px, self.height - self.viewport-height), min(0px, self.viewport-y));
+            }
+            TouchArea {
+                width: list.visible-width;
+                height: list.viewport-height;
+                changed has-hover => {
+                    if !self.has-hover {
+                        FilmBrowserState.left();
+                    }
+                }
+                VerticalLayout {
+                    for row[index] in FilmBrowserState.rows: FilmBrowserRowView {
+                        item: row;
+                        index: index;
+                        enabled: root.enabled && root.shown;
+                    }
+                    if FilmBrowserState.rows.length == 0: Text {
+                        height: root.row-height;
+                        text: "No films match";
+                        color: Palette.muted;
+                        font-size: Metrics.font-sm;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        Splitter {
+            property <bool> can-resize: FilmBrowserState.rows.length > 3;
+            height: self.can-resize ? Metrics.splitter-hit-size : 0px;
+            visible: self.can-resize;
+            vertical: false;
+            leading: true;
+            grip: true;
+            size: list.height;
+            minimum: 3 * root.row-height;
+            maximum: min(30 * root.row-height, list.viewport-height);
+            label: "Films list height";
+            accessible-id: "develop.film.resize";
+            dragged(size) => { FilmBrowserState.list-height = size; }
+            resized(size) => { FilmBrowserState.save-height(size); }
+            reset => { FilmBrowserState.save-height(0px); }
+        }
+    }
+}
