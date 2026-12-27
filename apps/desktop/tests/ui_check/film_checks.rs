@@ -475,23 +475,25 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     );
     drag_widget(&mut ui, SLIDER, (40.0, 0.0), |ui| {
         assert_ne!(rendering(ui), look, "the photo changes during the drag");
-        // The main view shows a new frame before the release, a film draft.
-        // A frame is only drafted within the settle delay of the last move,
-        // so on a busy GPU one can come too late; a few more moves each get
-        // a frame, and any of them drafted is enough.
-        let (shown, mut quality) = shown_frame(ui, false);
+        // The main view shows a new frame before the release. The drag's
+        // steps go to Develop as live input (nothing is recorded, below),
+        // which is what marks a request as dragged.
+        let (shown, _) = shown_frame(ui, false);
         assert_ne!(shown, frame, "a new frame shows during the drag");
-        for nudge in [36.0, 40.0, 36.0, 40.0, 36.0, 40.0] {
-            if quality == develop_pyramid::Quality::Draft {
-                break;
-            }
-            ui.dispatch(WindowEvent::PointerMoved {
-                position: LogicalPosition::new(at.x + nudge, at.y),
-            });
-            slint::platform::update_timers_and_animations();
-            quality = shown_frame(ui, false).1;
+        // A dragged step's film is a draft if it is composed within the
+        // settle delay of the step (#496). Timed from just before one more
+        // step, so a busy GPU that composes it later, settled, is no
+        // failure; a quick one must show the draft.
+        let stepped = Instant::now();
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(at.x + 36.0, at.y),
+        });
+        slint::platform::update_timers_and_animations();
+        let (stepped_frame, quality) = shown_frame(ui, false);
+        assert_ne!(stepped_frame, shown, "a frame for the step");
+        if stepped.elapsed() < preview_service::develop::SETTLE_DELAY {
+            assert_eq!(quality, develop_pyramid::Quality::Draft, "as a draft");
         }
-        assert_eq!(quality, develop_pyramid::Quality::Draft, "as a draft");
         assert_eq!(committed(ui), settings, "nothing recorded yet");
         assert_eq!(steps(ui), steps_before);
         assert_eq!(
