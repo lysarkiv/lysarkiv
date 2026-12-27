@@ -690,6 +690,15 @@ export component SettingsView inherits Rectangle {
                                     }
                                 }
                             }
+                            Checkbox {
+                                text: "Match film brightness to the photo";
+                                accessible-id: "settings.develop.film-match";
+                                checked: FilmBrowserState.match-brightness;
+                                toggled(on) => { Commands.run("develop.film.match", on ? "{\"enabled\":true}" : "{\"enabled\":false}"); }
+                            }
+                            OptionNote {
+                                text: "When you choose a film or turn Film on, set its exposure so the film is about as bright as the photo. Off, the exposure stays as it is.";
+                            }
                         }
                     }
                 }

@@ -277,19 +277,34 @@ pub(crate) fn inspect(editor: &Editor, in_develop: bool) -> Value {
 /// saved looks, presets and pasted settings keep their exposure. `look`
 /// comes back as it is when the photo or the look cannot be measured.
 pub(crate) fn matched(editor: &Editor, look: FilmLook) -> FilmLook {
-    #[cfg(feature = "film")]
-    {
-        if look.enabled && matches!(editor.films.borrow().status(&look), FilmStatus::Ready) {
-            match matching::matched(editor, &look) {
-                Ok(Some(matched)) => return matched,
-                Ok(None) => {}
-                Err(error) => eprintln!("lysarkiv warning: Film exposure match: {error}"),
-            }
-        }
+    if !measurable(editor, &look) {
+        return look;
     }
-    #[cfg(not(feature = "film"))]
-    let _ = editor;
+    #[cfg(feature = "film")]
+    match matching::matched(editor, &look) {
+        Ok(Some(matched)) => return matched,
+        Ok(None) => {}
+        Err(error) => eprintln!("lysarkiv warning: Film exposure match: {error}"),
+    }
     look
+}
+
+/// Whether Settings has the match on ("Match film brightness to the
+/// photo", on by default).
+fn matching_on(editor: &Editor) -> bool {
+    editor.app.upgrade().is_none_or(|app| {
+        app.global::<crate::FilmBrowserState>()
+            .get_match_brightness()
+    })
+}
+
+/// Whether [`matched`] would measure `look`: the match is on, and the look
+/// is on and renders.
+fn measurable(editor: &Editor, look: &FilmLook) -> bool {
+    cfg!(feature = "film")
+        && matching_on(editor)
+        && look.enabled
+        && matches!(editor.films.borrow().status(look), FilmStatus::Ready)
 }
 
 /// The last frame measured, for one photo (by its decoded source) at one
@@ -326,8 +341,10 @@ impl<S, T> FrameCache<S, T> {
 #[cfg(feature = "film")]
 mod matching {
     use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use std::rc::Rc;
 
+    use develop_settings::DevelopSettings;
     use develop_settings::film::FilmLook;
     use raw_loader::MosaicSource;
     use render_core::RenderControl;
@@ -336,10 +353,38 @@ mod matching {
     use super::FrameCache;
     use crate::Editor;
 
+    /// One photo at one set of settings, measured, and the looks matched
+    /// on it so far, so a film tried before is matched at once.
+    struct Measured {
+        frame: MatchFrame,
+        looks: RefCell<HashMap<String, FilmLook>>,
+    }
+
+    /// What tells matches of `look` apart: everything but the exposure the
+    /// match sets.
+    fn key(look: &FilmLook) -> String {
+        let mut look = look.clone();
+        if look.paper.is_some() {
+            look.print_exposure_ev = 0.0;
+        } else {
+            look.exposure_ev = 0.0;
+        }
+        format!("{look:?}")
+    }
+
+    /// The open photo's decoded source and committed settings, without film.
+    fn photo(editor: &Editor) -> Option<(std::sync::Arc<MosaicSource>, DevelopSettings, String)> {
+        let source = editor.develop.mosaic()?;
+        let mut settings = editor.edits.borrow().document().committed().clone();
+        settings.adjustments.film = None;
+        let text = format!("{settings:?}");
+        Some((source, settings, text))
+    }
+
     thread_local! {
         /// The last photo and settings measured, so previews of one stock
         /// after another only render the film.
-        static FRAME: RefCell<FrameCache<MosaicSource, MatchFrame>> =
+        static FRAME: RefCell<FrameCache<MosaicSource, Measured>> =
             RefCell::new(FrameCache::default());
         /// Matches run on this thread (the UI checks count them).
         pub(super) static MATCHES: Cell<usize> = const { Cell::new(0) };
@@ -348,26 +393,40 @@ mod matching {
     /// `look` matched on the open photo at its committed settings; `None`
     /// before the photo is decoded.
     pub(super) fn matched(editor: &Editor, look: &FilmLook) -> Result<Option<FilmLook>, String> {
-        let Some(source) = editor.develop.mosaic() else {
+        let Some((source, settings, text)) = photo(editor) else {
             return Ok(None);
         };
-        let mut settings = editor.edits.borrow().document().committed().clone();
-        settings.adjustments.film = None;
-        let text = format!("{settings:?}");
         let cached = FRAME.with(|cache| cache.borrow().get(&source, &text));
-        let frame = match cached {
-            Some(frame) => frame,
+        let measured = match cached {
+            Some(measured) => measured,
             None => {
-                let frame = Rc::new(
-                    MatchFrame::develop(&source, &settings, look, &RenderControl::default())
+                let measured = Rc::new(Measured {
+                    frame: MatchFrame::develop(&source, &settings, look, &RenderControl::default())
                         .map_err(|error| error.to_string())?,
-                );
-                FRAME.with(|cache| cache.borrow_mut().put(&source, text, frame.clone()));
-                frame
+                    looks: RefCell::default(),
+                });
+                FRAME.with(|cache| cache.borrow_mut().put(&source, text, measured.clone()));
+                measured
             }
         };
+        if let Some(matched) = measured.looks.borrow().get(&key(look)) {
+            return Ok(Some(matched.clone()));
+        }
         MATCHES.with(|count| count.set(count.get() + 1));
-        frame.matched(look).map(Some)
+        let matched = measured.frame.matched(look)?;
+        measured
+            .looks
+            .borrow_mut()
+            .insert(key(look), matched.clone());
+        Ok(Some(matched))
+    }
+
+    /// `look` as matched before on the open photo at its committed
+    /// settings, if it was.
+    pub(super) fn remembered(editor: &Editor, look: &FilmLook) -> Option<FilmLook> {
+        let (source, _, text) = photo(editor)?;
+        let measured = FRAME.with(|cache| cache.borrow().get(&source, &text))?;
+        measured.looks.borrow().get(&key(look)).cloned()
     }
 }
 
@@ -382,11 +441,35 @@ pub fn match_count() -> usize {
 /// A stock chosen or previewed: `look` ([`stock_look`]) matched
 /// ([`matched`]), unless it is the current look and already on.
 pub(crate) fn chosen(editor: &Editor, current: Option<&FilmLook>, look: FilmLook) -> FilmLook {
-    if current.is_some_and(|current| current.enabled && current.stock.sha256 == look.stock.sha256) {
+    if kept(current, &look) {
         look
     } else {
         matched(editor, look)
     }
+}
+
+/// [`chosen`] if it needs no measuring: the look is kept or not matched,
+/// or it was matched before on this photo. `None` if it must be matched.
+pub(crate) fn chosen_at_once(
+    editor: &Editor,
+    current: Option<&FilmLook>,
+    look: &FilmLook,
+) -> Option<FilmLook> {
+    if kept(current, look) || !measurable(editor, look) {
+        return Some(look.clone());
+    }
+    #[cfg(feature = "film")]
+    if editor.develop.mosaic().is_none() {
+        return Some(look.clone());
+    }
+    #[cfg(feature = "film")]
+    return matching::remembered(editor, look);
+    #[cfg(not(feature = "film"))]
+    None
+}
+
+fn kept(current: Option<&FilmLook>, look: &FilmLook) -> bool {
+    current.is_some_and(|current| current.enabled && current.stock.sha256 == look.stock.sha256)
 }
 
 pub(crate) fn stock_look(

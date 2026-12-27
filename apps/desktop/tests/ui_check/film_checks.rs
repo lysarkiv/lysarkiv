@@ -575,12 +575,17 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
         .get_rows()
         .row_data(state.get_highlighted() as usize)
         .expect("a highlighted row");
-    let unmatched = live().expect("the last row previews");
-    assert_eq!(unmatched.stock.sha256, last.hash.as_str());
+    // A film not yet matched on the photo shows nothing until it is
+    // matched: no frame at an unmatched exposure.
+    assert_ne!(
+        live().map(|look| look.stock.sha256),
+        Some(last.hash.to_string()),
+        "the last row waits for its match"
+    );
     ui.wait(500);
     slint::platform::update_timers_and_animations();
     assert_eq!(film::match_count(), matches + 1, "the last row is matched");
-    let settled = live().expect("still previewing");
+    let settled = live().expect("previewing");
     assert_eq!(settled.stock.sha256, last.hash.as_str());
     assert_eq!(steps(), steps_before + 1, "previews record nothing");
     eprintln!(
@@ -589,6 +594,56 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
         settled.exposure_ev,
         settled.print_exposure_ev
     );
+    // Choosing it reuses that match, and so does previewing it again.
+    ui.press_key(Key::Return);
+    assert_eq!(film(), Some(settled.clone()));
+    assert_eq!(
+        film::match_count(),
+        matches + 1,
+        "the choice reuses the match"
+    );
+    run("edit.undo", json!({}));
+    assert_eq!(film(), Some(on.clone()));
+    ui.click(filter.x, filter.y);
+    for _ in 0..rows {
+        ui.press_key(Key::DownArrow);
+    }
+    assert_eq!(
+        live(),
+        Some(settled.clone()),
+        "a film tried before shows at once"
+    );
+    assert_eq!(film::match_count(), matches + 1);
     ui.press_key(Key::Escape);
-    assert_eq!(film(), Some(on));
+    assert_eq!(film(), Some(on.clone()));
+
+    // With the match off in Settings, choosing a film or turning Film on
+    // keeps the exposure, and previews show at once.
+    run("develop.film.match", json!({"enabled": false}));
+    assert!(!state.get_match_brightness());
+    let ektar = state
+        .get_rows()
+        .iter()
+        .find(|row| row.name == "Kodak Ektar 100" && !row.hash.is_empty())
+        .expect("Ektar")
+        .hash
+        .to_string();
+    let matches = film::match_count();
+    run("develop.film.stock", json!({"sha256": ektar}));
+    let kept = film().expect("Ektar");
+    assert_eq!(
+        (kept.exposure_ev, kept.print_exposure_ev),
+        (on.exposure_ev, on.print_exposure_ev)
+    );
+    run("develop.film.enable", json!({"enabled": false}));
+    run("develop.film.enable", json!({"enabled": true}));
+    assert_eq!(film().unwrap().print_exposure_ev, on.print_exposure_ev);
+    ui.click(filter.x, filter.y);
+    ui.press_key(Key::DownArrow);
+    ui.press_key(Key::DownArrow);
+    assert!(live().is_some_and(|look| look.exposure_ev == on.exposure_ev));
+    ui.press_key(Key::Escape);
+    assert_eq!(film::match_count(), matches, "nothing matched");
+    run("develop.film.match", json!({"enabled": true}));
+    assert!(state.get_match_brightness());
 }
