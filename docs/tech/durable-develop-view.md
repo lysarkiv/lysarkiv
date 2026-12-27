@@ -70,6 +70,12 @@ into durable crates (production code does not depend on `spikes/`):
   (about 526 MB of planes in a 256 MiB cache). A visible tile could then be
   refused twice, was never asked for again, and the badge stayed on Draft
   with nothing queued.
+- A zoom glide asks for its landing tiles at the start, while the tiles it
+  starts from are still drawn and protected, so in a full cache the landing
+  tiles can be refused twice. When it lands, those refusals are forgotten
+  and the tiles asked for once more. Before this, gliding from 1:1 back to
+  a Fit made of 1:2 tiles (a wide crop of a 50 MP photo) could stay on
+  Draft with some tiles missing and nothing queued.
 - A source is one file under one process version. The view opens the
   photo with its stored process (`MosaicSource::for_process`: V1
   unclipped, V2 reconstructed highlights, V3 also the residual X-Trans
