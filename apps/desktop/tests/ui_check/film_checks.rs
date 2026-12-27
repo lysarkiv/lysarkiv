@@ -431,6 +431,28 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     let committed = |ui: &Harness| ui.editor.edits.borrow().document().committed().clone();
     let steps = |ui: &Harness| ui.editor.edits.borrow().document().history().len();
     let rendering = |ui: &Harness| ui.editor.develop.edits().film;
+    // The frame the main view shows (its edit revision) and its quality,
+    // once the newest request is on screen.
+    let shown_frame = |ui: &Harness, settled: bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let report = ui.editor.develop.render_report();
+            if report.presented.is_some()
+                && report.presented == report.current
+                && (report.settled || !settled)
+            {
+                let quality = report.stats.and_then(|stats| stats.report);
+                return (report.presented, quality.expect("composed").quality);
+            }
+            assert!(Instant::now() < deadline, "no frame for the edits");
+            ui.editor.develop.pump();
+            slint::platform::update_timers_and_animations();
+            assert_eq!(*ui.editor.fatal_error.borrow(), None);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let (frame, quality) = shown_frame(&ui, true);
+    assert_eq!(quality, develop_pyramid::Quality::Settled, "settled before");
     let (settings, steps_before, look, previews_rendered) = (
         committed(&ui),
         steps(&ui),
@@ -453,6 +475,10 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     );
     drag_widget(&mut ui, SLIDER, (40.0, 0.0), |ui| {
         assert_ne!(rendering(ui), look, "the photo changes during the drag");
+        // The main view shows a new frame before the release, a film draft.
+        let (shown, quality) = shown_frame(ui, false);
+        assert_ne!(shown, frame, "a new frame shows during the drag");
+        assert_eq!(quality, develop_pyramid::Quality::Draft, "as a draft");
         assert_eq!(committed(ui), settings, "nothing recorded yet");
         assert_eq!(steps(ui), steps_before);
         assert_eq!(
@@ -467,9 +493,43 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     assert_eq!(steps(&ui), steps_before + 1, "as one step");
     assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Adjust Film"));
     assert_ne!(rendering(&ui), look);
+    // Once it settles, the full render replaces the draft.
+    let (_, quality) = shown_frame(&ui, true);
+    assert_eq!(
+        quality,
+        develop_pyramid::Quality::Settled,
+        "the full render"
+    );
     run("edit.undo", json!({}));
     assert_eq!(committed(&ui), settings);
     assert_eq!(rendering(&ui), look);
+
+    // A drag that loses the pointer (Cmd-Tab, a dialog) records what it
+    // shows too: Slint cancels it with no button, not a release.
+    ui.press(at.x, at.y);
+    for step in 1..=4 {
+        ui.wait(16);
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(at.x + 10.0 * step as f32, at.y),
+        });
+        slint::platform::update_timers_and_animations();
+    }
+    // The undone drag is still there to redo until something is recorded.
+    let can_redo = |ui: &Harness| ui.editor.edits.borrow().document().history().can_redo();
+    assert_ne!(rendering(&ui), look, "the cancelled drag shows");
+    assert_eq!(committed(&ui), settings, "nothing recorded yet");
+    assert!(can_redo(&ui));
+    ui.dispatch(WindowEvent::PointerExited);
+    ui.wait(100);
+    slint::platform::update_timers_and_animations();
+    assert_ne!(committed(&ui), settings, "the cancel records the drag");
+    assert!(!can_redo(&ui), "as a new step");
+    assert_eq!(steps(&ui), steps_before + 1, "just one");
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Adjust Film"));
+    run("edit.undo", json!({}));
+    assert_eq!(committed(&ui), settings);
+    assert_eq!(rendering(&ui), look);
+
     run("edit.undo", json!({}));
     pump(&mut ui, "the cached previews again", &|ui| {
         none_selected(ui) && all_ready(ui)
