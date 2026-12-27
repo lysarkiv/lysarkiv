@@ -9,7 +9,7 @@
 //! It works on as many threads as a scan, at background priority and
 //! behind foreground scans, and only for online photos.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -59,12 +59,25 @@ impl ThumbnailRequest {
     }
 }
 
+/// What became of a missing thumbnail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RebuildOutcome {
+    /// Its file is there now.
+    Made,
+    /// The original has none to read (no embedded preview, or a file the
+    /// decoder cannot read).
+    Unreadable,
+    /// It cannot be made now: the photo's drive is away, its file changed
+    /// since it was indexed (a scan reads it again), or the cache or the
+    /// archive could not be written.
+    Later,
+}
+
 /// A thumbnail made again, or one that could not be.
 #[derive(Clone, Debug)]
 pub struct Rebuilt {
     pub photo: PhotoId,
-    /// Whether the thumbnail's file is there now.
-    pub made: bool,
+    pub outcome: RebuildOutcome,
     /// The photo with its new thumbnail, when the catalog recorded one.
     pub updated: Option<LibraryPhoto>,
 }
@@ -76,7 +89,8 @@ struct State {
     urgent: VecDeque<PhotoId>,
     /// May hold photos already taken or made urgent; skipped when popped.
     checks: VecDeque<PhotoId>,
-    working: HashSet<PhotoId>,
+    /// Photos being looked at or made, and whether a tile waits for each.
+    working: HashMap<PhotoId, bool>,
     /// Threads serving the queue.
     running: usize,
 }
@@ -105,7 +119,7 @@ impl State {
             return None;
         }
         let taken = self.requests.remove(&id)?;
-        self.working.insert(id);
+        self.working.insert(id, urgent);
         Some(taken)
     }
 }
@@ -158,7 +172,8 @@ impl ThumbnailRebuilder {
     /// its file gone. Always answered with a [`Rebuilt`].
     pub fn rebuild(&self, request: ThumbnailRequest) {
         let mut state = self.shared.state.lock().expect("rebuild state");
-        if state.working.contains(&request.id) {
+        if let Some(urgent) = state.working.get_mut(&request.id) {
+            *urgent = true;
             return;
         }
         let id = request.id.clone();
@@ -181,7 +196,7 @@ impl ThumbnailRebuilder {
         state.requests.retain(|_, (_, urgent)| *urgent);
         state.checks.clear();
         for request in requests {
-            if state.working.contains(&request.id) || state.requests.contains_key(&request.id) {
+            if state.working.contains_key(&request.id) || state.requests.contains_key(&request.id) {
                 continue;
             }
             state.checks.push_back(request.id.clone());
@@ -192,6 +207,13 @@ impl ThumbnailRebuilder {
 
     pub fn try_result(&self) -> Option<Rebuilt> {
         self.results.try_recv().ok()
+    }
+
+    /// Whether a tile waits for a thumbnail whose file was found gone.
+    pub fn making_visible(&self) -> bool {
+        let state = self.shared.state.lock().expect("rebuild state");
+        state.requests.values().any(|(_, urgent)| *urgent)
+            || state.working.values().any(|urgent| *urgent)
     }
 
     /// Whether nothing is queued or being made.
@@ -247,7 +269,6 @@ fn work(shared: &Shared, sender: &Sender<Rebuilt>) {
     let decoder = RawDecoder;
     let mut library = None;
     loop {
-        shared.scans.wait_idle(&shared.stop);
         let next = {
             let mut state = shared.state.lock().expect("rebuild state");
             let next = if shared.stop.load(Ordering::Acquire) {
@@ -264,21 +285,32 @@ fn work(shared: &Shared, sender: &Sender<Rebuilt>) {
             return;
         };
         let id = request.id.clone();
-        let rebuilt = if shared.store.contains(&request.thumbnail) {
-            urgent.then(|| Rebuilt {
-                photo: id.clone(),
-                made: true,
-                updated: None,
-            })
+        // Looking costs one stat, so it does not wait for scans; only
+        // making a thumbnail does.
+        let made = if shared.store.contains(&request.thumbnail) {
+            None
         } else {
+            shared.scans.wait_idle(&shared.stop);
+            if shared.stop.load(Ordering::Acquire) {
+                return;
+            }
             Some(make(shared, &decoder, &mut library, request))
         };
-        shared
+        // A tile may have started waiting for it meanwhile.
+        let urgent = shared
             .state
             .lock()
             .expect("rebuild state")
             .working
-            .remove(&id);
+            .remove(&id)
+            .unwrap_or(urgent);
+        let rebuilt = made.or_else(|| {
+            urgent.then_some(Rebuilt {
+                photo: id,
+                outcome: RebuildOutcome::Made,
+                updated: None,
+            })
+        });
         if let Some(rebuilt) = rebuilt {
             if sender.send(rebuilt).is_err() {
                 return;
@@ -299,9 +331,9 @@ fn make(
     request: ThumbnailRequest,
 ) -> Rebuilt {
     let old = request.thumbnail;
-    let failed = Rebuilt {
+    let failed = |outcome| Rebuilt {
         photo: request.id.clone(),
-        made: false,
+        outcome,
         updated: None,
     };
     let job = Job {
@@ -319,10 +351,10 @@ fn make(
             | IndexOutcome::Unsupported { thumbnail, .. } => thumbnail,
             IndexOutcome::Failed(_) => None,
         },
-        WorkResult::Deferred => None,
+        WorkResult::Deferred => return failed(RebuildOutcome::Later),
     };
     let Some(entry) = entry else {
-        return failed;
+        return failed(RebuildOutcome::Unreadable);
     };
     if library.is_none() {
         *library = Library::open(&shared.catalog_path)
@@ -344,7 +376,7 @@ fn make(
             }
             Rebuilt {
                 photo: request.id,
-                made: true,
+                outcome: RebuildOutcome::Made,
                 updated: Some(photo),
             }
         }
@@ -353,7 +385,7 @@ fn make(
             if changed_key {
                 shared.store.remove(&entry.cache_key);
             }
-            failed
+            failed(RebuildOutcome::Later)
         }
     }
 }

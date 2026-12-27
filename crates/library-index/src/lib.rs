@@ -69,7 +69,7 @@ pub use offline::{
     LocalPreviewStatus, OfflineConfig, OfflinePreviews, OfflineStatus, PassActivity, PolicyCost,
     StoredView, VolumePreviewStatus, WantedPreview, free_bytes,
 };
-pub use rebuild::{Rebuilt, ThumbnailRebuilder, ThumbnailRequest};
+pub use rebuild::{RebuildOutcome, Rebuilt, ThumbnailRebuilder, ThumbnailRequest};
 pub use relink::{
     Duplicate, Found, Mismatch, PLAN_WORKERS, PlanItem, PlanProgress, RelinkPlan, plan_relink,
 };

@@ -291,6 +291,165 @@ fn missing_thumbnails_are_made_again_without_a_scan() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// A thumbnail found gone while its photo's drive is away is not shown
+/// unreadable for good: once the drive is back, it is made again.
+#[test]
+fn a_missing_thumbnail_is_made_once_its_drive_is_back() {
+    crate::assert_test_mode();
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-rebuild-away-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    // A folder of its own: the shared fixtures stay where other checks
+    // read them while this one is "unplugged".
+    let fixtures = own_fixtures(&workspace);
+    let catalog = workspace.join("catalog.sqlite3");
+    let cache = workspace.join("cache");
+    let paths = || library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: cache.clone(),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = super::test_library(&ui, paths());
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let before: Vec<_> = (0..3).map(|index| tile_pixels(&ui.app, index)).collect();
+    let volume = library.borrow().photos()[0].volume;
+    library.borrow_mut().shutdown();
+    drop(library);
+
+    // The cache is emptied while the drive is away (not yet noticed).
+    std::fs::remove_dir_all(&cache).expect("empty the cache");
+    let away = fixtures.with_extension("away");
+    std::fs::rename(&fixtures, &away).expect("unplug");
+    let library = super::test_library(&ui, paths());
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library
+        .borrow_mut()
+        .show_source(library::Source::All)
+        .expect("All Photos");
+    browse::show_grid(&ui.app, &library);
+    wait_for(&mut ui, &library, "the drive's volume", |_, library| {
+        library.is_idle()
+            && library
+                .volume_statuses()
+                .iter()
+                .any(|status| status.volume.id == volume)
+    });
+    assert!(
+        (0..3).all(|index| !tile_at(&ui.app, index).has_image),
+        "nothing to show while the drive is away"
+    );
+
+    // The drive goes away and comes back.
+    std::fs::rename(&away, &fixtures).expect("plug in");
+    for state in [
+        catalog_sqlite::VolumeState::Offline,
+        catalog_sqlite::VolumeState::Online,
+    ] {
+        let mut volumes = library.borrow().volume_statuses().to_vec();
+        for status in &mut volumes {
+            if status.volume.id == volume {
+                status.volume.state = state;
+            }
+        }
+        let online = state == catalog_sqlite::VolumeState::Online;
+        library
+            .borrow_mut()
+            .inject_volume_events(vec![library_index::VolumeEvent::Volumes {
+                volumes,
+                came_online: if online { vec![volume] } else { Vec::new() },
+                went_offline: if online { Vec::new() } else { vec![volume] },
+            }]);
+        ui.render();
+    }
+    wait_for(&mut ui, &library, "the thumbnails back", |ui, library| {
+        library.is_idle()
+            && (0..3).all(|index| tile_pixels(&ui.app, index) == before[index as usize])
+    });
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Opening an indexed folder whose thumbnails are all there never holds
+/// developed thumbnails back: only thumbnails being made hold them.
+#[test]
+fn an_indexed_folder_with_its_thumbnails_never_holds_developed_looks() {
+    crate::assert_test_mode();
+    let workspace = std::env::temp_dir().join(format!("desktop-hold-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    // Copies of its own: a link another check makes to the shared files
+    // changes them (their ctime), so they would be indexed again.
+    let fixtures = own_fixtures(&workspace);
+    let catalog = workspace.join("catalog.sqlite3");
+    let paths = || library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: workspace.join("cache"),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = super::test_library(&ui, paths());
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let ids = grid_ids(&library);
+    let mut edit = develop_settings::Adjustments::default();
+    edit.light.exposure_ev = 0.7;
+    let transfer =
+        develop_settings::SettingsTransfer::new(edit, [develop_settings::Section::Light]);
+    library
+        .borrow_mut()
+        .paste_settings(&ids, &transfer, "Paste Settings")
+        .expect("paste");
+    wait_for(
+        &mut ui,
+        &library,
+        "the developed thumbnails",
+        |_, library| library.is_idle() && library.developed_count() == 3,
+    );
+    library.borrow_mut().shutdown();
+    drop(library);
+
+    let library = super::test_library(&ui, paths());
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    browse::show_grid(&ui.app, &library);
+    let held = std::cell::Cell::new(false);
+    let opened = Instant::now();
+    library
+        .borrow_mut()
+        .open_folder(&fixtures)
+        .expect("open again");
+    wait_for(&mut ui, &library, "the folder shown", |ui, library| {
+        held.set(held.get() || library.holds_developed());
+        library.is_idle()
+            && opened.elapsed() > Duration::from_millis(300)
+            && (0..3).all(|index| tile_at(&ui.app, index).has_image)
+    });
+    assert!(!held.get(), "developed thumbnails were held back");
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Copies of the three fixtures in `workspace/photos` (clones where the
+/// file system can, never links).
+fn own_fixtures(workspace: &Path) -> PathBuf {
+    let fixtures = workspace.join("photos");
+    std::fs::create_dir_all(&fixtures).expect("workspace");
+    for entry in std::fs::read_dir(three_fixtures()).expect("fixtures") {
+        let path = entry.expect("fixture").path();
+        std::fs::copy(&path, fixtures.join(path.file_name().expect("a name")))
+            .expect("copy a fixture");
+    }
+    fixtures
+}
+
 /// The mean and largest difference of 16 × 16 cell averages of two images
 /// (RGBA or RGB, of about the same size), per channel in 8-bit steps.
 fn coarse_difference(a: &[u8], a_size: (u32, u32), b: &[u8], b_size: (u32, u32)) -> (f64, f64) {

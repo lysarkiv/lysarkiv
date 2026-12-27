@@ -1263,6 +1263,10 @@ impl LibraryController {
                 _ => Availability::Offline,
             };
             if photo.availability != availability {
+                // Back online: a thumbnail it could not make is made now.
+                if availability == Availability::Online {
+                    self.looks.forget_failures(&photo.id);
+                }
                 photo.availability = availability;
                 changed = true;
             }
@@ -1508,7 +1512,7 @@ impl LibraryController {
             }
             self.stacks.forget(&photo.id);
             // A scan may have made its missing thumbnail meanwhile.
-            self.looks.rebuilt(&photo.id, true);
+            self.looks.forget_failures(&photo.id);
             match self.row_of.get(&photo.id) {
                 Some(&row) => self.rows[row] = photo,
                 None => {
@@ -2794,6 +2798,14 @@ impl LibraryController {
             && !self.sidecars_busy()
     }
 
+    /// Whether developed thumbnails wait for embedded ones now.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn holds_developed(&self) -> bool {
+        self.renderer
+            .as_ref()
+            .is_some_and(DevelopedRenderer::is_held)
+    }
+
     pub fn first_thumbnail_latency(&self) -> Option<Duration> {
         self.first_thumbnail
     }
@@ -3463,7 +3475,9 @@ impl LibraryController {
     /// Shows the thumbnails taken from Lightroom's previews since the last
     /// drain. Returns whether a shown row changed.
     /// Whether embedded thumbnails are being made: a scan or an import
-    /// indexing, or missing ones made again. Developed thumbnails wait.
+    /// indexing new or changed files, or ones a tile on screen found gone
+    /// made again. Developed thumbnails wait (for at most
+    /// [`developed::HOLD_LIMIT`] at a time).
     fn making_embedded_thumbnails(&self) -> bool {
         (matches!(self.status, ScanStatus::Scanning)
             && self.progress.indexed < self.progress.queued)
@@ -3471,7 +3485,7 @@ impl LibraryController {
             || self
                 .rebuilder
                 .as_ref()
-                .is_some_and(|rebuilder| !rebuilder.is_idle())
+                .is_some_and(ThumbnailRebuilder::making_visible)
     }
 
     /// Asks for the thumbnails the decoders found gone, and takes those
@@ -3482,17 +3496,15 @@ impl LibraryController {
         };
         let mut changed = false;
         for id in std::mem::take(&mut self.looks.rebuild) {
-            match self.photo(&id).and_then(ThumbnailRequest::of) {
-                Some(request) => rebuilder.rebuild(request),
-                None => {
-                    self.looks.rebuilt(&id, false);
-                    changed = true;
-                }
+            // Offline (or never read from its file): it waits, as missing,
+            // for its drive to come back or a scan to read it.
+            if let Some(request) = self.photo(&id).and_then(ThumbnailRequest::of) {
+                rebuilder.rebuild(request);
             }
         }
         let mut updated = Vec::new();
         while let Some(rebuilt) = rebuilder.try_result() {
-            self.looks.rebuilt(&rebuilt.photo, rebuilt.made);
+            self.looks.rebuilt(&rebuilt.photo, rebuilt.outcome);
             updated.extend(
                 rebuilt
                     .updated

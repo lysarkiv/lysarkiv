@@ -21,8 +21,8 @@ use std::time::Instant;
 use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId, VersionId, VolumeId};
 use develop_settings::{DevelopSettings, RenderKey};
 use library_index::{
-    developed_entry, developed_key, developed_look, photo_camera, photo_develops_without_preview,
-    shows_develop_edits,
+    RebuildOutcome, developed_entry, developed_key, developed_look, photo_camera,
+    photo_develops_without_preview, shows_develop_edits,
 };
 use raw_loader::MosaicSource;
 
@@ -72,8 +72,9 @@ pub(super) struct Sources<'a> {
 
 pub(super) struct Looks {
     pub images: Lru<String, slint::Image>,
-    /// Images that cannot be decoded or rendered.
-    pub unreadable: HashSet<String>,
+    /// Images that cannot be decoded or rendered, with the photo they
+    /// are for when known: an update of the photo asks for them again.
+    pub unreadable: HashMap<String, Option<PhotoId>>,
     /// Embedded or Lightroom thumbnails whose cached file is gone, by
     /// image key, while they are made again: not asked for meanwhile.
     missing: HashMap<String, PhotoId>,
@@ -106,7 +107,7 @@ impl Looks {
     pub fn new(capacity: usize) -> Self {
         Self {
             images: Lru::new(capacity),
-            unreadable: HashSet::new(),
+            unreadable: HashMap::new(),
             missing: HashMap::new(),
             rebuild: Vec::new(),
             settings: HashMap::new(),
@@ -188,7 +189,7 @@ impl Looks {
             self.version_shown.insert(version.clone(), key);
             return (Some(image.clone()), false);
         }
-        let unreadable = self.unreadable.contains(&key);
+        let unreadable = self.unreadable.contains_key(&key);
         let mut fall_back = unreadable;
         match &look {
             Look::Embedded { entry, frame } => {
@@ -403,7 +404,7 @@ impl Looks {
         if let Some(image) = self.images.get(&key) {
             return (Some(image.clone()), false);
         }
-        let unreadable = self.unreadable.contains(&key);
+        let unreadable = self.unreadable.contains_key(&key);
         let mut fall_back = unreadable;
         match &look {
             Look::Embedded { entry, frame } => {
@@ -467,7 +468,7 @@ impl Looks {
         if let Some(image) = self.images.get(&key) {
             return (Some(image.clone()), false);
         }
-        let unreadable = self.unreadable.contains(&key);
+        let unreadable = self.unreadable.contains_key(&key);
         if let (Look::Embedded { entry, frame }, false, false, Some(loader)) = (
             look,
             unreadable,
@@ -513,15 +514,20 @@ impl Looks {
                     "library: thumbnail for {} unreadable: {error}",
                     decoded.photo.as_str()
                 );
-                self.unreadable.insert(decoded.key);
+                self.unreadable.insert(decoded.key, Some(decoded.photo));
                 true
             }
         }
     }
 
-    /// `photo`'s thumbnail was made again (`made`), or cannot be: its
-    /// images are asked for again, or shown unreadable.
-    pub fn rebuilt(&mut self, photo: &PhotoId, made: bool) {
+    /// What became of `photo`'s missing thumbnail: made again, so its
+    /// images are asked for anew; not readable from its file, so they show
+    /// unreadable; or not makeable now (its drive is away, or the file
+    /// changed), so they wait for an update of the photo.
+    pub fn rebuilt(&mut self, photo: &PhotoId, outcome: RebuildOutcome) {
+        if outcome == RebuildOutcome::Later {
+            return;
+        }
         let keys: Vec<String> = self
             .missing
             .iter()
@@ -530,10 +536,18 @@ impl Looks {
             .collect();
         for key in keys {
             self.missing.remove(&key);
-            if !made {
-                self.unreadable.insert(key);
+            if outcome == RebuildOutcome::Unreadable {
+                self.unreadable.insert(key, Some(photo.clone()));
             }
         }
+    }
+
+    /// Asks for `photo`'s images again, missing or unreadable ones too:
+    /// the photo changed (a scan read it, or its drive came back).
+    pub fn forget_failures(&mut self, photo: &PhotoId) {
+        self.missing.retain(|_, missing| missing != photo);
+        self.unreadable
+            .retain(|_, unreadable| unreadable.as_ref() != Some(photo));
     }
 
     fn render_missing(
@@ -593,7 +607,8 @@ impl Looks {
                         photo.id.as_str()
                     );
                 }
-                self.unreadable.insert(key);
+                self.unreadable
+                    .insert(key, photo.map(|photo| photo.id.clone()));
                 true
             }
         }
