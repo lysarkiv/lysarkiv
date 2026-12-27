@@ -27,6 +27,11 @@ bounded orientation reads, progress checkpoints and atomic cancellation
 (#364), and the import running in the background with its progress in a
 status bar while the Library stays usable.
 
+[Large offline Lightroom imports](tech/lightroom-roots-and-offline-import.md#large-offline-imports-518)
+covers the rule-input change counter (library schema v20), the folder that
+shows its first 400 photos at once, and the low-priority thumbnails
+(#518).
+
 <!-- Topic links also keep the former in-page anchors working. -->
 - [Archive switching (#333)](tech/catalog-switching.md#archive-switching-333)
 - <a name="proposed-stack"></a>[Proposed stack](tech/proposed-stack.md#proposed-stack)

@@ -1069,11 +1069,22 @@ impl SyncRunner {
 
 /// Lowers the calling thread to utility priority (CPU and I/O) on macOS,
 /// so background work yields to what the person is doing.
-pub(crate) fn set_utility_priority() {
+pub fn set_utility_priority() {
     #[cfg(target_os = "macos")]
     // SAFETY: sets only the calling thread's own QoS class.
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+/// Lowers the calling thread to background priority (CPU and I/O) on
+/// macOS: for long work nobody waits for, which may then take much
+/// longer (#518).
+pub fn set_background_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: sets only the calling thread's own QoS class.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
     }
 }
 

@@ -28,6 +28,7 @@ pub mod describe;
 mod developed;
 mod filmstrip;
 pub mod filter;
+mod folder_load;
 mod folders;
 pub mod grid;
 mod import;
@@ -520,6 +521,8 @@ pub struct LibraryController {
     /// Thumbnails from Lightroom's previews for photos imported while
     /// their volume was not connected (#227 step 5).
     lightroom_thumbnails: Option<LightroomThumbnails>,
+    /// The worker reading the shown folder's photos (#518).
+    folder_load: Option<folder_load::FolderLoad>,
     /// Makes embedded and Lightroom thumbnails again whose cached file is
     /// gone (the system may empty the cache at any time).
     rebuilder: Option<ThumbnailRebuilder>,
@@ -529,6 +532,8 @@ pub struct LibraryController {
     /// Measures how close imported develop settings come to Lightroom's
     /// previews (#319), in the background after an import.
     lightroom_delta_e: Option<DeltaETask>,
+    /// What the header shows of [`Self::background_work`].
+    shown_background_work: String,
     /// The threads of measurements stopped for a newer one, still finishing
     /// a photo: handed over on quit rather than waited for here.
     lightroom_delta_e_stopped: Vec<std::thread::JoinHandle<()>>,
@@ -726,9 +731,11 @@ impl LibraryController {
             offline,
             offline_view: offline_view::OfflineView::default(),
             lightroom_thumbnails,
+            folder_load: None,
             rebuilder,
             resume_top: None,
             lightroom_delta_e: None,
+            shown_background_work: String::new(),
             lightroom_delta_e_stopped: Vec::new(),
         };
         controller.offline_view_init(app);
@@ -860,9 +867,10 @@ impl LibraryController {
         self.positions.clear();
         self.prioritized.clear();
         self.looks.clear();
-        // What the catalog already has shows at once (#227); the scan's
-        // snapshot replaces it.
-        if let Some(rows) = self.catalog_folder_rows(&folder) {
+        // What the catalog already has shows at once (#227), the first
+        // photos now and the rest when read (#518); the scan's snapshot
+        // replaces it.
+        if let Some(rows) = self.first_folder_rows(&folder) {
             self.replace_rows(rows);
         }
         self.refilter();
@@ -924,8 +932,10 @@ impl LibraryController {
         while let Some(event) = self.index.as_ref().and_then(IndexService::try_event) {
             indexed |= self.apply(event);
         }
+        changed |= self.drain_folder_load();
         changed |= self.drain_lightroom_thumbnails();
         changed |= self.drain_delta_e();
+        self.publish_background_work();
         changed |= self.drain_sidecars();
         changed |= self.refresh_folders_if_due();
         changed |= self.poll_preview_flags();
@@ -986,6 +996,7 @@ impl LibraryController {
                 self.adopt_root(scanned, root.volume);
                 if folder {
                     let photos = self.scoped(photos);
+                    self.forget_folder_load();
                     self.replace_rows(photos);
                 }
                 self.folders_stale(true);
@@ -2807,6 +2818,7 @@ impl LibraryController {
                 .as_ref()
                 .is_none_or(ThumbnailRebuilder::is_idle)
             && self.smart.is_idle()
+            && self.folder_load.is_none()
             && !self.trash_busy()
             && !self.sidecars_busy()
     }
@@ -3485,8 +3497,6 @@ impl LibraryController {
         }
     }
 
-    /// Shows the thumbnails taken from Lightroom's previews since the last
-    /// drain. Returns whether a shown row changed.
     /// Whether embedded thumbnails are being made: a scan or an import
     /// indexing new or changed files, or ones a tile on screen found gone
     /// made again. Developed thumbnails wait (for at most
@@ -3531,6 +3541,9 @@ impl LibraryController {
         changed
     }
 
+    /// Shows the thumbnails taken from Lightroom's previews since the last
+    /// drain in the tiles. Returns whether the rest of the window needs
+    /// updating.
     fn drain_lightroom_thumbnails(&mut self) -> bool {
         let Some(task) = &self.lightroom_thumbnails else {
             return false;
@@ -3540,8 +3553,61 @@ impl LibraryController {
         if photos.is_empty() {
             return false;
         }
+        // Only the thumbnails changed: the tiles ask for them, and nothing
+        // else in the window needs updating (#518), which at 100,000 rows
+        // would cost the window 15 ms for each batch.
         self.upsert(photos);
-        true
+        self.update_tiles();
+        false
+    }
+
+    /// Long background work and how far it is, for the window's header, so
+    /// the user can see what keeps the computer busy (#518). Empty when
+    /// there is none.
+    pub fn background_work(&self) -> String {
+        let of = |done: u64, queued: usize| {
+            let done = done as usize;
+            format!("{} of {}", group_digits(done), group_digits(done + queued))
+        };
+        let mut parts = Vec::new();
+        if let Some(progress) = self.lightroom_thumbnail_progress() {
+            let done = progress.made + progress.without_preview + progress.failed;
+            if progress.queued > 0 {
+                parts.push(format!(
+                    "Making thumbnails from Lightroom previews: {}",
+                    of(done, progress.queued)
+                ));
+            } else if progress.references_queued > 0 {
+                parts.push(format!(
+                    "Keeping Lightroom previews to compare with: {}",
+                    of(progress.references, progress.references_queued)
+                ));
+            }
+        }
+        if let Some(progress) = self.lightroom_delta_e_progress()
+            && progress.busy
+            && progress.queued > 0
+        {
+            parts.push(format!(
+                "Comparing with Lightroom: {}",
+                of(progress.measured + progress.unmeasured, progress.queued)
+            ));
+        }
+        parts.join(", ")
+    }
+
+    /// Shows [`Self::background_work`] when it changed, without the rest
+    /// of the window's update.
+    fn publish_background_work(&mut self) {
+        let work = self.background_work();
+        if work == self.shown_background_work {
+            return;
+        }
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LibraryState>()
+                .set_background_work(work.as_str().into());
+        }
+        self.shown_background_work = work;
     }
 
     /// The background task's progress, for `ui.inspect`.
@@ -3699,6 +3765,10 @@ impl LibraryController {
                 count_label(self.rows.len(), "photo")
             )
         }];
+        if self.folder_load.is_some() {
+            // Only the first photos are shown yet (#518).
+            parts[0] = "Reading photos…".to_owned();
+        }
         let selected = self.selection_ids().len();
         if selected > 1 {
             parts.push(format!("{} selected", count_label(selected, "photo")));

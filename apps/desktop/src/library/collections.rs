@@ -595,6 +595,7 @@ impl LibraryController {
         self.restore_source_filter(&source);
         self.restore_availability(&source);
         self.source = Some(source);
+        self.forget_folder_load();
         self.status = ScanStatus::Idle;
         self.notice = None;
         self.prioritized.clear();

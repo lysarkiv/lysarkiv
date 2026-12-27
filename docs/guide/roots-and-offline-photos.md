@@ -16,6 +16,12 @@ policy keeps (by default the picked ones; see *Offline previews*) also
 Lightroom's larger preview, for the Loupe. A photo Lightroom has no
 preview of shows **No preview**. Nothing is written to Lightroom's files.
 
+The photos you are looking at get their thumbnails at once. The rest are
+made slowly, at low priority, so the computer stays quiet; with many
+thousands of offline photos this can take hours. While it works, the
+header says so, for example *Making thumbnails from Lightroom previews:
+1,240 of 105,000*, and the text goes away when it is done.
+
 When the disk or share is connected, the first scan finds the photos where
 Lightroom said they are: they keep everything imported, and get
 thumbnails of their own from the RAW files in place of Lightroom's.

@@ -16,7 +16,8 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::library::{Library, LibraryPhoto, PhotoFilter, RootId, ScanId, root_location, utf8};
 use crate::volumes::{
-    Located, ROOT_COLUMNS, VolumeId, folder_row, relative_subtree_bounds, root_from_row,
+    Located, ROOT_COLUMNS, VolumeId, derived_path_sql, folder_row, relative_subtree_bounds,
+    root_from_row,
 };
 use crate::{CatalogError, LibraryRoot, unix_time_ms};
 
@@ -176,6 +177,63 @@ impl Library {
                 Box::new(upper),
             ],
             filter,
+        )
+    }
+
+    /// The first `limit` photos of [`Library::photos_in_folder`] in the
+    /// byte order of their paths (the grid's), read in a few milliseconds whatever the folder's size (#518):
+    /// the grid shows them while the rest load. They walk the photos'
+    /// path index from the folder's path, so only the photos returned are
+    /// read.
+    pub fn first_photos_in_folder(
+        &self,
+        volume: VolumeId,
+        relative: &str,
+        subfolders: bool,
+        limit: usize,
+    ) -> Result<Vec<LibraryPhoto>, CatalogError> {
+        let Some(path) = self
+            .connection
+            .query_row(
+                &format!(
+                    "SELECT {} FROM volumes v WHERE v.id = ?1",
+                    derived_path_sql("v.mount_path", "?2")
+                ),
+                params![volume.value(), relative],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        else {
+            return Ok(Vec::new());
+        };
+        // Every photo below the folder has a path that starts with it and
+        // a slash ('0' follows '/').
+        let base = path.trim_end_matches('/');
+        let (lower, upper) = (format!("{base}/"), format!("{base}0"));
+        let folders = if subfolders {
+            "SELECT id FROM folders WHERE volume_id = ?1
+                 AND (?2 = '' OR relative_path = ?2
+                      OR (relative_path > ?3 AND relative_path < ?4))"
+        } else {
+            "SELECT id FROM folders WHERE volume_id = ?1 AND relative_path = ?2 AND ?3 = ?3 AND ?4 = ?4"
+        };
+        let (folder_lower, folder_upper) = relative_subtree_bounds(relative);
+        self.photos_where(
+            &format!(
+                "p.id IN (SELECT id FROM photos INDEXED BY photos_source
+                     WHERE source_path >= ?5 AND source_path < ?6 AND +folder_id IN ({folders})
+                     ORDER BY source_path LIMIT ?7)"
+            ),
+            vec![
+                Box::new(volume.value()),
+                Box::new(relative.to_owned()),
+                Box::new(folder_lower),
+                Box::new(folder_upper),
+                Box::new(lower),
+                Box::new(upper),
+                Box::new(i64::try_from(limit).unwrap_or(i64::MAX)),
+            ],
+            &PhotoFilter::default(),
         )
     }
 

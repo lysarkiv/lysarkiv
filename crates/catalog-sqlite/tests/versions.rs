@@ -112,7 +112,8 @@ fn dump(connection: &Connection) -> BTreeMap<String, Vec<Vec<String>>> {
     let tables: Vec<String> = connection
         .prepare(
             "SELECT name FROM sqlite_schema
-             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                 AND name != 'catalog_changes' ORDER BY name",
         )
         .expect("tables")
         .query_map([], |row| row.get(0))

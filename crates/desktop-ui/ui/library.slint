@@ -95,6 +95,9 @@ export struct LibraryFilter {
 export global LibraryState {
     // Whether the grid (rather than Develop or Compare) is showing.
     in-out property <bool> active: true;
+    // Long work in the background, with how far it is: what is using the
+    // computer (#518). Empty when there is none.
+    in property <string> background-work;
     in property <bool> has-source: false;
     // Archive ▸ Show Archive Sidebar's check mark (the grid's side panel).
     in property <bool> sidebar-shown: true;

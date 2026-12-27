@@ -249,3 +249,66 @@ fn an_older_scan_finishing_last_does_not_hide_what_a_newer_one_saw() {
         .expect("finish");
     assert_eq!(missing.len(), 1);
 }
+
+#[test]
+fn a_folders_first_photos_are_the_start_of_its_photos_in_path_order() {
+    let workspace = Workspace::new("first");
+    let photos = workspace.photos();
+    let mut library = workspace.library();
+    let root = library.open_root(&photos).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let paths: Vec<PathBuf> = [
+        "2024/b.raf",
+        "2024/a.raf",
+        "2024/Rome/c.raf",
+        "2024-old/d.raf",
+        "2024 x/e.raf",
+        "2023/f.raf",
+        "z.raf",
+    ]
+    .iter()
+    .map(|name| photos.join(name))
+    .collect();
+    register(&mut library, scan, &paths);
+    library
+        .finish_scan(scan, ScanOutcome::Completed)
+        .expect("finish");
+    let base = library.outermost_roots(root.volume).expect("roots")[0]
+        .relative
+        .clone();
+    let filter = PhotoFilter::default();
+    let names = |photos: Vec<catalog_sqlite::LibraryPhoto>| -> Vec<PathBuf> {
+        photos.into_iter().map(|photo| photo.path).collect()
+    };
+    for (relative, subfolders) in [
+        (format!("{base}/2024"), true),
+        (format!("{base}/2024"), false),
+        (base.clone(), true),
+    ] {
+        // In the grid's order: the paths' bytes.
+        let mut all = names(
+            library
+                .photos_in_folder(root.volume, &relative, subfolders, &filter)
+                .expect("all"),
+        );
+        all.sort_by(|a, b| {
+            a.as_os_str()
+                .as_encoded_bytes()
+                .cmp(b.as_os_str().as_encoded_bytes())
+        });
+        for limit in [1, 2, 3, 100] {
+            let mut first = names(
+                library
+                    .first_photos_in_folder(root.volume, &relative, subfolders, limit)
+                    .expect("first"),
+            );
+            first.sort_by(|a, b| {
+                a.as_os_str()
+                    .as_encoded_bytes()
+                    .cmp(b.as_os_str().as_encoded_bytes())
+            });
+            let expected: Vec<PathBuf> = all.iter().take(limit).cloned().collect();
+            assert_eq!(first, expected, "{relative} {subfolders} {limit}");
+        }
+    }
+}

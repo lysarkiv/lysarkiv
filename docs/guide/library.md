@@ -68,6 +68,9 @@ around existing folders becomes their parent. **+** on the heading opens
   inside it are checked in the background. An empty folder says *No
   photos from this folder in the archive*, with **Import Photos…** and
   **Sync Folder…**. Click a volume to see all its photos in the archive.
+  A folder with many photos shows its first ones at once and reads the
+  rest in the background; the status line says *Reading photos…* until
+  they are all there.
 - **Archive ▸ Include Subfolders** (also **Subfolders** in the header)
   decides whether a folder shows its subfolders' photos too. It is on
   until you turn it off, for as long as the app runs.

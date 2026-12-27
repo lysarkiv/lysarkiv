@@ -48,8 +48,10 @@ schema change: v8's `collections.rules_json` holds the rules and
   target never offer one.
 - **Counts off the UI thread.** `apps/desktop/src/library/smart.rs` runs a
   `Counter` thread with its own read connection. It recounts after a change
-  (the UI's writes bump `Library::change_counter` and say so at once;
-  others' commits show in `PRAGMA data_version`, polled every 250 ms), at
+  (the UI's writes say so at once; others' commits are polled every
+  250 ms in `Library::rule_input_changes`, a counter that triggers on the
+  tables rules read raise (library schema v20, #518), so writes rules
+  cannot see, such as Lightroom thumbnails, cause no recount), at
   least 500 ms apart, and then lists the photos of the smart source on
   screen so the grid follows its rules. The editor's rules are counted
   150 ms after the last change; a newer request replaces an older one, and

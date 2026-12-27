@@ -118,6 +118,10 @@
 //!   photos whose sidecar still waits to be saved (#191).
 //! - `library` v19: records for restoring deleted photos on shares, and
 //!   IDs that undo must not restore after permanent deletion (#372).
+//! - `library` v20: `catalog_changes.rule_inputs`, raised by triggers on
+//!   every change to a table smart collection rules read, so the smart
+//!   counts follow those changes and not every commit (#518). See
+//!   [`crate::rule_inputs`]. Schema only.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -132,7 +136,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 19;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 20;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -267,6 +271,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 19,
         apply: crate::relink::migrate_deleted,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 20,
+        apply: crate::rule_inputs::migrate,
         rebuilds_tables: false,
     },
 ];
