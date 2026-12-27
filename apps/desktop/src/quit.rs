@@ -111,24 +111,93 @@ fn millis(duration: Duration) -> u128 {
 #[cfg(target_os = "macos")]
 const MENU_WAIT: Duration = Duration::from_secs(2);
 
+/// Why the event loop ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The app quits: Cmd-Q, the window's close button, a Dock Quit.
+    Quit,
+    /// An archive switch: the app restarts on the new archive, unless a
+    /// [`Ending::Quit`] arrives before the loop has ended.
+    Switch,
+}
+
+/// What [`Exit::request`] asks the caller to do.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// End the event loop now.
+    EndNow,
+    /// Close the open menu, then end the loop once it is freed.
+    Wait,
+    /// A wait is already under way and ends the loop.
+    Joined,
+}
+
+/// The requests to end this thread's event loop.
+#[derive(Default)]
+struct Exit {
+    waiting: bool,
+    quit: bool,
+}
+
+impl Exit {
+    fn request(&mut self, ending: Ending, menu_open: bool) -> Step {
+        self.quit |= ending == Ending::Quit;
+        if self.waiting {
+            Step::Joined
+        } else if menu_open {
+            self.waiting = true;
+            Step::Wait
+        } else {
+            Step::EndNow
+        }
+    }
+}
+
+thread_local! {
+    static EXIT: std::cell::RefCell<Exit> = std::cell::RefCell::new(Exit::default());
+}
+
+/// Records that the app quits, for a loop that ends some other way (the
+/// window's close button), so a pending archive switch doesn't restart.
+pub fn quitting() {
+    EXIT.with(|exit| exit.borrow_mut().quit = true);
+}
+
+/// Whether a quit was asked for: an archive switch then doesn't restart.
+pub fn quit_requested() -> bool {
+    EXIT.with(|exit| exit.borrow().quit)
+}
+
 /// Ends the event loop, after closing any native menu still on screen
 /// (#516). On macOS 27, stopping the app while a menu is open makes
 /// AppKit free the menu's glass window twice as it tears the menu down,
 /// and the app crashes. An archive switch or a scripted quit can end the
 /// loop while a menu is open, so close it and wait until AppKit has freed
-/// its windows.
-pub fn exit_event_loop() -> Result<(), slint::EventLoopError> {
+/// its windows. A later request during that wait joins it rather than
+/// ending the loop early; a [`Ending::Quit`] still wins over a switch.
+pub fn exit_event_loop(ending: Ending) -> Result<(), slint::EventLoopError> {
     #[cfg(target_os = "macos")]
-    {
-        let open = menu::open_windows();
-        if !open.is_empty() {
-            eprintln!("quit: closing the open menu first");
-            menu::close();
-            quit_when_freed(open, Instant::now());
-            return Ok(());
+    let open = menu::windows();
+    #[cfg(target_os = "macos")]
+    let menu_open = !open.is_empty();
+    #[cfg(not(target_os = "macos"))]
+    let menu_open = false;
+    match EXIT.with(|exit| exit.borrow_mut().request(ending, menu_open)) {
+        Step::EndNow => slint::quit_event_loop(),
+        Step::Joined => {
+            eprintln!("quit: {ending:?} waits for the menu too");
+            Ok(())
+        }
+        Step::Wait => {
+            #[cfg(target_os = "macos")]
+            {
+                eprintln!("quit: closing the open menu first");
+                menu::close();
+                quit_when_freed(open, Instant::now());
+            }
+            Ok(())
         }
     }
-    slint::quit_event_loop()
 }
 
 #[cfg(target_os = "macos")]
@@ -144,6 +213,7 @@ fn quit_when_freed(windows: Vec<objc2::rc::Weak<objc2_app_kit::NSWindow>>, start
             if freed { "freed" } else { "still kept" },
             millis(started.elapsed())
         );
+        EXIT.with(|exit| exit.borrow_mut().waiting = false);
         if let Err(error) = slint::quit_event_loop() {
             eprintln!("quit: {error}");
         }
@@ -157,15 +227,17 @@ mod menu {
     use objc2_app_kit::{NSApplication, NSPopUpMenuWindowLevel, NSWindow};
 
     /// The windows of the menus on screen (from the menu bar or a context
-    /// menu): AppKit shows menus in windows at the pop-up menu level.
-    pub(super) fn open_windows() -> Vec<Weak<NSWindow>> {
+    /// menu): AppKit shows menus in windows at the pop-up menu level. A
+    /// menu that was just closed counts too: its windows are hidden at
+    /// once but freed only later, and ending the loop in between crashes.
+    pub(super) fn windows() -> Vec<Weak<NSWindow>> {
         let Some(main_thread) = MainThreadMarker::new() else {
             return Vec::new();
         };
         NSApplication::sharedApplication(main_thread)
             .windows()
             .iter()
-            .filter(|window| window.isVisible() && window.level() >= NSPopUpMenuWindowLevel)
+            .filter(|window| window.level() >= NSPopUpMenuWindowLevel)
             .map(|window| Weak::from_retained(&window))
             .collect()
     }
@@ -251,6 +323,22 @@ pub mod stuck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_during_the_menu_wait_joins_it_and_a_quit_wins_over_a_switch() {
+        let mut exit = Exit::default();
+        assert_eq!(exit.request(Ending::Switch, true), Step::Wait);
+        assert!(!exit.quit);
+        // The menu is already hidden, but the wait still ends the loop.
+        assert_eq!(exit.request(Ending::Switch, false), Step::Joined);
+        assert_eq!(exit.request(Ending::Quit, false), Step::Joined);
+        assert!(exit.quit, "a Quit during a switch's wait quits");
+
+        let mut exit = Exit::default();
+        assert_eq!(exit.request(Ending::Quit, false), Step::EndNow);
+        assert_eq!(exit.request(Ending::Switch, false), Step::EndNow);
+        assert!(exit.quit, "a switch after a Quit doesn't restart");
+    }
     use std::sync::mpsc;
 
     #[test]
