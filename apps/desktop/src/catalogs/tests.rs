@@ -26,7 +26,8 @@ impl Drop for Workspace {
 #[test]
 fn create_never_replaces_and_open_refuses_missing_unrelated_or_locked_files() {
     let dir = Workspace::new("safe-open");
-    let path = dir.0.join("Trip.sqlite3");
+    let path = dir.0.join("Trip.lysarkiv");
+    let db = bundle::database(&path);
     let held = prepare(&path, true).unwrap();
     assert!(
         prepare(&path, false)
@@ -34,48 +35,112 @@ fn create_never_replaces_and_open_refuses_missing_unrelated_or_locked_files() {
             .unwrap()
             .contains("already open")
     );
-    let before = fs::read(&path).unwrap();
+    let before = fs::read(&db).unwrap();
     assert!(prepare(&path, true).is_err());
-    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&db).unwrap(), before);
     drop(held);
     drop(when_released(|| prepare(&path, false)));
-    assert!(prepare(&dir.0.join("missing.sqlite3"), false).is_err());
-    assert!(!dir.0.join("missing.sqlite3").exists());
-    let unrelated = dir.0.join("notes.txt");
+    let missing = dir.0.join("missing.lysarkiv");
+    assert!(prepare(&missing, false).is_err());
+    assert!(!missing.exists());
+    let unrelated = dir.0.join("notes.lysarkiv");
     fs::write(&unrelated, b"not a catalog").unwrap();
     assert!(prepare(&unrelated, false).is_err());
     assert_eq!(fs::read(&unrelated).unwrap(), b"not a catalog");
+    let legacy = dir.0.join("catalog.sqlite3");
+    drop(catalog_sqlite::Library::open(&legacy).unwrap());
+    let old_bytes = fs::read(&legacy).unwrap();
+    assert!(prepare(&legacy, false).is_err());
+    assert_eq!(fs::read(legacy).unwrap(), old_bytes);
 }
 
 #[test]
-fn a_failed_new_catalog_removes_only_the_file_it_created() {
-    let dir = Workspace::new("failed-new");
-    let path = dir.0.join("Trip.sqlite3");
-    // Another instance holds this name's lock, so New fails after creating it.
-    let sidecar = fs::File::create(dir.0.join("Trip.sqlite3.lock")).unwrap();
-    sidecar.try_lock().unwrap();
-    assert!(prepare(&path, true).err().unwrap().contains("already open"));
-    assert!(!path.exists(), "no empty file is left behind");
-    drop(sidecar);
-    drop(when_released(|| prepare(&path, true)));
-    // A failed Open never removes an existing file.
-    let held = when_released(|| CatalogLock::acquire(&path));
-    assert!(prepare(&path, false).is_err());
-    assert!(path.exists());
-    drop(held);
+fn a_failed_lock_does_not_leave_a_bundle_that_blocks_retry() {
+    let dir = Workspace::new("failed-lock");
+    let path = dir.0.join("Trip.lysarkiv");
+    let error = prepare_with_lock(&path, true, |bundle| {
+        fs::File::create(bundle.join(bundle::LOCK)).unwrap();
+        Err("volume does not support archive locks".into())
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error, "volume does not support archive locks");
+    assert!(!path.exists());
+    drop(prepare(&path, true).unwrap());
+}
+
+#[test]
+fn a_bundle_moves_with_its_settings_and_recreates_missing_thumbnails() {
+    let dir = Workspace::new("move");
+    let path = dir.0.join("Trip.lysarkiv");
+    drop(prepare(&path, true).unwrap());
+    assert!(path.join("lock").is_file());
+    assert!(path.join("luts").is_dir());
+    let layout = crate::layout::Layout::path_for(&bundle::database(&path));
+    fs::write(&layout, "layout").unwrap();
+    fs::write(path.join("previews").join("durable-preview"), "preview").unwrap();
+    fs::remove_dir(path.join("thumbnails")).unwrap();
+    let moved = dir.0.join("Moved.lysarkiv");
+    fs::rename(path, &moved).unwrap();
+    drop(when_released(|| prepare(&moved, false)));
+    assert!(moved.join("thumbnails").is_dir());
+    assert_eq!(fs::read(moved.join("settings/layout")).unwrap(), b"layout");
+    assert_eq!(
+        fs::read(moved.join("previews/durable-preview")).unwrap(),
+        b"preview"
+    );
+    #[cfg(target_os = "macos")]
+    for (path, expected) in [
+        (&moved, false),
+        (&moved.join("previews"), false),
+        (&moved.join("thumbnails"), true),
+    ] {
+        use objc2_foundation::{NSArray, NSNumber, NSString, NSURL, NSURLIsExcludedFromBackupKey};
+        let url =
+            NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path.to_str().unwrap()), true);
+        // SAFETY: Foundation provides an immutable resource-key string.
+        let key = unsafe { NSURLIsExcludedFromBackupKey };
+        let values = url
+            .resourceValuesForKeys_error(&NSArray::from_slice(&[key]))
+            .unwrap();
+        let excluded = values
+            .objectForKey(key)
+            .and_then(|value| value.downcast::<NSNumber>().ok())
+            .is_some_and(|value| value.boolValue());
+        assert_eq!(excluded, expected, "{}", path.display());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bundle_does_not_use_a_cache_folder_outside_the_archive() {
+    let dir = Workspace::new("linked-cache");
+    let path = dir.0.join("Trip.lysarkiv");
+    drop(prepare(&path, true).unwrap());
+    let outside = dir.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let cache = path.join("thumbnails");
+    fs::remove_dir(&cache).unwrap();
+    std::os::unix::fs::symlink(&outside, &cache).unwrap();
+    let error = prepare(&path, false).err().unwrap();
+    assert!(
+        error.contains("must be a folder inside the archive"),
+        "{error}"
+    );
+    assert!(cache.symlink_metadata().unwrap().is_symlink());
 }
 
 #[cfg(unix)]
 #[test]
 fn the_default_catalog_is_recognised_under_any_path() {
     let dir = Workspace::new("default");
-    let default = dir.0.join("catalog.sqlite3");
-    let other = dir.0.join("Trip.sqlite3");
-    fs::write(&default, b"").unwrap();
-    fs::write(&other, b"").unwrap();
+    let default = dir.0.join("Lysarkiv.lysarkiv");
+    let other = dir.0.join("Trip.lysarkiv");
+    fs::create_dir(&default).unwrap();
+    fs::create_dir(&other).unwrap();
     let alias = dir.0.join("alias");
     std::os::unix::fs::symlink(&dir.0, &alias).unwrap();
-    assert!(is_default(&alias.join("catalog.sqlite3"), Some(&default)));
+    assert!(is_default(&alias.join("Lysarkiv.lysarkiv"), Some(&default)));
     assert!(!is_default(&other, Some(&default)));
     assert!(!is_default(&default, None));
 }
@@ -87,16 +152,22 @@ fn launch_fallback_override_and_shared_preferences_do_not_erase_each_other() {
     crate::preferences::set_test_path(prefs_path.clone());
     fs::write(
         &prefs_path,
-        "preferences=1\noverlay.size=larger\nappearance=warm\n",
+        "preferences=1\noverlay.size=larger\nappearance=warm\ncatalog.last=\"old.sqlite3\"\ncatalog.recent=[\"old.sqlite3\"]\n",
     )
     .unwrap();
-    let missing = dir.0.join("unplugged.sqlite3");
+    let default = dir.0.join("default.lysarkiv");
+    assert!(Preferences::load().unwrap().recent.is_empty());
+    assert_eq!(
+        startup(None, Some(default.clone())).unwrap(),
+        (default.clone(), None)
+    );
+    assert!(startup(Some(dir.0.join("old.sqlite3")), None).is_err());
+    let missing = dir.0.join("unplugged.lysarkiv");
     Preferences::remember(&missing).unwrap();
-    let default = dir.0.join("default.sqlite3");
     let (selected, note) = startup(None, Some(default.clone())).unwrap();
     assert_eq!(selected, default);
-    assert!(note.unwrap().contains("unplugged.sqlite3"));
-    let explicit = dir.0.join("explicit.sqlite3");
+    assert!(note.unwrap().contains("unplugged.lysarkiv"));
+    let explicit = dir.0.join("explicit.lysarkiv");
     assert_eq!(
         startup(Some(explicit.clone()), None).unwrap(),
         (explicit, None)
@@ -107,11 +178,11 @@ fn launch_fallback_override_and_shared_preferences_do_not_erase_each_other() {
         (default, None)
     );
     for index in 0..10 {
-        Preferences::remember(&dir.0.join(format!("{index}.sqlite3"))).unwrap();
+        Preferences::remember(&dir.0.join(format!("{index}.lysarkiv"))).unwrap();
     }
     let prefs = Preferences::load().unwrap();
     assert_eq!(prefs.recent.len(), 8);
-    assert!(prefs.recent[0].ends_with("9.sqlite3"));
+    assert!(prefs.recent[0].ends_with("9.lysarkiv"));
     Preferences::change(|prefs| prefs.recent.clear()).unwrap();
     let text = fs::read_to_string(&prefs_path).unwrap();
     assert!(text.contains("overlay.size=larger\nappearance=warm\n"));
@@ -120,7 +191,7 @@ fn launch_fallback_override_and_shared_preferences_do_not_erase_each_other() {
             .unwrap()
             .last
             .unwrap()
-            .ends_with("9.sqlite3")
+            .ends_with("9.lysarkiv")
     );
     fs::write(
         &prefs_path,
@@ -128,7 +199,7 @@ fn launch_fallback_override_and_shared_preferences_do_not_erase_each_other() {
     )
     .unwrap();
     assert!(Preferences::change(|prefs| prefs.recent.clear()).is_err());
-    let (_, note) = startup(None, Some(dir.0.join("default.sqlite3"))).unwrap();
+    let (_, note) = startup(None, Some(dir.0.join("default.lysarkiv"))).unwrap();
     assert!(note.unwrap().contains("Could not read archive preferences"));
 }
 
@@ -136,8 +207,8 @@ fn launch_fallback_override_and_shared_preferences_do_not_erase_each_other() {
 #[test]
 fn locks_survive_exec_but_old_and_failed_exec_locks_are_released() {
     let dir = Workspace::new("exec");
-    let old = dir.0.join("old.sqlite3");
-    let next = dir.0.join("next.sqlite3");
+    let old = dir.0.join("old.lysarkiv");
+    let next = dir.0.join("next.lysarkiv");
     drop(prepare(&old, true).unwrap());
     drop(prepare(&next, true).unwrap());
     let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -168,8 +239,8 @@ fn exec_lock_helper() {
     let Some(dir) = std::env::var_os("PWL333_EXEC_TEST").map(PathBuf::from) else {
         return;
     };
-    let old = dir.join("old.sqlite3");
-    let next = dir.join("next.sqlite3");
+    let old = dir.join("old.lysarkiv");
+    let next = dir.join("next.lysarkiv");
     if std::env::var_os("PWL333_EXEC_REPLACED").is_some() {
         let _next_lock = CatalogLock::acquire(&next).unwrap();
         assert!(CatalogLock::acquire(&next).is_err());

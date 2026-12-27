@@ -768,11 +768,12 @@ is the window's starting point when there is no photo to open:
   `library_shutdown_during_indexing_joins_promptly_and_keeps_the_catalog_consistent`
   covers this.
 
-The thumbnail cache lives in `~/Library/Caches/Lysarkiv` next to
-the default archive. With `--catalog PATH` it lives in `PATH.cache`. It is
-never placed next to the originals. Edited photos' developed thumbnails
-(#108) live in its `thumbnails/developed/` directory, keyed by their
-settings and trimmed to 512 MiB; see [Developed
+Each `.lysarkiv` archive keeps its remakeable thumbnails in `thumbnails/`
+and its offline previews in `previews/`. On macOS, Time Machine skips
+`thumbnails/` but keeps `previews/`. No thumbnail cache is written beside
+the originals. Edited photos' developed thumbnails (#108) live in
+`thumbnails/developed/`, keyed by their settings and trimmed to 512 MiB;
+see [Developed
 thumbnails](tech/developed-thumbnails.md#developed-thumbnails-108). The headless check
 `library_indexes_navigates_opens_develop_and_returns_by_id` (in
 `apps/desktop/tests/ui_check/mod.rs`) indexes `fixtures/raw` into a temp archive,

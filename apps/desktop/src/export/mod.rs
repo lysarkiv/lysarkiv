@@ -87,9 +87,7 @@ impl Default for ExportSettings {
 impl ExportSettings {
     /// Where the settings of the catalog at `catalog` are kept.
     pub fn path_for(catalog: &Path) -> PathBuf {
-        let mut name = catalog.file_name().unwrap_or_default().to_os_string();
-        name.push(".export-settings");
-        catalog.with_file_name(name)
+        crate::catalogs::bundle::setting(catalog, "export-settings")
     }
 
     /// Reads `key=value` lines; unknown keys and bad values keep defaults.

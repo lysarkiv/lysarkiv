@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::{cell::RefCell, future::Future, rc::Rc, task::Poll};
 
+const NEW_ARCHIVE_NAME: &str = "Untitled.lysarkiv";
+
 /// Asks the user for a folder of photos to open with the platform's own
 /// dialog. `Ok(None)` means the user cancelled. Must be called on the UI
 /// (main) thread. No picker spins a nested event loop.
@@ -19,16 +21,16 @@ pub async fn pick_folder() -> Result<Option<PathBuf>, String> {
     .await
 }
 
-pub async fn pick_catalog() -> Result<Option<PathBuf>, String> {
-    choose("Open", "Choose a Lysarkiv archive.", Choose::File, None).await
+pub async fn pick_catalog(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    choose("Open", "Choose a Lysarkiv archive.", Choose::Archive, start).await
 }
 
-pub async fn pick_new_catalog() -> Result<Option<PathBuf>, String> {
+pub async fn pick_new_catalog(start: Option<&Path>) -> Result<Option<PathBuf>, String> {
     choose(
         "Create",
         "Create a new Lysarkiv archive.",
-        Choose::Save,
-        None,
+        Choose::SaveArchive,
+        start,
     )
     .await
 }
@@ -222,7 +224,8 @@ enum Choose {
     Folder { can_create: bool },
     File,
     FileOrFolder,
-    Save,
+    Archive,
+    SaveArchive,
 }
 
 async fn choose(
@@ -241,14 +244,17 @@ async fn choose(
             crate::test_support::picker::Request {
                 prompt: prompt.to_owned(),
                 message: message.to_owned(),
-                directories: matches!(what, Choose::Folder { .. } | Choose::FileOrFolder),
+                directories: matches!(
+                    what,
+                    Choose::Folder { .. } | Choose::FileOrFolder | Choose::Archive
+                ),
                 files: !matches!(what, Choose::Folder { .. }),
                 create_directories: matches!(
                     what,
-                    Choose::Folder { can_create: true } | Choose::Save
+                    Choose::Folder { can_create: true } | Choose::SaveArchive
                 ),
                 start: start.map(Path::to_path_buf),
-                save_name: matches!(what, Choose::Save).then(|| "Untitled.sqlite3".into()),
+                save_name: matches!(what, Choose::SaveArchive).then(|| NEW_ARCHIVE_NAME.into()),
             },
             complete,
         );
@@ -285,7 +291,7 @@ async fn native_choose(
 ) -> Result<Option<PathBuf>, String> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSModalResponseCancel, NSModalResponseOK, NSOpenPanel};
-    use objc2_foundation::{NSString, NSURL};
+    use objc2_foundation::{NSArray, NSString, NSURL};
 
     let main_thread = MainThreadMarker::new().ok_or("the picker must run on the main thread")?;
     let parent = ns_window(app).ok_or("the picker could not find the app's window")?;
@@ -295,20 +301,32 @@ async fn native_choose(
         parent.deminiaturize(None);
     }
     parent.makeKeyAndOrderFront(None);
-    let panel = if matches!(what, Choose::Save) {
+    let panel = if matches!(what, Choose::SaveArchive) {
         let panel = objc2_app_kit::NSSavePanel::savePanel(main_thread);
-        panel.setNameFieldStringValue(&NSString::from_str("Untitled.sqlite3"));
+        panel.setNameFieldStringValue(&NSString::from_str(NEW_ARCHIVE_NAME));
+        panel.setCanSelectHiddenExtension(false);
+        panel.setExtensionHidden(false);
         panel
     } else {
         let panel = NSOpenPanel::openPanel(main_thread);
-        panel.setCanChooseDirectories(!matches!(what, Choose::File));
+        panel.setCanChooseDirectories(
+            matches!(what, Choose::Folder { .. } | Choose::FileOrFolder)
+                || matches!(what, Choose::Archive) && !crate::launch::running_from_app_bundle(),
+        );
         panel.setCanChooseFiles(!matches!(what, Choose::Folder { .. }));
         panel.setAllowsMultipleSelection(false);
         objc2::rc::Retained::into_super(panel)
     };
+    if matches!(what, Choose::Archive | Choose::SaveArchive) {
+        // Filter by extension even when running a binary with no registered UTI.
+        let extension = NSString::from_str(crate::catalogs::bundle::EXTENSION);
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_slice(&[&*extension])));
+        panel.setTreatsFilePackagesAsDirectories(false);
+    }
     panel.setCanCreateDirectories(matches!(
         what,
-        Choose::Folder { can_create: true } | Choose::Save
+        Choose::Folder { can_create: true } | Choose::SaveArchive
     ));
     panel.setPrompt(Some(&NSString::from_str(prompt)));
     panel.setMessage(Some(&NSString::from_str(message)));
@@ -371,7 +389,7 @@ async fn native_choose(
         Choose::Folder { .. } => {
             "no native folder picker on this platform yet: pass a folder on the command line"
         }
-        Choose::File | Choose::FileOrFolder | Choose::Save => {
+        Choose::File | Choose::FileOrFolder | Choose::Archive | Choose::SaveArchive => {
             "no native file picker on this platform yet: pass a path to the command"
         }
     }

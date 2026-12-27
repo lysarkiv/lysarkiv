@@ -20,8 +20,8 @@ pub(super) fn prepare(
     raw_loader::set_raw_exposure_bias(&mut bytes, -2.72).ok_or("no RAF bias record")?;
     let path = folder.join(COPY);
     fs::write(&path, bytes)?;
-    let catalog = context.dir.join("exposure-bias.sqlite3");
-    let mut edits = EditCatalog::open(&catalog)?;
+    let catalog = context.dir.join("exposure-bias.lysarkiv");
+    let mut edits = EditCatalog::open(&seed_archive(&catalog)?)?;
     let photo = edits.photo_for_source(&path)?;
     edits.save(
         &photo,

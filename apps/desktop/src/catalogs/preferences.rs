@@ -46,13 +46,10 @@ pub fn read_text(path: &Path) -> Result<String, String> {
 impl Preferences {
     pub fn load() -> Result<Self, String> {
         let path = crate::preferences::path().ok_or("No app preferences folder is available")?;
-        Self::parse(&read_text(&path)?, crate::data_migration::archive_path)
+        Self::parse(&read_text(&path)?)
     }
 
-    pub(crate) fn parse(
-        text: &str,
-        archive_path: impl Fn(PathBuf) -> PathBuf,
-    ) -> Result<Self, String> {
+    fn parse(text: &str) -> Result<Self, String> {
         let mut prefs = Self::default();
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key.trim() {
@@ -64,13 +61,15 @@ impl Preferences {
                 "catalog.recent" => {
                     prefs.recent =
                         serde_json::from_str(value).map_err(|error| error.to_string())?;
+                    prefs
+                        .recent
+                        .retain(|path| super::bundle::has_extension(path));
                     prefs.recent.truncate(8);
-                    prefs.recent = prefs.recent.into_iter().map(&archive_path).collect();
                 }
                 "catalog.last" => {
                     prefs.last = serde_json::from_str::<Option<PathBuf>>(value)
                         .map_err(|error| error.to_string())?
-                        .map(&archive_path);
+                        .filter(|path| super::bundle::has_extension(path));
                 }
                 _ => {}
             }
@@ -81,7 +80,7 @@ impl Preferences {
     pub fn change(change: impl FnOnce(&mut Self)) -> Result<Self, String> {
         let path = crate::preferences::path().ok_or("No app preferences folder is available")?;
         let text = read_text(&path)?;
-        let mut prefs = Self::parse(&text, crate::data_migration::archive_path)?;
+        let mut prefs = Self::parse(&text)?;
         change(&mut prefs);
         let mut text = text
             .lines()
@@ -107,6 +106,7 @@ impl Preferences {
     }
 
     pub fn remember(path: &Path) -> Result<Self, String> {
+        super::bundle::validate(path)?;
         Self::change(|prefs| {
             prefs.last = Some(path.to_owned());
             prefs.recent.retain(|entry| entry != path);

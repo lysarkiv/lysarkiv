@@ -101,7 +101,7 @@ pub const DEFAULT_GROUP: &str = "My Looks";
 pub const FULL_AMOUNT: f32 = 100.0;
 
 /// The per-user data folder for the desktop app. Prefer the
-/// new location, but keep using the old one until the desktop app moves it.
+/// new location if it exists, but keep using older app data in place.
 pub fn user_data_dir() -> Option<PathBuf> {
     if let Some(dir) = user_data_dir_override() {
         return Some(dir);

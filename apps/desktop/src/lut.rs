@@ -1,15 +1,12 @@
-//! LUTs (#81, #368): the app-wide LUT store, the choice a LUT makes for a
+//! LUTs (#81, #368): the archive's LUT store, the choice a LUT makes for a
 //! photo, the photo's LUT atop the LUTs section and (in [`panel`]) the LUTs
 //! panel, which lists, previews, applies, renames, moves, duplicates and
 //! deletes them.
 //!
-//! The store is `LUTs` in the per-user data folder, beside `Presets`
-//! (`develop_settings::luts::LutStore`). A photo stores the LUT's
+//! The store is `luts/` in the archive. Presets keep their own copies in
+//! the per-user data folder so they can be used across archives. A photo stores the LUT's
 //! fingerprint, name, input and strength, so a LUT's original can move or
 //! go, and renaming or moving it in the store keeps every photo's look.
-//! When the store is set, a catalog's pre-#368 library (`<catalog>.luts`)
-//! and the presets' old `Preset LUTs` are moved into it, and the catalog's
-//! and presets' LUT names are brought in step with the store's.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -27,7 +24,7 @@ mod panel;
 
 pub use panel::{inspect as inspect_panel, install as install_panel, publish_rows};
 
-/// The app's LUT store, listed once and after each change.
+/// The archive's LUT store, listed once and after each change.
 #[derive(Debug, Default)]
 pub struct LutLibrary {
     catalog: Option<PathBuf>,
@@ -50,20 +47,27 @@ impl LutLibrary {
         }
     }
 
-    /// Uses the LUT store in the per-user data folder `root` (or none, as
-    /// in tests and `--commands`): registers it so its LUTs render (in
-    /// Develop, thumbnails and exports alike), moves the catalog's own
-    /// older library and the presets' old LUT copies into it, and brings
-    /// the catalog's and the presets' LUT names in step with the store's.
+    /// Registers the archive's LUTs and the shared copies used by presets.
     pub fn set_root(&mut self, root: Option<&Path>) {
-        self.store = root.map(LutStore::in_dir);
+        let bundle = self
+            .catalog
+            .as_deref()
+            .and_then(crate::catalogs::bundle::containing);
+        let shared = root.map(LutStore::in_dir);
+        self.store = bundle
+            .map(|bundle| LutStore::new(bundle.join(crate::catalogs::bundle::LUTS)))
+            .or_else(|| shared.clone());
         self.migration.clear();
         self.panel = panel::PanelState::default();
-        if let (Some(root), Some(store)) = (root, &self.store) {
+        if let Some(store) = &self.store {
+            store.register();
+        }
+        if let (Some(root), Some(store)) = (root, &shared) {
             store.register();
             let legacy = self
                 .catalog
                 .as_deref()
+                .filter(|_| bundle.is_none())
                 .map(luts::library_dir_for)
                 .into_iter()
                 .chain(std::iter::once(root.join(LUT_SHELF_DIR)));
@@ -84,6 +88,36 @@ impl LutLibrary {
                 eprintln!("lysarkiv warning: LUT names: {error}");
             }
         }
+    }
+
+    /// Keeps a copy for a shared preset when its LUT is held in this archive.
+    pub(crate) fn keep_for_preset(
+        &self,
+        preset: &develop_settings::presets::Preset,
+        presets: &PresetStore,
+    ) -> Result<(), String> {
+        if let Some(id) = preset.lut().and_then(|lut| lut.id.as_deref())
+            && let Some(archive) = &self.store
+        {
+            Self::copy_lut(id, archive, presets.lut_store())?;
+        }
+        Ok(())
+    }
+
+    /// Keeps a preset's LUT with the photos to which the preset is applied.
+    pub(crate) fn keep_for_archive(
+        &mut self,
+        preset: &develop_settings::presets::Preset,
+        presets: &PresetStore,
+    ) -> Result<bool, String> {
+        if let Some(id) = preset.lut().and_then(|lut| lut.id.as_deref())
+            && let Some(archive) = &self.store
+            && Self::copy_lut(id, presets.lut_store(), archive)?
+        {
+            self.refresh();
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Lists the store again, and looks again for missing LUTs.
@@ -126,7 +160,20 @@ impl LutLibrary {
     fn require(&self) -> Result<&LutStore, String> {
         self.store
             .as_ref()
-            .ok_or_else(|| "there is no LUT store (no per-user data folder)".to_owned())
+            .ok_or_else(|| "there is no LUT store (no archive is open)".to_owned())
+    }
+
+    fn copy_lut(id: &str, from: &LutStore, to: &LutStore) -> Result<bool, String> {
+        if from == to || to.find_id(id).is_some() {
+            return Ok(false);
+        }
+        if let Some(entry) = from.find_id(id) {
+            return to
+                .import(&entry.path, &entry.group)
+                .map(|result| result.added)
+                .map_err(|error| format!("Could not keep LUT “{}”: {error}", entry.name));
+        }
+        Ok(false)
     }
 
     /// Imports `source` (a `.cube` file) into the store's own folder; its
@@ -433,6 +480,46 @@ fn set_strings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_preset_keeps_its_lut_in_each_archive_where_it_is_applied() {
+        use develop_settings::presets::{Preset, PresetGroup};
+
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("First.lysarkiv");
+        let second = dir.path().join("Second.lysarkiv");
+        let root = dir.path().join("user");
+        let cube = image_domain::Lut3d::from_fn(2, |[r, g, b]| [b, g, r])
+            .unwrap()
+            .to_cube();
+        let source = dir.path().join("Look.cube");
+        std::fs::write(&source, &cube).unwrap();
+        let presets = PresetStore::in_dir(&root);
+        let mut library = LutLibrary::new(Some(&crate::catalogs::bundle::database(&first)));
+        library.set_root(Some(&root));
+        let entry = library.import(&source).unwrap();
+        assert!(entry.path.starts_with(first.join("luts")));
+        assert!(presets.lut_store().find_id(&entry.id).is_none());
+        let adjustment = develop_settings::Adjustments {
+            lut: LutAdjustments::with_lut(&entry.id, &entry.name, entry.input),
+            ..develop_settings::Adjustments::default()
+        };
+        let preset = Preset::capture(
+            "Look",
+            &adjustment,
+            &[PresetGroup::Section(develop_settings::Section::Lut)],
+        );
+        library.keep_for_preset(&preset, &presets).unwrap();
+        assert!(presets.lut_store().find_id(&entry.id).is_some());
+
+        let mut library = LutLibrary::new(Some(&crate::catalogs::bundle::database(&second)));
+        library.set_root(Some(&root));
+        assert!(library.keep_for_archive(&preset, &presets).unwrap());
+        let copied = library.store().unwrap().find_id(&entry.id).unwrap();
+        assert!(copied.path.starts_with(second.join("luts")));
+        assert_eq!(std::fs::read(copied.path).unwrap(), cube.as_bytes());
+        assert!(!library.keep_for_archive(&preset, &presets).unwrap());
+    }
 
     fn entry(id: char, name: &str, input: LutInput) -> LutEntry {
         LutEntry {

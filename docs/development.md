@@ -19,7 +19,7 @@ cargo run --release --locked -p lysarkiv -- \
 
 # Open a folder in the Library with a throwaway archive:
 cargo run --release --locked -p lysarkiv -- \
-  --catalog /tmp/try.sqlite3 fixtures/raw
+  --catalog /tmp/try.lysarkiv fixtures/raw
 
 # The command-line options:
 cargo run --release --locked -p lysarkiv -- --help
@@ -142,12 +142,29 @@ cargo xtask bundle-mac --install   # also replace ~/Applications/Lysarkiv.app
 open "target/bundle/Lysarkiv.app"
 ```
 
-Use `LYSARKIV_DATA_DIR=/path/to/scratch` for an isolated catalog and app
-data root. This also bypasses the macOS rename migration. The desktop
+Use `LYSARKIV_DATA_DIR=/path/to/scratch` for isolated app data and a
+default archive at `/path/to/scratch/Lysarkiv.lysarkiv`. The desktop
 and developer tools prefer `LYSARKIV_*` variables and still accept the
 matching `PHOTO_WORKFLOW_*` names for existing scripts.
 
-The bundle identifier is `io.github.lysarkiv.lysarkiv`.
+The app bundle identifier is `io.github.lysarkiv.lysarkiv`. It registers
+`io.github.lysarkiv.archive` as a `com.apple.package` with the `.lysarkiv`
+extension, and receives Finder's Open Documents event when opening one.
+
+An archive bundle contains:
+
+| Entry | What it holds |
+| --- | --- |
+| `archive.sqlite3` | Catalog and edits; SQLite may also write `-wal` and `-shm` files. |
+| `lock` | The OS lock that prevents two instances opening the same archive. |
+| `previews/` | Offline previews and thumbnails that must be kept. |
+| `thumbnails/` | Thumbnails the app can rebuild. On macOS only this folder is excluded from Time Machine. |
+| `luts/` | LUTs in this archive. |
+| `settings/` | Session, layout, export settings, import settings and crop presets. |
+
+Open and create archives using the bundle path, not the path to the database
+inside it. The app does not move or convert the old `.sqlite3` archives or
+read their thumbnail caches.
 
 The bundle holds, besides the app:
 

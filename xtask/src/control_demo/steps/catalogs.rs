@@ -1,8 +1,11 @@
 use super::*;
 
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
-    let original = demo.dir.join("catalog.sqlite3").canonicalize()?;
-    let trip = demo.dir.join("Trip 2026.sqlite3");
+    let original = demo.dir.join(PRIMARY_ARCHIVE).canonicalize()?;
+    let trip = original
+        .parent()
+        .ok_or("the demo archive has no folder")?
+        .join("Trip 2026.lysarkiv");
     // A switch restarts the app in a fresh window; later steps expect this size.
     let before = demo
         .client
@@ -19,7 +22,23 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         !trip.exists(),
         "the demo's new archive does not already exist",
     )?;
+    #[cfg(target_os = "macos")]
+    let native = std::env::var_os("LYSARKIV_CATALOG_NATIVE_SHOTS")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_CATALOG_NATIVE_SHOTS"))
+        .is_some();
+    #[cfg(target_os = "macos")]
+    if native {
+        sheet_shot(demo, "catalog.new", "catalogs-new-sheet.png")?;
+    }
     switch(demo, "catalog.new", &trip)?;
+    check(
+        trip.join("archive.sqlite3").is_file()
+            && trip.join("lock").is_file()
+            && ["previews", "thumbnails", "luts", "settings"]
+                .iter()
+                .all(|name| trip.join(name).is_dir()),
+        "the database, lock, previews, thumbnails, LUTs and settings are all inside the bundle",
+    )?;
     demo.client
         .as_mut()
         .expect("connected")
@@ -33,34 +52,47 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         shot["inspect"]["catalog"]["title"] == "Trip 2026 — Lysarkiv",
         "the window title names the new archive",
     )?;
-    #[cfg(target_os = "macos")]
-    if std::env::var_os("LYSARKIV_CATALOG_NATIVE_SHOTS")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_CATALOG_NATIVE_SHOTS"))
-        .is_some()
-    {
-        native_shots(demo, &shot["inspect"]["catalog"])?;
-    }
     check(
         shot["inspect"]["library"]["photos"] == 0,
         "the new archive starts empty",
     )?;
+    #[cfg(target_os = "macos")]
+    if native {
+        demo.client
+            .as_mut()
+            .expect("connected")
+            .execute("catalog.info.close", json!({}))?;
+        sheet_shot(demo, "catalog.open", "catalogs-open-sheet.png")?;
+    }
     switch(demo, "catalog.open", &original)?;
     switch(demo, "catalog.recent", &trip)?;
-    demo.client
+    let recent = demo.client
         .as_mut()
         .expect("connected")
         .screenshot("catalogs-recent")?;
+    check(
+        recent["inspect"]["catalog"]["recent"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| {
+                entry["path"] == trip.to_str().unwrap_or_default() && entry["available"] == true
+            })),
+        "Open Recent lists the bundle, not its database",
+    )?;
+    #[cfg(target_os = "macos")]
+    if native {
+        recent_shot(demo)?;
+    }
     switch(demo, "catalog.open", &original)?;
     // Only this step's own temporary catalog is removed, to simulate an
     // unplugged disk. The demo's catalog and the user's files stay intact.
-    fs::remove_file(&trip)?;
+    fs::remove_dir_all(&trip)?;
     let client = demo.client.as_mut().expect("connected");
     client.execute("catalog.missing", json!({}))?;
     let missing = client.screenshot("catalogs-missing")?;
     check(
         missing["inspect"]["problem"]
             .to_string()
-            .contains("Trip 2026.sqlite3"),
+            .contains("Trip 2026.lysarkiv"),
         "the missing-archive note gives its former path",
     )?;
     client.execute("catalog.info", json!({}))?;
@@ -75,26 +107,47 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 }
 
 #[cfg(target_os = "macos")]
-fn native_shots(demo: &Demo<'_>, catalog: &Value) -> Result<(), Box<dyn Error>> {
-    let window = catalog["native_window_id"]
-        .as_i64()
-        .ok_or("no native archive window")?;
-    let title_path = demo.dir.join("catalogs-window-title.png");
-    check(
-        Command::new("screencapture")
-            .args(["-x", "-o", &format!("-l{window}")])
-            .arg(&title_path)
-            .status()?
-            .success(),
-        "capture the app's window and title",
-    )?;
+fn sheet_shot(demo: &mut Demo<'_>, command: &str, name: &str) -> Result<(), Box<dyn Error>> {
+    demo.client.as_mut().expect("connected").execute(command, json!({}))?;
+    let list_view = if command == "catalog.open" {
+        "key code 19 using {command down}"
+    } else {
+        ""
+    };
+    native_shot(demo, name, &format!(r#"
+repeat 50 times
+    if exists sheet 1 of window 1 then
+        set panel to sheet 1 of window 1
+        exit repeat
+    end if
+    delay 0.1
+end repeat
+if not (exists sheet 1 of window 1) then error "Archive sheet did not open"
+{list_view}
+delay 0.3
+"#))
+}
+
+#[cfg(target_os = "macos")]
+fn recent_shot(demo: &Demo<'_>) -> Result<(), Box<dyn Error>> {
+    native_shot(demo, "catalogs-recent-menu.png", r#"
+click menu bar item "File" of menu bar 1
+set recentItem to menu item "Open Recent" of menu 1 of menu bar item "File" of menu bar 1
+click recentItem
+delay 0.2
+set panel to menu 1 of recentItem
+"#)
+}
+
+#[cfg(target_os = "macos")]
+fn native_shot(demo: &Demo<'_>, name: &str, show: &str) -> Result<(), Box<dyn Error>> {
     let pid = demo.app.child.id();
     let script = format!(
         r#"tell application "System Events" to tell (first process whose unix id is {pid})
 set frontmost to true
-click menu bar item "File" of menu bar 1
-set p to position of menu 1 of menu bar item "File" of menu bar 1
-set s to size of menu 1 of menu bar item "File" of menu bar 1
+{show}
+set p to position of panel
+set s to size of panel
 return (item 1 of p as text) & "," & (item 2 of p as text) & "," & (item 1 of s as text) & "," & (item 2 of s as text)
 end tell"#
     );
@@ -103,19 +156,19 @@ end tell"#
         let region = String::from_utf8_lossy(&opened.stdout).trim().to_owned();
         Command::new("screencapture")
             .args(["-x", &format!("-R{region}")])
-            .arg(demo.dir.join("catalogs-file-menu.png"))
+            .arg(demo.dir.join(name))
             .status()
     } else {
         Err(std::io::Error::other(
             String::from_utf8_lossy(&opened.stderr).into_owned(),
         ))
     };
-    // Close the menu even when capture fails; never leave the Mac in menu tracking.
+    // Leave neither a sheet nor a menu open if capture failed.
     let closed = Command::new("osascript").args(["-e", &format!(
         "tell application \"System Events\" to tell (first process whose unix id is {pid}) to key code 53"
     )]).status()?;
-    check(closed.success(), "close the native File menu")?;
-    check(capture?.success(), "capture only the native File menu")?;
+    check(closed.success(), "close the native archive sheet or menu")?;
+    check(capture?.success(), name)?;
     Ok(())
 }
 

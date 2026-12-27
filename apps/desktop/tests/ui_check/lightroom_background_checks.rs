@@ -787,7 +787,7 @@ fn lightroom_import_runs_in_the_background_and_asks_before_quit_or_switch() {
 
     // Switching catalogs asks too, and switches once rolled back.
     start(&mut ui);
-    let other = dir.join("Other.sqlite3");
+    let other = dir.join("Other.lysarkiv");
     commands
         .execute("catalog.new", &json!({ "path": other }))
         .unwrap();
@@ -979,7 +979,7 @@ fn a_catalog_switch_never_strands_a_waiting_native_quit_request() {
     // At the prompt: the switch is refused, Keep Importing answers no.
     assert!(request(1));
     commands.execute("app.quit", &json!({})).unwrap();
-    switch("Asked.sqlite3");
+    switch("Asked.lysarkiv");
     assert_eq!(state.get_confirm(), "quit", "still asking about quitting");
     unswitched(&ui);
     click(&mut ui, "lightroom.confirm.keep");
@@ -990,20 +990,24 @@ fn a_catalog_switch_never_strands_a_waiting_native_quit_request() {
     assert!(request(2), "a later request is asked about again");
     commands.execute("app.quit", &json!({})).unwrap();
     click(&mut ui, "lightroom.confirm.cancel");
-    switch("RollingBack.sqlite3");
+    switch("RollingBack.lysarkiv");
     assert!(state.get_confirm().is_empty());
     assert_eq!(answers.borrow().len(), 1, "rollback first");
     lightroom.borrow_mut().wait();
     // Rolled back, the quit not yet carried out: still refused.
     assert!(!lightroom.borrow().import_running());
-    switch("RolledBack.sqlite3");
+    switch("RolledBack.lysarkiv");
     assert_eq!(answers.borrow().len(), 1, "quits on the wake");
     state.invoke_wake();
     assert_eq!(answers.borrow()[1..], [(2, true)]);
     assert!(state.get_quit_requested());
     unswitched(&ui);
     assert_eq!(imports(&catalog), 0);
-    for name in ["Asked.sqlite3", "RollingBack.sqlite3", "RolledBack.sqlite3"] {
+    for name in [
+        "Asked.lysarkiv",
+        "RollingBack.lysarkiv",
+        "RolledBack.lysarkiv",
+    ] {
         assert!(!dir.join(name).exists(), "{name} was not created");
     }
     commands.execute("lightroom.dismiss", &json!({})).unwrap();
@@ -1020,7 +1024,7 @@ fn a_catalog_switch_never_strands_a_waiting_native_quit_request() {
         state.invoke_wake();
         std::thread::sleep(Duration::from_millis(5));
     }
-    switch("Finished.sqlite3");
+    switch("Finished.lysarkiv");
     assert_eq!(state.get_confirm(), "quit", "still asking about quitting");
     assert_eq!(answers.borrow().len(), 2, "waits for the user's choice");
     unswitched(&ui);
@@ -1036,7 +1040,7 @@ fn a_catalog_switch_never_strands_a_waiting_native_quit_request() {
     // A quit request arrives during Cancel Import and Switch, before its
     // app.quit runs: the quit wins and gets one yes, the switch is dropped.
     start();
-    switch("Switching.sqlite3");
+    switch("Switching.lysarkiv");
     assert_eq!(state.get_confirm(), "switch");
     assert!(request(4));
     commands
@@ -1057,13 +1061,17 @@ fn a_catalog_switch_never_strands_a_waiting_native_quit_request() {
     // Nothing is stranded: the next request quits at once, and a switch
     // asked before its app.quit runs is refused.
     assert!(request(5));
-    switch("Waiting.sqlite3");
+    switch("Waiting.lysarkiv");
     unswitched(&ui);
     assert_eq!(answers.borrow().len(), 4);
     commands.execute("app.quit", &json!({})).unwrap();
     assert_eq!(answers.borrow()[4..], [(5, true)]);
     assert_eq!(crate::quit_event::waiting(), 0);
-    for name in ["Finished.sqlite3", "Switching.sqlite3", "Waiting.sqlite3"] {
+    for name in [
+        "Finished.lysarkiv",
+        "Switching.lysarkiv",
+        "Waiting.lysarkiv",
+    ] {
         assert!(!dir.join(name).exists(), "{name} was not created");
     }
     installed.shutdown();

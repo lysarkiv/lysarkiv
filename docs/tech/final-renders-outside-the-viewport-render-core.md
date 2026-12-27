@@ -68,7 +68,7 @@ with strips in parallel, reporting progress per photo and honouring an
 overwrite policy (skip, number, overwrite). The desktop app runs it on one
 background thread at the utility QoS class with at most half the cores (up to
 four), and reads each photo's settings from the archive; File ▸ Export…'s
-choices are kept in `ARCHIVE_PATH.export-settings`. A full-size GFX 50R
+choices are kept in `settings/export-settings` inside the archive. A full-size GFX 50R
 export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
 
 **Names and paths (#298).** `render_core::export::naming` owns the file

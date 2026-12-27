@@ -27,9 +27,7 @@ const PHOTO_CHECK: Duration = Duration::from_millis(250);
 
 /// The file next to `catalog` that keeps the session.
 pub fn path_for(catalog: &Path) -> PathBuf {
-    let mut name = catalog.file_name().unwrap_or_default().to_os_string();
-    name.push(".session");
-    catalog.with_file_name(name)
+    crate::catalogs::bundle::setting(catalog, "session")
 }
 
 /// Replaces the session file whole, so a crash or a forced quit mid-write

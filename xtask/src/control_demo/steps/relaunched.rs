@@ -8,7 +8,7 @@ pub(super) fn prepare(
     let _ = fs::remove_file(context.dir.join("control.json"));
     Ok(Some(context.launch(
         "app-relaunched.log",
-        &context.dir.join("catalog.sqlite3"),
+        &context.dir.join(PRIMARY_ARCHIVE),
         None,
     )?))
 }
@@ -22,10 +22,10 @@ pub(super) fn run(
 }
 
 /// The second launch, without a folder, reopens where the first left off
-/// (#315), as it kept it in `CATALOG_PATH.session`: the view, the source
+/// (#315), as it kept it in `settings/session` in the archive: the view, the source
 /// and the photo.
 fn reopened(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
-    let path = dir.join("catalog.sqlite3.session");
+    let path = dir.join(PRIMARY_ARCHIVE).join("settings/session");
     let saved: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
     let shot = client.screenshot("09-reopened")?;
     let inspect = &shot["inspect"];

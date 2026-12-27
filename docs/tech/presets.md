@@ -107,7 +107,7 @@ is fixed.
 
 **Storage.** Presets are per user, not per archive:
 `~/Library/Application Support/Lysarkiv/Presets/<group>/<name>.json`
-(the default archive's folder, also when `--catalog` names another), one
+(separate from any archive, also when `--catalog` names another), one
 level of group folders; files directly in `Presets` are the group "". New
 presets go to "My Looks". Names compare case-insensitively within a group;
 saving over a name needs `replace`, and names that map to the same file
@@ -118,9 +118,9 @@ instead; the tests and `--commands` have no presets folder until one is
 set, so they never touch the user's.
 
 **LUTs and profiles (#368).** A preset refers to its LUT by fingerprint,
-like a photo, and LUTs live in the app-wide LUT store (`LUTs` beside
-`Presets`, see [LUTs](luts.md)), so a preset made in one archive works in
-every other. The older `Preset LUTs` shelf is moved into the store when
+like a photo. A shared copy lives in `LUTs` beside `Presets`, so a preset
+made in one archive works in every other. Applying it keeps a copy in
+that archive (see [LUTs](luts.md)). The older `Preset LUTs` shelf is moved into the store when
 the presets folder is opened. A LUT the store lacks is reported ("LUT “X”
 missing, so the rest was applied") and the rest of the preset applies.
 Renaming a LUT in the store renames it in the presets that use it. A

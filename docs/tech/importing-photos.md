@@ -154,7 +154,7 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   (the export's template engine; the source's extension, sanitised, is
   kept). Capture time and camera come from the sheet's preview read, or
   are read by the copy thread when the names need them. The choices and
-  the mode per kind of source live in `ARCHIVE_PATH.import-settings`
+  the mode per kind of source live in `settings/import-settings` inside the archive
   (`key=value` lines); Eject after import is not remembered.
 - **Running a copy.** `start_copy` checks the names, that the destination
   is not inside the source, and on a thread with a 5 s deadline makes the

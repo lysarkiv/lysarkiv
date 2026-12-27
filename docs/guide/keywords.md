@@ -153,8 +153,8 @@ so the Loupe and Compare show them at once, also large raws:
 - **Clear Previews…** asks, then deletes every stored preview that isn't
   kept for offline use.
 
-Previews are kept next to the archive, in its `.previews` folder (for
-example `Photos.sqlite3.previews`); move or back it up with the archive.
+Previews are kept inside the archive, in its `previews/` folder (for
+example `Photos.lysarkiv/previews/`); it moves and backs up with the archive.
 
 **Marks.** Right-click a folder or volume in FOLDERS for **Available
 Offline** or **Not Offline**, or a collection or set in COLLECTIONS for

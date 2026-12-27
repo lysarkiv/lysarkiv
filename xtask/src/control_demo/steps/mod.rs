@@ -5,6 +5,13 @@ pub(super) use dynamic_range::seed_dynamic_range;
 pub(super) use lightroom_reference::seed_lightroom_reference;
 pub(super) use process::seed_outdated;
 
+pub(super) const PRIMARY_ARCHIVE: &str = "Archives/Demo.lysarkiv";
+
+pub(super) fn seed_archive(bundle: &Path) -> std::io::Result<PathBuf> {
+    fs::create_dir(bundle)?;
+    Ok(bundle.join("archive.sqlite3"))
+}
+
 struct Demo<'a> {
     app: &'a mut App,
     client: Option<Client>,
@@ -68,7 +75,7 @@ impl LaunchContext<'_> {
     fn primary(&self) -> Result<App, Box<dyn Error>> {
         self.launch(
             "app.log",
-            &self.dir.join("catalog.sqlite3"),
+            &self.dir.join(PRIMARY_ARCHIVE),
             Some(self.folder),
         )
     }

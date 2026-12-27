@@ -11,7 +11,7 @@ pub(super) fn prepare(
     fs::create_dir_all(&start)?;
     Ok(Some(context.launch(
         "app-lightroom-offline.log",
-        &offline_import.join("catalog.sqlite3"),
+        &offline_import.join("Archive.lysarkiv"),
         Some(&start),
     )?))
 }

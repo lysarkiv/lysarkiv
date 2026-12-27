@@ -1,5 +1,5 @@
 //! An OS advisory lock, not a PID marker. A crash releases it automatically;
-//! the small sidecar is never removed (unlinking it would split the lock).
+//! `lock` stays inside the bundle (unlinking it would split the lock).
 
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
@@ -23,14 +23,19 @@ impl CatalogLock {
         let path = path
             .canonicalize()
             .map_err(|error| format!("Cannot open {}: {error}", path.display()))?;
-        let mut name = path.as_os_str().to_owned();
-        name.push(".lock");
-        let lock_path = PathBuf::from(name);
+        super::bundle::validate(&path)?;
+        let lock_path = path.join(super::bundle::LOCK);
         #[cfg(unix)]
         if let Some(file) = inherited(&path, &lock_path)? {
             return Ok(Self { path, file });
         }
-        let mut file = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options
             .create(true)
             .truncate(false)
             .read(true)
