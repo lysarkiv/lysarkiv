@@ -1092,11 +1092,8 @@ impl DevelopView {
     pub fn set_edits(&mut self, edits: EditParameters) {
         if edits != self.edits {
             self.dirty = true;
-            // What fits depends on the edits' stages: a view made coarser
-            // under a heavy edit is planned afresh once it changes.
-            self.starved = None;
-            self.refused_plan = None;
         }
+        let stages = self.planning_stages();
         if film_reads_change(&self.edits, &edits) {
             self.edits_changed = Some(Instant::now());
             self.invalidate_film();
@@ -1131,6 +1128,14 @@ impl DevelopView {
             if film_reads {
                 self.invalidate_film();
             }
+        }
+        if self.planning_stages() != stages {
+            // What fits depends on how many stages keep a plane per tile:
+            // a view made coarser under them is planned afresh once that
+            // changes. A value change (exposure, a curve, a slider drag)
+            // keeps the coarser level, which would only be refused again.
+            self.starved = None;
+            self.refused_plan = None;
         }
         if edits.geometry != self.geometry {
             self.geometry = edits.geometry;
@@ -2726,13 +2731,19 @@ impl DevelopView {
         if pyramid.has_separate_fit() {
             planes += plane_bytes(pyramid.fit());
         }
-        let stages = 1
+        let stages = self.planning_stages();
+        self.gpu.budget().saturating_sub(planes * stages) / 10 * 9 / stages
+    }
+
+    /// The planes each visible tile keeps resident, which is all
+    /// [`Self::visible_tile_budget`] reads from the edits.
+    fn planning_stages(&self) -> u64 {
+        1
             // White balance develops into the source plane; only a matrix
             // makes a linear plane.
             + u64::from(!self.params.linear.matrix_is_identity())
             + u64::from(!self.params.spatial.is_identity())
-            + u64::from(!self.edits.spots.is_empty());
-        self.gpu.budget().saturating_sub(planes * stages) / 10 * 9 / stages
+            + u64::from(!self.edits.spots.is_empty())
     }
 
     /// Requests the visible and overscan tiles not yet resident under the

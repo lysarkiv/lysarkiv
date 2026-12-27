@@ -228,12 +228,25 @@ impl Harness {
     /// [`Self::settle`], or `Err` with the last frame's report once the view
     /// has been settled with nothing pending but tiles missing for `stall`.
     fn settle_or_stall(&mut self, stall: Duration) -> Result<ComposedFrame, ComposeReport> {
+        self.settle_or_stall_seeing(stall, &mut |_| {})
+    }
+
+    /// [`Self::settle_or_stall`], showing `seen` each frame's report.
+    fn settle_or_stall_seeing(
+        &mut self,
+        stall: Duration,
+        seen: &mut dyn FnMut(&ComposeReport),
+    ) -> Result<ComposedFrame, ComposeReport> {
         let started = Instant::now();
         let mut stuck_since: Option<Instant> = None;
         let mut idle = false;
         loop {
             assert!(started.elapsed() < DEADLINE, "settle timed out");
-            match self.compose() {
+            let composed = self.compose();
+            if let Ok(frame) = &composed {
+                seen(&frame.report);
+            }
+            match composed {
                 Ok(frame)
                     if frame.report.quality == Quality::Settled
                         && self.view.stats().pending == 0
@@ -2959,8 +2972,8 @@ fn a_film_margin_that_fills_the_gpu_cache_never_starves_the_visible_tiles() {
 /// until a second refusal, then never, and stay a draft. Now each compose
 /// after a refusal plans one level coarser, so the view settles on the
 /// finest level whose tiles fit (the one a right budget plans), never the
-/// plane while a tiled level fits, and is planned afresh once the edits
-/// change.
+/// plane while a tiled level fits. A value edit (a slider drag) keeps that
+/// level; one that changes the stages kept per tile plans afresh.
 #[test]
 fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
     let Some(compositor) = compositor() else {
@@ -2979,6 +2992,10 @@ fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
     harness.first_frame();
     harness.view.toggle_at((1200.0, 600.0));
     let fits = harness.settle().report.target;
+    let level_of = |key: LevelKey| match key {
+        LevelKey::Developed(level) => level,
+        other => panic!("not a tiled level: {other:?}"),
+    };
     assert!(
         matches!(fits, LevelKey::Developed(level) if level > 0),
         "1:1 should not fit this cache: {fits:?}"
@@ -2986,22 +3003,62 @@ fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
     assert_eq!(harness.view.stats().gpu.refused, 0);
 
     harness.view.set_planning_budget(Some(u64::MAX));
+    let settled_levels = |harness: &mut Harness, what: &str| {
+        let mut levels: Vec<u32> = Vec::new();
+        let frame = harness
+            .settle_or_stall_seeing(Duration::from_secs(3), &mut |report| {
+                if let (Quality::Settled, LevelKey::Developed(level)) =
+                    (report.quality, report.target)
+                    && levels.last() != Some(&level)
+                {
+                    levels.push(level);
+                }
+            })
+            .unwrap_or_else(|report| panic!("{what}: stuck as a draft: {report:?}"));
+        (frame, levels)
+    };
     for (step, (dx, dy)) in [(300.0, 90.0), (-600.0, -40.0)].into_iter().enumerate() {
         harness.view.pan(dx, dy);
-        let frame = harness
-            .settle_or_stall(Duration::from_secs(3))
-            .unwrap_or_else(|report| panic!("pan {step}: stuck as a draft: {report:?}"));
+        let (frame, levels) = settled_levels(&mut harness, &format!("pan {step}"));
         assert_eq!(frame.report.target, fits, "pan {step}");
+        // One level coarser per compose, never skipping one that fits.
+        assert!(
+            levels.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "pan {step}: levels {levels:?}"
+        );
+        if step == 0 {
+            assert_eq!(levels.first(), Some(&0), "pan 0 planned 1:1 first");
+        }
     }
     let refused = harness.view.stats().gpu.refused;
     assert!(refused > 0, "nothing was refused, so nothing fell back");
 
-    // A new edit plans afresh: refused again, then the same level.
+    // A value edit keeps the level: nothing finer is planned or refused.
     harness.set_exposure(0.5);
-    let frame = harness
-        .settle_or_stall(Duration::from_secs(3))
-        .unwrap_or_else(|report| panic!("after the edit: stuck as a draft: {report:?}"));
+    let (frame, levels) = settled_levels(&mut harness, "after exposure");
     assert_eq!(frame.report.target, fits);
+    assert_eq!(levels, [level_of(fits)], "after exposure");
+    assert_eq!(harness.view.stats().gpu.refused, refused);
+
+    // A spot keeps one more plane per tile: planned afresh, refused again,
+    // and settled on a tiled level.
+    let spot = image_domain::Spot {
+        mode: image_domain::SpotMode::Heal,
+        x: 0.5,
+        y: 0.5,
+        source_x: 0.55,
+        source_y: 0.5,
+        radius: 0.01,
+        feather: 0.5,
+        opacity: 1.0,
+    };
+    let process = harness.view.process();
+    harness.set_edits(
+        EditParameters::with_process(process, ExposureEv::new(0.5).unwrap())
+            .with_spots(image_domain::Spots::new(&[spot]).unwrap()),
+    );
+    let (frame, _) = settled_levels(&mut harness, "after a spot");
+    assert!(matches!(frame.report.target, LevelKey::Developed(_)));
     assert!(harness.view.stats().gpu.refused > refused);
     harness.view.shutdown();
 }
