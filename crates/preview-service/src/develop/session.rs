@@ -406,6 +406,8 @@ pub struct DevelopView {
     film_scope: FilmScope,
     film_cache_enabled: bool,
     film_base_attempted: bool,
+    /// The identity, view generation and Film content of a pending compose.
+    film_waiting: Option<(FrameIdentity, u64, u64)>,
     view_generation: u64,
     last_request: Vec<DevelopKey>,
     /// Tiles the GPU cache refused since they were last accepted; each is
@@ -519,6 +521,7 @@ impl DevelopView {
             film_content: next_film_content(),
             film_cache_enabled: true,
             film_base_attempted: false,
+            film_waiting: None,
             view_generation: 0,
             last_request: Vec::new(),
             refused: HashSet::new(),
@@ -2516,6 +2519,7 @@ impl DevelopView {
             || self.film_draft(now)
             || fit.is_fit()
             || self.has_film_base()
+            || self.compositor.film_job_pending()
             || !self.report.is_some_and(|report| {
                 report.quality == Quality::Settled
                     && report.visible_resident == report.visible_tiles
@@ -2687,6 +2691,13 @@ impl DevelopView {
         let started = Instant::now();
         self.step_fit_ease(started);
         self.step_zoom_ease(started);
+        let film_key = (identity, self.view_generation, self.film_content);
+        if self.film_waiting == Some(film_key)
+            && self.compositor.film_job_running(self.film_scope.id)
+        {
+            return Ok(Err(ComposeOutcome::NotReady));
+        }
+        self.film_waiting = None;
         let (Some(opened), Some(view)) = (self.opened.as_ref(), self.view.as_ref()) else {
             return Ok(Err(ComposeOutcome::NotReady));
         };
@@ -2899,6 +2910,11 @@ impl DevelopView {
         };
         let (image, image_view) = match gpu {
             Some(Ok(texture)) => (FrameImage::Gpu(texture), compose_view),
+            Some(Err(RenderError::FilmPending)) => {
+                self.film_waiting = Some(film_key);
+                self.dirty = true;
+                return Ok(Err(ComposeOutcome::NotReady));
+            }
             // Beyond the device's limits: this frame is composed on the CPU.
             None
             | Some(Err(RenderError::DimensionsExceedDevice { .. } | RenderError::OutOfMemory(_))) => {

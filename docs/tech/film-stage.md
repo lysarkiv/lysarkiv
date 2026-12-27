@@ -169,6 +169,17 @@ the same apart from fine detail.
   edits, so a move that arrives while a frame renders replaces any older
   one.
 
+**Yielding to the live viewport.** Develop and the Loupe share a GPU
+queue with the interface. A large, uncached settled Film window runs on
+a worker that submits up to eight compute dispatches at a time and waits
+for that batch before sending another. This leaves gaps
+for the interface and a new pan to submit their work. If the view or the
+Film input changes, the worker stops between batches and the partial
+result is discarded. The interface can still draw from the kept Film
+outputs while it waits; a complete window follows the same cache rules
+as a synchronous render. Small windows and offline renders use the
+existing path.
+
 On the fallback path the film's input is read back and its output
 uploaded in row bands on several threads, straight from the mapped buffer.
 

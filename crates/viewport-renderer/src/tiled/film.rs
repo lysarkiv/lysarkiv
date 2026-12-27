@@ -5,7 +5,8 @@
 //! the second is the whole final pass with the film's output in place of
 //! the display step.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use image_domain::SourceMap;
@@ -23,6 +24,24 @@ use crate::reference::PixelAt;
 
 mod cache;
 pub(super) use cache::FilmCache;
+
+type FilmGpuOutput = (wgpu::TextureView, usize);
+type FilmGpuResult = Result<Option<FilmGpuOutput>, RenderError>;
+
+pub(super) struct FilmJob {
+    scope: u64,
+    input: FilmInput,
+    retain: bool,
+    cancel: Arc<AtomicBool>,
+    result: mpsc::Receiver<FilmGpuResult>,
+    worker: std::thread::JoinHandle<()>,
+}
+
+impl Drop for FilmJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
 
 /// Reuse policy for a visible Develop view sharing a compositor.
 #[derive(Clone, Copy, Debug)]
@@ -237,40 +256,62 @@ impl FilmOutput {
 /// without keeping the texture alive after its own cache evicts it.
 #[derive(PartialEq)]
 struct FilmInput {
+    scene: FilmInputScene,
+    draws: Vec<(u64, DrawPlacement, Option<[f32; 9]>)>,
+}
+
+#[derive(PartialEq)]
+struct FilmInputScene {
     key: u64,
     seed: u32,
+    content: u64,
     origin: (usize, usize),
     size: (usize, usize),
     pitch: (u64, u64),
     before: ComposeView,
-    draws: Vec<(u64, DrawPlacement, Option<[f32; 9]>)>,
 }
 
 impl FilmInput {
     fn new(view: &ComposeView, draws: &[TileDraw<'_>], geometry: &FilmGeometry) -> Self {
         let before = before_film_view(view, geometry);
         Self {
-            key: geometry.field.key,
-            seed: geometry.field.seed,
-            origin: (geometry.window[0], geometry.window[1]),
-            size: (geometry.window[2], geometry.window[3]),
-            pitch: (
-                geometry.pitch_um.to_bits(),
-                geometry.full_pitch_um.to_bits(),
-            ),
-            // What only the pass after the film reads does not change
-            // the film's input.
-            before: ComposeView {
-                lut: None,
-                curves: None,
-                grading: None,
-                ..before
+            scene: FilmInputScene {
+                key: geometry.field.key,
+                seed: geometry.field.seed,
+                content: geometry.field.content,
+                origin: (geometry.window[0], geometry.window[1]),
+                size: (geometry.window[2], geometry.window[3]),
+                pitch: (
+                    geometry.pitch_um.to_bits(),
+                    geometry.full_pitch_um.to_bits(),
+                ),
+                // What only the pass after the film reads does not change
+                // the film's input.
+                before: ComposeView {
+                    lut: None,
+                    curves: None,
+                    grading: None,
+                    ..before
+                },
             },
             draws: draws
                 .iter()
                 .map(|draw| (draw.plane.id, draw.placement, draw.correction))
                 .collect(),
         }
+    }
+
+    // Under cache pressure, retries can restage the same source tiles onto
+    // fresh textures. The live view's content generation identifies edits
+    // to those tiles; placement and correction still identify what was drawn.
+    fn same_layout(&self, next: &Self) -> bool {
+        self.scene == next.scene
+            && self.draws.len() == next.draws.len()
+            && self.draws.iter().zip(&next.draws).all(
+                |((_, at, correction), (_, next_at, next_correction))| {
+                    (at, correction) == (next_at, next_correction)
+                },
+            )
     }
 }
 
@@ -653,7 +694,11 @@ impl TiledCompositor {
         pass: &wgpu::Texture,
         geometry: &FilmGeometry,
         renderer: &dyn FilmRenderer,
-    ) -> Result<Option<(wgpu::TextureView, usize)>, RenderError> {
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> FilmGpuResult {
+        if cancelled.is_some_and(|check| check()) {
+            return Ok(None);
+        }
         let Some(path) = self
             .film_gpu
             .get_or_init(|| FilmGpuPath::new(&self.device).map(std::sync::Mutex::new))
@@ -721,7 +766,7 @@ impl TiledCompositor {
             *kept_output = None;
             return Ok(None);
         }
-        {
+        let submission_index = {
             let mut pending = self.pending();
             let encoder = self.encoder(&mut pending);
             encoder.clear_buffer(counter, 0, None);
@@ -735,8 +780,8 @@ impl TiledCompositor {
                 compute.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
             }
             encoder.copy_buffer_to_buffer(counter, 0, count, 0, 4);
-            self.submit(&mut pending);
-        }
+            self.submit(&mut pending)
+        };
         // Only the input pass produces the coverage count. Read it before
         // submitting the film so a settled window doesn't block the UI.
         let slice = count.slice(..);
@@ -745,7 +790,10 @@ impl TiledCompositor {
             let _ = sender.send(result);
         });
         self.device
-            .poll(wgpu::PollType::wait_indefinitely())
+            .poll(wgpu::PollType::Wait {
+                submission_index,
+                timeout: None,
+            })
             .map_err(|error| RenderError::Poll(error.to_string()))?;
         receiver
             .recv()
@@ -763,8 +811,16 @@ impl TiledCompositor {
             output,
             width as usize * 4,
         );
-        match renderer.render_on_gpu(&self.device, &self.queue, &request) {
-            Ok(()) => {}
+        let rendered = if let Some(cancelled) = cancelled {
+            renderer.render_on_gpu_interruptible(&self.device, &self.queue, &request, cancelled)
+        } else {
+            renderer
+                .render_on_gpu(&self.device, &self.queue, &request)
+                .map(|()| true)
+        };
+        match rendered {
+            Ok(true) if !cancelled.is_some_and(|check| check()) => {}
+            Ok(_) => return Ok(None),
             Err(FilmError::Refused(_)) => return Ok(None),
             Err(error) => {
                 eprintln!("viewport-renderer: film could not render: {error}");
@@ -818,6 +874,29 @@ impl TiledCompositor {
         Ok(Some((view, uncovered)))
     }
 
+    /// Enables bounded background Film work for a compositor sharing the
+    /// queue with a live UI. Offline and readback callers stay synchronous.
+    pub fn enable_interactive_film(self: &Arc<Self>) {
+        self.interactive_film.get_or_init(|| Arc::downgrade(self));
+    }
+
+    pub fn film_job_pending(&self) -> bool {
+        self.film_job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// Whether a retry for this scope can wait without staging the same
+    /// source tiles again. A moved view or new edit must still compose.
+    pub fn film_job_running(&self, scope: u64) -> bool {
+        self.film_job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|job| job.scope == scope && !job.worker.is_finished())
+    }
+
     /// How the last frame with a film look went.
     pub fn film_stats(&self) -> Option<FilmStats> {
         *self
@@ -832,6 +911,15 @@ impl TiledCompositor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .invalidate(scope, None);
+        if let Some(job) = self
+            .film_job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            && job.scope == scope
+        {
+            job.cancel.store(true, Ordering::Release);
+        }
     }
 
     /// Sets the film output cap instead of the one from physical RAM (tests
@@ -910,7 +998,7 @@ impl TiledCompositor {
             false,
             Some(FilmPass::Before),
         )?;
-        if let Some((plane, 0)) = self.film_on_gpu(&pass, &geometry, renderer.as_ref())? {
+        if let Some((plane, 0)) = self.film_on_gpu(&pass, &geometry, renderer.as_ref(), None)? {
             cache.insert(FilmOutput {
                 scope,
                 retained: true,
@@ -935,7 +1023,7 @@ impl TiledCompositor {
         draws: &[TileDraw<'_>],
         readable: bool,
         geometry: &FilmGeometry,
-        renderer: &dyn FilmRenderer,
+        renderer: Arc<dyn FilmRenderer>,
         policy: FilmCachePolicy,
     ) -> Result<Arc<wgpu::Texture>, RenderError> {
         let started = Instant::now();
@@ -950,7 +1038,7 @@ impl TiledCompositor {
         }
         let retain = policy.enabled && !geometry.field.draft && policy.retain;
         let input = FilmInput::new(view, draws, geometry);
-        let full = full_quality(view, geometry, renderer);
+        let full = full_quality(view, geometry, renderer.as_ref());
         let full_input = full.map(|full| FilmInput::new(view, draws, &full));
         let entries = || {
             cache
@@ -982,7 +1070,7 @@ impl TiledCompositor {
                 // without a scope or a new content generation.
                 .filter(|(_, output)| {
                     policy.scope != 0
-                        || (output.input.before != input.before
+                        || (output.input.scene.before != input.scene.before
                             && (!geometry.field.draft
                                 || output.screen_to_stored != view.screen_to_stored))
                 })
@@ -1010,28 +1098,118 @@ impl TiledCompositor {
             )
         });
         let reused = found.is_some();
+        let mut job = self.film_job.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut finished = None;
+        if let Some(active) = job.as_ref() {
+            let matches = active.scope == policy.scope
+                && (active.input == input
+                    || (policy.scope != 0
+                        && !active.retain
+                        && !retain
+                        && active.input.same_layout(&input)))
+                && !active.cancel.load(Ordering::Acquire);
+            if active.scope == policy.scope && !matches {
+                active.cancel.store(true, Ordering::Release);
+            }
+            match active.result.try_recv() {
+                Ok(result) => {
+                    job.take();
+                    if matches {
+                        finished = Some(result?);
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) if found.is_none() => {
+                    return Err(RenderError::FilmPending);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    job.take();
+                    return Err(RenderError::Validation(
+                        "the Film worker disconnected".into(),
+                    ));
+                }
+            }
+        }
         let mut before = Duration::ZERO;
         let mut film = Duration::ZERO;
         let (path, uncovered, plane, uniform, geometry) = match found {
             Some(found) => found,
             None => {
-                let pass = self.compose_pass(
-                    &before_film_view(view, geometry),
-                    draws,
-                    false,
-                    Some(FilmPass::Before),
-                )?;
-                let read = Instant::now();
+                let background = self
+                    .interactive_film
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .filter(|_| {
+                        policy.enabled
+                            && !readable
+                            && !geometry.field.draft
+                            && renderer.can_interrupt_gpu()
+                    })
+                    .filter(|_| geometry.window[2] * geometry.window[3] >= 2_000_000);
+                let compose_input = || {
+                    self.compose_pass(
+                        &before_film_view(view, geometry),
+                        draws,
+                        false,
+                        Some(FilmPass::Before),
+                    )
+                };
+                let mut input_pass = None;
+                let read;
+                let on_gpu = match finished {
+                    Some(output) => {
+                        read = Instant::now();
+                        output
+                    }
+                    None => {
+                        let pass = compose_input()?;
+                        read = Instant::now();
+                        if let Some(compositor) = background {
+                            let cancel = Arc::new(AtomicBool::new(false));
+                            let worker_cancel = Arc::clone(&cancel);
+                            let (send, result) = mpsc::sync_channel(1);
+                            let geometry = *geometry;
+                            let worker = std::thread::Builder::new()
+                                .name("film-settle".into())
+                                .spawn(move || {
+                                    let output = compositor.film_on_gpu(
+                                        &pass,
+                                        &geometry,
+                                        renderer.as_ref(),
+                                        Some(&|| worker_cancel.load(Ordering::Acquire)),
+                                    );
+                                    let _ = send.send(output);
+                                })
+                                .map_err(|error| {
+                                    RenderError::Validation(format!(
+                                        "could not start Film worker: {error}"
+                                    ))
+                                })?;
+                            *job = Some(FilmJob {
+                                scope: policy.scope,
+                                input,
+                                retain,
+                                cancel,
+                                result,
+                                worker,
+                            });
+                            return Err(RenderError::FilmPending);
+                        }
+                        let output = self.film_on_gpu(&pass, geometry, renderer.as_ref(), None)?;
+                        input_pass = Some(pass);
+                        output
+                    }
+                };
                 before = read - started;
-                let on_gpu = self.film_on_gpu(&pass, geometry, renderer)?;
                 let (plane, uncovered, path) = match on_gpu {
                     Some((plane, uncovered)) => (plane, uncovered, FilmPath::Gpu),
                     None => {
                         // Through the CPU: film-gpu in tiles of its own, or
                         // film-model.
+                        let pass = input_pass.map_or_else(compose_input, Ok)?;
                         let (rgb, uncovered) = self.read_film_input(&pass)?;
                         let (output, path) = match render_film(
-                            renderer,
+                            renderer.as_ref(),
                             Some((&self.device, &self.queue)),
                             &geometry.request(&rgb),
                         ) {
@@ -1047,7 +1225,6 @@ impl TiledCompositor {
                         (plane, uncovered, path)
                     }
                 };
-                drop(pass);
                 film = read.elapsed();
                 let retained = retain && uncovered == 0;
                 let [x, y, width, height] = geometry.window;

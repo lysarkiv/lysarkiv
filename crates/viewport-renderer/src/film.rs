@@ -129,6 +129,28 @@ pub trait FilmRenderer: Send + Sync {
             "this film stage renders from the CPU".to_owned(),
         ))
     }
+
+    /// Whether this renderer can yield the shared GPU queue between
+    /// submissions. Other renderers retain their synchronous path.
+    fn can_interrupt_gpu(&self) -> bool {
+        false
+    }
+
+    /// Runs on a worker. `false` means the window was abandoned and its
+    /// output is incomplete. Implementations may submit only one piece
+    /// before giving other users of the queue a chance to run.
+    fn render_on_gpu_interruptible(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: &FilmGpuRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, FilmError> {
+        let _ = (device, queue, request, cancelled);
+        Err(FilmError::Refused(
+            "this film stage cannot yield the GPU queue".to_owned(),
+        ))
+    }
 }
 
 static RENDERER: RwLock<Option<Arc<dyn FilmRenderer>>> = RwLock::new(None);

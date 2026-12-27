@@ -471,6 +471,34 @@ impl FilmGpu {
         origin: (usize, usize),
         opts: &RenderOptions,
     ) -> Result<()> {
+        self.render_window_on_gpu_inner(input, output, (width, height), origin, opts, None)
+            .map(|_| ())
+    }
+
+    /// Runs the same window on a background thread, submitting only one
+    /// small batch at a time. `false` means the caller abandoned the
+    /// window; its partial output must not be used.
+    pub fn render_window_on_gpu_interruptible(
+        &mut self,
+        input: GpuImage<'_>,
+        output: GpuImage<'_>,
+        size: (usize, usize),
+        origin: (usize, usize),
+        opts: &RenderOptions,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool> {
+        self.render_window_on_gpu_inner(input, output, size, origin, opts, Some(cancelled))
+    }
+
+    fn render_window_on_gpu_inner(
+        &mut self,
+        input: GpuImage<'_>,
+        output: GpuImage<'_>,
+        (width, height): (usize, usize),
+        origin: (usize, usize),
+        opts: &RenderOptions,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<bool> {
         let limit = max_binding(&self.device.limits());
         for (image, what) in [(&input, "input"), (&output, "output")] {
             image.check(width, height, what)?;
@@ -505,6 +533,7 @@ impl FilmGpu {
             Source::Gpu(input.buffer),
             Target::Gpu(output.buffer),
             &programs,
+            cancelled,
         )
     }
 
@@ -634,6 +663,7 @@ impl FilmGpu {
                 region,
             },
             programs,
+            None,
         )?;
         Ok(out)
     }
@@ -643,23 +673,34 @@ impl FilmGpu {
         source: Source<'_>,
         mut target: Target<'_>,
         programs: &[Program],
-    ) -> Result<()> {
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<bool> {
         self.profile.clear();
         let mut stats = Stats {
             tiles: programs.len(),
             ..Stats::default()
         };
-        for p in programs {
-            if let Err(e) = self.run_tile(p, &source, &mut target, &mut stats) {
-                // A buffer that failed (or a render that broke half way)
-                // must not be reused by the next render.
-                self.scratch = Scratch::default();
-                return Err(e);
+        for (index, p) in programs.iter().enumerate() {
+            match self.run_tile(
+                p,
+                &source,
+                &mut target,
+                &mut stats,
+                cancelled,
+                index + 1 == programs.len(),
+            ) {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(e) => {
+                    // A buffer from a failed render must not be reused.
+                    self.scratch = Scratch::default();
+                    return Err(e);
+                }
             }
         }
         stats.scratch_bytes = self.scratch.bytes();
         self.stats = stats;
-        Ok(())
+        Ok(true)
     }
 
     fn run_tile(
@@ -668,7 +709,12 @@ impl FilmGpu {
         source: &Source<'_>,
         target: &mut Target<'_>,
         stats: &mut Stats,
-    ) -> Result<()> {
+        cancelled: Option<&dyn Fn() -> bool>,
+        last_tile: bool,
+    ) -> Result<bool> {
+        if cancelled.is_some_and(|check| check()) {
+            return Ok(false);
+        }
         let look = self.look.as_ref().ok_or(GpuError::NoPlan)?;
         let device = &self.device;
         let [c0, .., c4] = p.crops;
@@ -779,6 +825,47 @@ impl FilmGpu {
                     })
                 })
                 .collect();
+            if let Some(cancelled) = cancelled {
+                const DISPATCHES_PER_BATCH: usize = 8;
+                let started = Instant::now();
+                let batches = p
+                    .dispatches
+                    .chunks(DISPATCHES_PER_BATCH)
+                    .zip(groups.chunks(DISPATCHES_PER_BATCH));
+                let batch_count = batches.len();
+                for (index, (dispatches, groups)) in batches.enumerate() {
+                    if cancelled() {
+                        scopes.check()?;
+                        return Ok(false);
+                    }
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = encoder.begin_compute_pass(&Default::default());
+                        for (d, group) in dispatches.iter().zip(groups) {
+                            pass.set_pipeline(&self.pipelines[&d.entry].pipeline);
+                            pass.set_bind_group(0, group, &[]);
+                            let [x, y, z] = d.workgroups;
+                            pass.dispatch_workgroups(x, y, z);
+                        }
+                    }
+                    let submission_index = self.queue.submit([encoder.finish()]);
+                    // Nothing else heavy follows this batch. Let the caller
+                    // queue the output conversion and final frame behind it.
+                    if last_tile && index + 1 == batch_count {
+                        break;
+                    }
+                    device
+                        .poll(wgpu::PollType::Wait {
+                            submission_index: Some(submission_index),
+                            timeout: None,
+                        })
+                        .map_err(|e| GpuError::Device(e.to_string()))?;
+                }
+                scopes.check()?;
+                stats.gpu += started.elapsed();
+                stats.dispatches += p.dispatches.len();
+                return Ok(!cancelled());
+            }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("film stage"),
                 timestamp_writes: None,
@@ -818,7 +905,7 @@ impl FilmGpu {
             scopes.check()?;
             stats.gpu += t1.elapsed();
             stats.dispatches += p.dispatches.len();
-            return Ok(());
+            return Ok(true);
         };
         let readback = s.readback.0.as_ref().expect("made");
         encoder.copy_buffer_to_buffer(output_buf, 0, readback, 0, out_bytes);
@@ -857,7 +944,7 @@ impl FilmGpu {
         }
         readback.unmap();
         stats.readback += t2.elapsed();
-        Ok(())
+        Ok(true)
     }
 }
 

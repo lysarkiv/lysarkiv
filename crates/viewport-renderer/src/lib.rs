@@ -677,6 +677,7 @@ pub enum RenderError {
         reason: String,
     },
     Poll(String),
+    FilmPending,
     Validation(String),
     OutOfMemory(String),
 }
@@ -717,6 +718,9 @@ impl fmt::Display for RenderError {
                 "GPU does not support required {format:?} source texture usages {required_usage:?}: {reason}"
             ),
             Self::Poll(error) => write!(formatter, "GPU wait failed: {error}"),
+            Self::FilmPending => {
+                write!(formatter, "the interactive film window is still rendering")
+            }
             Self::Validation(error) => write!(formatter, "GPU validation failed: {error}"),
             Self::OutOfMemory(error) => write!(formatter, "GPU allocation failed: {error}"),
         }

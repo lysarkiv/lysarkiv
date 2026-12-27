@@ -1742,7 +1742,11 @@ impl DevelopController {
                     .map_err(|error| error.to_string())
             });
         match compositor {
-            Ok(compositor) => self.start_pool(Arc::new(compositor)),
+            Ok(compositor) => {
+                let compositor = Arc::new(compositor);
+                compositor.enable_interactive_film();
+                self.start_pool(compositor);
+            }
             Err(error) => set_unavailable(&self.app, &self.fatal_error, error),
         }
     }

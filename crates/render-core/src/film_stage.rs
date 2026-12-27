@@ -451,6 +451,41 @@ impl FilmRenderer for FilmAdapter {
             },
         )
     }
+
+    fn can_interrupt_gpu(&self) -> bool {
+        true
+    }
+
+    fn render_on_gpu_interruptible(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: &FilmGpuRequest<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<bool, FilmError> {
+        let image = |buffer, row| GpuImage {
+            buffer,
+            row,
+            channels: 4,
+        };
+        self.with_film(
+            Some((device, queue)),
+            Some(request.device_id),
+            request.key,
+            request.pitch_um,
+            request.full_pitch_um,
+            |film| {
+                film.render_window_on_gpu_interruptible(
+                    image(request.input, request.input_row),
+                    image(request.output, request.output_row),
+                    (request.width, request.height),
+                    request.origin,
+                    &options(request.pitch_um, request.seed),
+                    cancelled,
+                )
+            },
+        )
+    }
 }
 
 impl FilmAdapter {
