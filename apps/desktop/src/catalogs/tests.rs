@@ -55,6 +55,21 @@ fn create_never_replaces_and_open_refuses_missing_unrelated_or_locked_files() {
 }
 
 #[test]
+fn a_failed_lock_does_not_leave_a_bundle_that_blocks_retry() {
+    let dir = Workspace::new("failed-lock");
+    let path = dir.0.join("Trip.lysarkiv");
+    let error = prepare_with_lock(&path, true, |bundle| {
+        fs::File::create(bundle.join(bundle::LOCK)).unwrap();
+        Err("volume does not support archive locks".into())
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error, "volume does not support archive locks");
+    assert!(!path.exists());
+    drop(prepare(&path, true).unwrap());
+}
+
+#[test]
 fn a_bundle_moves_with_its_settings_and_recreates_missing_thumbnails() {
     let dir = Workspace::new("move");
     let path = dir.0.join("Trip.lysarkiv");

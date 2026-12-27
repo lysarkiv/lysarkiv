@@ -23,6 +23,14 @@ use preferences::Preferences;
 mod tests;
 
 pub fn prepare(path: &Path, create: bool) -> Result<CatalogLock, String> {
+    prepare_with_lock(path, create, CatalogLock::acquire)
+}
+
+fn prepare_with_lock(
+    path: &Path,
+    create: bool,
+    acquire: impl FnOnce(&Path) -> Result<CatalogLock, String>,
+) -> Result<CatalogLock, String> {
     bundle::validate(path)?;
     let created = if create {
         std::fs::create_dir(path).map_err(|error| {
@@ -44,14 +52,11 @@ pub fn prepare(path: &Path, create: bool) -> Result<CatalogLock, String> {
         }
         None
     };
-    let lock = match CatalogLock::acquire(path) {
+    let lock = match acquire(path) {
         Ok(lock) => lock,
         Err(error) => {
-            if created.is_some()
-                && let Err(remove) = std::fs::remove_dir(path)
-                && remove.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("archive: could not remove {}: {remove}", path.display());
+            if let Some(created) = created {
+                remove_created(path, &created);
             }
             return Err(error);
         }
