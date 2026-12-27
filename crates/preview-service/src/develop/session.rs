@@ -15,8 +15,8 @@ use develop_pyramid::{
     BoundsEase, ByteLru, DetailFields, DevelopKey, FinalParams, Framing, LevelKey, LevelRect,
     LevelSpec, LevelStorage, LinearKey, LruStats, Orientation, PresentationGate, PresentationKey,
     PresentationRejection, Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey,
-    SpatialPlane, SpotKey, StageParams, TEXEL_BYTES, TileId, ViewEase, ViewPlan, ViewState,
-    WhiteBalanceKey, ZoomMode, ZoomPreset, plan_view_within,
+    SpatialPlane, SpotKey, StageParams, TEXEL_BYTES, TileId, UNPROTECTED, ViewEase, ViewPlan,
+    ViewState, WhiteBalanceKey, ZoomMode, ZoomPreset, film_margin, plan_view_within, tiles_bytes,
 };
 use image_domain::{
     AdmissionError, CLARITY_CELLS_ACROSS, EditParameters, FalloffPreview, FrameIdentity, Geometry,
@@ -340,6 +340,25 @@ pub(crate) fn admits_tile(
     arriving == current || resident != Some(current)
 }
 
+/// How much the GPU cache needs a source tile: 0 for the binned planes and
+/// the protected tiles, 1 for those only a film's margin reads, else
+/// [`UNPROTECTED`] (see [`ByteLru::insert_ranked`]).
+fn source_rank(
+    source: &SourceKey,
+    protected: &HashSet<SourceKey>,
+    margin: &HashSet<SourceKey>,
+) -> u8 {
+    if matches!(source.tile.level, LevelKey::Binned(_)) {
+        0
+    } else if margin.contains(source) {
+        1
+    } else if protected.contains(source) {
+        0
+    } else {
+        UNPROTECTED
+    }
+}
+
 /// An animated zoom under way (#71): the ease, when it started, and, made
 /// once by its first compose, the settled plan of the view it lands on and
 /// the finest level scale it may draw (the finer of where it starts and
@@ -375,10 +394,17 @@ pub struct DevelopView {
     viewport: (u32, u32),
     gpu: ByteLru<StageKey, Resident>,
     protected: HashSet<SourceKey>,
+    /// The protected tiles only a film's margin reads (#479): they rank
+    /// below the visible ones in the GPU cache.
+    margin: HashSet<SourceKey>,
+    /// A visible tile the GPU cache refused under this view: the visible
+    /// tiles alone did not fit, so until the view changes it is planned
+    /// within this smaller budget, on a coarser level that fits and settles.
+    starved: Option<(ViewState, u64)>,
     /// [`Self::needed_stage_outputs`] while a compose stages its draws:
     /// caching a stage output changes neither the protected tiles nor the
     /// binned planes, so one set serves every run of the frame (#138).
-    needed_while_staging: Option<HashSet<StageKey>>,
+    needed_while_staging: Option<HashMap<StageKey, u8>>,
     params: StageParams,
     /// The edits `params` were split from, and the spatial preview (#127)
     /// laid over them: a viewport display mode, reset on activation.
@@ -507,6 +533,8 @@ impl DevelopView {
             viewport: (0, 0),
             gpu: ByteLru::new(gpu_cache_bytes),
             protected: HashSet::new(),
+            margin: HashSet::new(),
+            starved: None,
             needed_while_staging: None,
             params: StageParams::from_edits(edits),
             edits,
@@ -631,8 +659,10 @@ impl DevelopView {
             _ => false,
         });
         self.protected = keep;
+        self.margin.clear();
         self.last_request.clear();
         self.refused.clear();
+        self.starved = None;
         self.resend = false;
         self.last_interaction = None;
         self.finish_zoom_ease();
@@ -651,6 +681,7 @@ impl DevelopView {
             .collect();
         missing.extend(self.stale_planes());
         self.protected = tiles.into_iter().collect();
+        self.margin.clear();
         if missing.is_empty() {
             if !self.last_request.is_empty() {
                 self.service.park();
@@ -708,6 +739,7 @@ impl DevelopView {
         self.last_interaction = None;
         self.last_request.clear();
         self.refused.clear();
+        self.starved = None;
         self.resend = false;
         self.dirty = true;
         self.opened_at = Instant::now();
@@ -956,6 +988,22 @@ impl DevelopView {
                         self.dirty = true;
                     }
                     Err(_) => {}
+                }
+                // A visible tile refused: the visible tiles alone do not
+                // fit beside what else must stay. Asking again would be
+                // refused again and the view would never settle, so plan
+                // it within half the budget, on a coarser level.
+                if inserted.is_err()
+                    && source_rank(&source, &self.protected, &self.margin) == 0
+                    && !binned
+                    && let (Some(opened), Some(view)) = (&self.opened, self.view)
+                {
+                    let budget = match self.starved {
+                        Some((starved, cap)) if starved == view => cap,
+                        _ => self.visible_tile_budget(&opened.pyramid),
+                    };
+                    self.starved = Some((view, budget / 2));
+                    self.dirty = true;
                 }
             }
             DevelopEvent::Failed(error) => result.failed = Some(error),
@@ -2360,7 +2408,9 @@ impl DevelopView {
     /// developed under: a stale one is drawn corrected until replaced), and
     /// only those stage outputs that the current edits draw from them. The
     /// outputs of earlier edits are evicted first; protecting them too
-    /// filled the budget until visible tiles were refused (#115).
+    /// filled the budget until visible tiles were refused (#115). The tiles
+    /// only a film's margin reads, and their outputs, rank below the visible
+    /// ones: a visible tile evicts them rather than being refused.
     fn insert(
         &mut self,
         key: StageKey,
@@ -2375,23 +2425,25 @@ impl DevelopView {
                 &computed
             }
         };
-        let protected = &self.protected;
-        self.gpu.insert(key, resident, bytes, |key| match key {
-            StageKey::Source(source) => {
-                matches!(source.tile.level, LevelKey::Binned(_)) || protected.contains(source)
+        let (protected, margin) = (&self.protected, &self.margin);
+        let rank = |key: &StageKey| match key {
+            StageKey::Source(source) => source_rank(source, protected, margin),
+            StageKey::Spots(_) | StageKey::Linear(_) | StageKey::Spatial(_) => {
+                needed.get(key).copied().unwrap_or(UNPROTECTED)
             }
-            StageKey::Spots(_) | StageKey::Linear(_) | StageKey::Spatial(_) => needed.contains(key),
-        })
+        };
+        self.gpu.insert_ranked(key, resident, bytes, rank)
     }
 
     /// The linear and spatial outputs [`Self::staged`] draws for the
-    /// visible tiles and the binned planes under the current edits, keyed
-    /// by the white balance each resident source plane was developed under.
-    fn needed_stage_outputs(&self) -> HashSet<StageKey> {
+    /// protected tiles and the binned planes under the current edits, keyed
+    /// by the white balance each resident source plane was developed under,
+    /// each with the rank of the most needed tile it is drawn for.
+    fn needed_stage_outputs(&self) -> HashMap<StageKey, u8> {
         let linear = !self.params.linear.matrix_is_identity();
         let spatial = !self.params.spatial.is_identity();
         if !linear && !spatial && self.edits.spots.is_empty() {
-            return HashSet::new();
+            return HashMap::new();
         }
         let planes = self.gpu.keys().filter_map(|key| match key {
             StageKey::Source(source) if matches!(source.tile.level, LevelKey::Binned(_)) => {
@@ -2404,20 +2456,30 @@ impl DevelopView {
         } else {
             DetailFields::NONE
         };
-        let mut needed = HashSet::new();
+        let mut needed = HashMap::new();
+        let mut need = |key: StageKey, rank: u8| {
+            needed
+                .entry(key)
+                .and_modify(|held: &mut u8| *held = (*held).min(rank))
+                .or_insert(rank);
+        };
         for source in self.protected.iter().copied().chain(planes) {
             let Some(resident) = self.gpu.peek(&StageKey::Source(source)) else {
                 continue;
             };
+            let rank = source_rank(&source, &self.protected, &self.margin);
             let (_, spots) = self.tile_spots(source);
             if spots != 0 {
-                needed.insert(StageKey::Spots(SpotKey {
-                    develop: DevelopKey {
-                        source,
-                        white_balance: resident.white_balance,
-                    },
-                    spots,
-                }));
+                need(
+                    StageKey::Spots(SpotKey {
+                        develop: DevelopKey {
+                            source,
+                            white_balance: resident.white_balance,
+                        },
+                        spots,
+                    }),
+                    rank,
+                );
             }
             let linear_key = LinearKey {
                 white_balance: resident.white_balance,
@@ -2425,13 +2487,16 @@ impl DevelopView {
                 ..self.params.linear_key(source)
             };
             if linear {
-                needed.insert(StageKey::Linear(linear_key));
+                need(StageKey::Linear(linear_key), rank);
             }
             if spatial {
                 let (stage, ..) = self.spatial_plane(&fields, source);
-                needed.insert(StageKey::Spatial(
-                    stage.key(linear_key, self.has_clarity_base(resident.white_balance)),
-                ));
+                need(
+                    StageKey::Spatial(
+                        stage.key(linear_key, self.has_clarity_base(resident.white_balance)),
+                    ),
+                    rank,
+                );
             }
         }
         needed
@@ -2710,7 +2775,10 @@ impl DevelopView {
             return Ok(Err(ComposeOutcome::NotReady));
         };
         let quality = self.quality(started);
-        let visible_budget = self.visible_tile_budget(&pyramid);
+        let visible_budget = match self.starved {
+            Some((starved, cap)) if starved == view => cap,
+            _ => self.visible_tile_budget(&pyramid),
+        };
         let plan = plan_view_within(&pyramid, image_to_stored, &view, quality, visible_budget);
         let settled_target = plan.settled_target;
         let mut finest_scale = pyramid
@@ -2747,14 +2815,36 @@ impl DevelopView {
         // changes with the pan and differs from an export.
         let film_area = film_reach(&compose_view)
             .map(|[x0, y0, x1, y1]| RectF::new(x0, y0, x1, y1).union(plan.visible_stored));
-        let film_tiles: Vec<TileId> = match (film_area, pyramid.level(plan.target)) {
-            (Some(reach), Some(level)) if level.storage == LevelStorage::Tiled => level
-                .tiles_covering(reach, SAMPLE_REACH)
-                .into_iter()
-                .filter(|tile| !plan.visible.contains(tile))
-                .collect(),
-            _ => Vec::new(),
+        // Those tiles count against the budget with the visible ones: past
+        // it they come from a coarser level, or the plane, so that what is
+        // protected always fits and no visible tile is refused for them.
+        let margin = match (film_area, pyramid.level(plan.target)) {
+            (Some(reach), Some(level)) if level.storage == LevelStorage::Tiled => {
+                film_margin(&pyramid, &plan, reach, visible_budget)
+            }
+            _ => Some(Vec::new()),
         };
+        let film_on_plane = margin.is_none();
+        let film_tiles = margin.unwrap_or_default();
+        let margin_level = film_tiles.first().map(|tile| tile.level);
+        // The overscan is only a prefetch: as much of it, nearest first, as
+        // fits beside them. More would evict itself, be asked for again and
+        // never let the view rest.
+        let mut room = visible_budget.saturating_sub(
+            tiles_bytes(&pyramid, &plan.visible) + tiles_bytes(&pyramid, &film_tiles),
+        );
+        let mut plan = plan;
+        plan.overscan.retain(|tile| {
+            if film_tiles.contains(tile) {
+                return true;
+            }
+            let bytes = tiles_bytes(&pyramid, std::slice::from_ref(tile));
+            let fits = bytes <= room;
+            if fits {
+                room -= bytes;
+            }
+            fits
+        });
         // The tiles the spots on visible tiles heal from are protected and
         // wanted with them (#131); mid-glide, those of the landing view.
         if let Some(landing) = &landing {
@@ -2762,6 +2852,13 @@ impl DevelopView {
             self.request_tiles(landing, &contexts, started);
         } else {
             let mut contexts = self.spot_context_requests(&plan.visible);
+            let spot_contexts: HashSet<SourceKey> =
+                contexts.iter().map(|tile| self.source_key(*tile)).collect();
+            self.margin = film_tiles
+                .iter()
+                .map(|tile| self.source_key(*tile))
+                .filter(|key| !spot_contexts.contains(key))
+                .collect();
             contexts.extend(film_tiles.iter().copied());
             self.protected = plan
                 .visible
@@ -2788,7 +2885,9 @@ impl DevelopView {
         });
         let target_level = pyramid.level(plan.target);
         let target_tiled = target_level.is_some_and(|level| level.storage == LevelStorage::Tiled);
-        let target_complete = landing.is_none()
+        // Every planned tile is drawable; the film's margin may still be
+        // planned on the plane under them.
+        let planned_complete = landing.is_none()
             && target_tiled
             && !plan.visible.is_empty()
             && plan
@@ -2796,6 +2895,7 @@ impl DevelopView {
                 .iter()
                 .chain(&film_tiles)
                 .all(|tile| self.drawable(self.source_key(*tile)));
+        let target_complete = planned_complete && !film_on_plane;
         // A fully resident tiled target covers everything visible, so the
         // coarser layers would only be overdraw.
         if !target_complete {
@@ -2825,7 +2925,7 @@ impl DevelopView {
         for level in pyramid.levels() {
             if level.storage != LevelStorage::Tiled
                 || level.scale > finest_scale
-                || (target_complete && level.key != plan.target)
+                || (target_complete && level.key != plan.target && Some(level.key) != margin_level)
             {
                 continue;
             }
@@ -2858,10 +2958,11 @@ impl DevelopView {
                 .map(|tile| self.source_key(*tile))
                 .chain(drawn)
                 .collect();
+            self.margin.clear();
         }
         let layer_count = layers.len();
         let target_ready = if target_tiled {
-            target_complete
+            planned_complete
         } else {
             layers.iter().any(|(key, _)| key.tile.level == plan.target)
         };

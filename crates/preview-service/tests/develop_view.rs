@@ -2872,6 +2872,80 @@ fn a_zoomed_film_reads_its_margin_from_tiles_at_every_pan() {
     }
 }
 
+/// A wide 1:1 view whose film reads far past it, in a GPU cache that holds
+/// the visible tiles but not the film's whole margin beside them, as a 2x
+/// window on a 1080p screen does with a 50 MP photo. The margin used to be
+/// protected like the visible tiles: once it filled the cache a visible
+/// tile was refused twice, never asked for again, and the view stayed a
+/// draft with nothing queued. Now the margin is read from a coarser level
+/// when it does not fit: every pan settles with all visible tiles drawn
+/// and the film's input covered, and nothing is refused.
+#[test]
+fn a_film_margin_that_fills_the_gpu_cache_never_starves_the_visible_tiles() {
+    use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let budget = 224 * 1024 * 1024;
+    let mut harness = Harness::open_on(
+        compositor.clone(),
+        "pentax-k10d-iso100.pef",
+        budget,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    harness.view.set_viewport(2400, 520);
+    install_film_renderer(Some(Arc::new(ReachingFilm { reach: 1400 })));
+    harness.first_frame();
+    let edits = EditParameters::with_process(harness.view.process(), ExposureEv::new(0.0).unwrap())
+        .with_film(Some(image_domain::FilmEdit { key: 7 }));
+    harness.set_edits(edits);
+    harness.view.toggle_at((1200.0, 260.0));
+    for (step, (dx, dy)) in [
+        (380.0, 110.0),
+        (-380.0, -110.0),
+        (900.0, 300.0),
+        (-450.0, 0.0),
+        (-900.0, -300.0),
+        (0.0, 600.0),
+        (700.0, -200.0),
+        (-1300.0, 0.0),
+        (380.0, -400.0),
+        (1100.0, 300.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A pan and a small correction just after it, as a trackpad gives.
+        harness.view.pan(dx, dy);
+        let _ = harness.compose();
+        harness.view.pan(dx.signum() * 14.0, dy.signum() * 8.0);
+        // Settled with nothing queued is never a draft.
+        let frame = harness
+            .settle_or_stall(Duration::from_secs(3))
+            .unwrap_or_else(|report| {
+                panic!(
+                    "pan {step}: settled with {} of {} visible tiles; {:?}",
+                    report.visible_resident,
+                    report.visible_tiles,
+                    harness.view.stats().gpu
+                )
+            });
+        assert_eq!(frame.report.target, LevelKey::FULL, "pan {step}");
+        let film = compositor.film_stats().expect("a film frame");
+        assert_eq!(film.uncovered, 0, "film input not drawn at pan {step}");
+    }
+    // What is protected always fits: a refused tile is how a view starved,
+    // and how far it got depended on the order tiles arrived in.
+    let gpu = harness.view.stats().gpu;
+    assert_eq!(gpu.refused, 0, "{gpu:?}");
+    assert!(gpu.high_water <= budget, "{gpu:?}");
+    install_film_renderer(None);
+    harness.view.shutdown();
+}
+
 /// [`ReachingFilm`] that also accepts work on the compositor's GPU path
 /// (the only one a background Fit base uses). It submits nothing, so the
 /// output's pixels are not checked.

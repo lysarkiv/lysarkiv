@@ -3,7 +3,7 @@
 use image_domain::SourceMap;
 
 use crate::affine::{Affine, quad_intersects_rect};
-use crate::levels::{LevelKey, LevelSpec, Pyramid, Quality};
+use crate::levels::{LevelKey, LevelSpec, LevelStorage, Pyramid, Quality};
 use crate::rect::{LevelRect, RectF};
 use crate::view::ViewState;
 
@@ -436,6 +436,65 @@ pub fn visible_tile_bytes(level: &LevelSpec, visible_stored: RectF) -> u64 {
         .sum()
 }
 
+/// GPU bytes of `tiles`' planes, halos included.
+pub fn tiles_bytes(pyramid: &Pyramid, tiles: &[TileId]) -> u64 {
+    tiles
+        .iter()
+        .filter_map(|tile| pyramid.level(tile.level)?.grid.geometry(tile.col, tile.row))
+        .map(|geometry| geometry.expanded.pixel_count() * TEXEL_BYTES)
+        .sum()
+}
+
+/// The tiles a film reads around `plan`'s visible tiles (#479): its
+/// blur reaches `reach` (stored coordinates), past what is shown. They are
+/// the plan target's tiles while they fit `budget` together with the
+/// visible tiles, else those of the finest coarser tiled level that fits:
+/// a margin only seen through the blur loses little from coarser pixels,
+/// and the visible tiles keep the level the view asked for. Without a
+/// tiled level that fits, `None`: the film reads the margin from the
+/// whole-frame plane under the tiles.
+pub fn film_margin(
+    pyramid: &Pyramid,
+    plan: &ViewPlan,
+    reach: RectF,
+    budget: u64,
+) -> Option<Vec<TileId>> {
+    let visible = tiles_bytes(pyramid, &plan.visible);
+    let mut key = plan.target;
+    loop {
+        let level = pyramid.level(key)?;
+        if level.storage != LevelStorage::Tiled {
+            return None;
+        }
+        let tiles: Vec<TileId> = level
+            .tiles_covering(reach, SAMPLE_REACH)
+            .into_iter()
+            .filter(|tile| !plan.visible.contains(tile))
+            // A coarser tile wholly under the visible tiles is never read.
+            .filter(|tile| {
+                key == plan.target
+                    || level
+                        .grid
+                        .geometry(tile.col, tile.row)
+                        .is_some_and(|geometry| {
+                            let core = geometry.core;
+                            let stored = RectF::new(
+                                f64::from(core.x0) / level.scale + level.origin.0,
+                                f64::from(core.y0) / level.scale + level.origin.1,
+                                f64::from(core.x1) / level.scale + level.origin.0,
+                                f64::from(core.y1) / level.scale + level.origin.1,
+                            );
+                            stored.intersect(plan.visible_stored) != stored
+                        })
+            })
+            .collect();
+        if visible + tiles_bytes(pyramid, &tiles) <= budget {
+            return Some(tiles);
+        }
+        key = pyramid.coarser(key)?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,6 +591,39 @@ mod tests {
         let tiny = plan_view_within(&pyramid, Affine::IDENTITY, &view, Quality::Settled, 1);
         assert_eq!(tiny.target, pyramid.fit().key);
         assert_eq!(tiny.visible.len(), 1);
+    }
+
+    /// The repro's view (a 2x window on a 1080p screen): 1:1 at
+    /// 6352x900 with a film whose blur reaches far past it. Its margin at
+    /// 1:1 is far more than the cache holds beside the visible tiles, so
+    /// it is read from 1:2, then the plane, as the budget shrinks; the
+    /// visible tiles always stay at 1:1.
+    #[test]
+    fn the_film_margin_steps_coarser_until_it_fits_beside_the_visible_tiles() {
+        let pyramid = gfx();
+        let mut view = ViewState::new((8256, 6192), (6352, 900));
+        view.zoom_at(1.0 / view.zoom(), (3176.0, 450.0));
+        let plan = plan_view(&pyramid, Affine::IDENTITY, &view, Quality::Settled);
+        assert_eq!(plan.target, LevelKey::FULL);
+        let full = pyramid.level(LevelKey::FULL).expect("full");
+        let visible = visible_tile_bytes(full, plan.visible_stored);
+        let reach = plan.visible_stored.expand(700.0);
+        let bytes = |tiles: &[TileId]| tiles_bytes(&pyramid, tiles);
+
+        let roomy = film_margin(&pyramid, &plan, reach, u64::MAX).expect("fits");
+        assert!(roomy.iter().all(|tile| tile.level == LevelKey::FULL));
+        assert!(roomy.iter().all(|tile| !plan.visible.contains(tile)));
+        // The margin is bigger than what is shown.
+        assert!(bytes(&roomy) > visible, "{} {visible}", bytes(&roomy));
+
+        let budget = visible + bytes(&roomy) - 1;
+        let half = film_margin(&pyramid, &plan, reach, budget).expect("fits at 1:2");
+        assert!(!half.is_empty());
+        assert!(half.iter().all(|tile| tile.level == LevelKey::HALF));
+        assert!(visible + bytes(&half) <= budget);
+
+        // Room for the visible tiles only: the plane under them.
+        assert_eq!(film_margin(&pyramid, &plan, reach, visible), None);
     }
 
     #[test]
