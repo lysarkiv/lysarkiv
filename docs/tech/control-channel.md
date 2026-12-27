@@ -54,7 +54,7 @@ macOS are not allowed them anyway.
   | Export | `export.choose_folder`, `export.size`, `export.long_edge`, `export.quality`, `export.template`, `export.profile`, `export.profile_name`, `export.profile.save`, `export.profile.update`, `export.profile.rename`, `export.profile.delete`, `export.profile.confirm`, `export.profile.cancel`, `export.profile.summary`, `export.policy`, `export.sharpen`, `export.sharpen_level` (choices `export.sharpen.<n>`, `export.sharpen_level.<n>`), for Custom `slider.export.sharpen_amount`, `slider.export.sharpen_radius`, `slider.export.sharpen_threshold`, `export.close`, `export.start`; the status strip's `export.cancel` or `export.dismiss` |
   | Lightroom / Camera Raw import (#368) | `migrate.dialog`, `migrate.rows`, `migrate.kind.<id>` (a kind's checkbox: `profiles`, `presets`, `curves`, …; disabled for kinds that are skipped), `migrate.problem`, `migrate.choose` (Choose Folder…), `migrate.cancel`, `migrate.import` |
   | LUTs panel (#368) | `develop.section.luts`, `lut.filter`, `lut.actions` (the panel's ⋯), `lut.group.<n>`, `lut.row.<n>` (`n` its index in `ui.inspect`'s `luts_panel.rows`), `lut.menu.<n>`, `lut.rename`, `lut.empty`, `lut.dialog.*` |
-  | Film panel (#481, #510) | `develop.section.film`, `develop.switch.film`, `develop.film.summary`, `develop.film.filter`, `develop.film.list`, `develop.film.resize`, `develop.film.group.<index>`, `develop.film.row.<index>`, `develop.film.menu.<index>`, `develop.film.favourite.<index>`, `develop.film.paper`, `develop.film.table`, `develop.film.status`, `settings.film.install`, `settings.film.install-folder`, `settings.film.add`, `settings.develop.film-sort.pack`, `settings.develop.film-sort.name` |
+  | Film panel (#481, #510) | `develop.section.film`, `develop.switch.film`, `develop.film.summary`, `develop.film.filter`, `develop.film.list`, `develop.film.resize`, `develop.film.group.<index>`, `develop.film.row.<index>`, `develop.film.menu.<index>`, `develop.film.favourite.<index>`, `develop.film.paper`, `develop.film.table`, `develop.film.status`, `settings.film.install`, `settings.film.install-folder`, `settings.film.add`, `settings.develop.film-sort.pack`, `settings.develop.film-sort.name`, `settings.develop.film-sort.type`, `settings.develop.film-distinct` |
   | Lightroom presets import | `preset_import.dialog`, `preset_import.report` (the review's scroll view), `preset_import.row.<n>` (a group, preset or field row, `n` its index in `ui.inspect`'s `presets.import.rows`), `preset_import.group`, `preset_import.problem`, `preset_import.close`, `preset_import.import` |
   | Lightroom import | `lightroom.dialog`, `lightroom.busy` (while reading), `lightroom.report` (the dry run's scroll view), `lightroom.root.<n>.choose`, `lightroom.root.<n>.reset` (per root folder, `n` its index in `ui.inspect`'s `lightroom.roots`), `lightroom.policy`, `lightroom.close`, `lightroom.import` |
   | Lightroom reference | `reference.pane` (the left half of Develop's stage while O shows it: an image labelled with its chip, or with why there is none) |
@@ -119,8 +119,15 @@ turns off the look without removing it. `film.look`, `film.status` and
 
 `film.browser` reports the visible rows in order, the filter, sort order,
 saved list height, highlighted row and whether a preview is active.
-Use `develop.film.sort {order:"pack"}` (or `"name"`) to change the
-app-wide sort order. Hover a row to preview on the main photo without
+Use `develop.film.sort {order:"pack"}` (or `"name"`, or `"type"`) to
+change the app-wide sort order. `"type"` groups the films as Colour
+negative, Colour slide, Black and white negative, Black and white slide
+and Cine, by name. `develop.film.distinct {enabled}` (on by default)
+lists a film that more than one pack has (the same data) from one pack
+only, in every sort order; `film.browser` reports it as `distinct`.
+`develop.film.group {group, expanded}` collapses or expands a group (a
+row's `group`, for example `type:cine`); collapsed groups are kept with
+the panels. Hover a row to preview on the main photo without
 recording an edit. Move off the list or use `develop.film.preview_cancel`
 to restore the current look. There is no separate stock preview render.
 

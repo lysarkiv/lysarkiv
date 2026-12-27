@@ -9,7 +9,8 @@ or scan it. Film files aren't bundled with the app.
    Hidden files that Finder or Windows add (such as `.DS_Store` or
    `__MACOSX`) are skipped.
 2. In Develop, open **Film** and choose a stock from the list. Films are
-   grouped by pack. Click a pack name to open or close it, or type in
+   grouped by pack. Click a group name to open or close it (the app
+   remembers which are closed), or type in
    **Filter films** to narrow the list by name. Each row shows the paper or
    **Scanned**, and a check marks the chosen film. Rest the pointer on a row
    or press **Up**/**Down** from the filter to preview it on the photo. Move
@@ -19,7 +20,12 @@ or scan it. Film files aren't bundled with the app.
 3. Use a row's **⋯** menu to add or remove a favourite. Favourites also
    appear at the top of the list. The app remembers them across archives,
    even when a pack is removed and later reinstalled. In **Settings ›
-   Develop**, choose **Pack order** or **Name** under **Sort films**. Drag
+   Develop**, choose **Pack order**, **Name** or **Type** under **Sort
+   films**. **Type** groups the films as Colour negative, Colour slide,
+   Black and white negative, Black and white slide and Cine (motion picture
+   stocks such as Vision3 500T), by name, whatever the output. When more
+   than one pack has the same film, **Show each film once** (on at first)
+   lists it from one pack only; turn it off to see each pack's copy. Drag
    the grip below the list to resize it. Film and Presets remember their
    heights separately.
 4. Negatives start with their usual paper if installed; slides are scanned.
@@ -58,6 +64,7 @@ simulation is not available in your build, the controls still save.
 
 Use **Add Film File…** for one `.json` profile or a spectral table (`.npy`
 with its matching `.toml` next to it). A stock needs an installed spectral
-table. Settings and **About › Acknowledgements** show the pack and file
+table. A file that is already installed is not added again. Settings and
+**About › Acknowledgements** show the pack and file
 credits. For files without a
 confirmed licence, keep them for your own use.

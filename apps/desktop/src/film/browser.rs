@@ -5,12 +5,114 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Model};
 
 use develop_settings::film::FilmLook;
+use film_model::data::profile::{ChannelModel, Polarity, ProfileInfo, StockUse};
 
 use super::AtOnce;
 use super::store::BrowserStock;
 use crate::{AppWindow, Editor, FilmBrowserRow, FilmBrowserState};
 
 const FAVOURITES: &str = "favourites";
+
+thread_local! {
+    /// With Show each film once on, the ids of every copy of each shown
+    /// film, by the shown row's id, so a star acts on the film as a whole.
+    static COPIES: std::cell::RefCell<std::collections::HashMap<String, Vec<String>>> =
+        Default::default();
+}
+
+/// The ids a star on the row `id` stands for: `id` and, with Show each
+/// film once on, the hidden copies of the same film in other packs.
+pub(crate) fn copies(id: &str) -> Vec<String> {
+    COPIES
+        .with(|copies| copies.borrow().get(id).cloned())
+        .unwrap_or_else(|| vec![id.to_owned()])
+}
+
+/// How the film list is ordered (Settings, Develop, Sort films).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FilmSort {
+    /// Grouped by pack, in the pack's own order.
+    #[default]
+    Pack,
+    /// Grouped by pack, by name.
+    Name,
+    /// Grouped by film type, by name (#527).
+    Type,
+}
+
+impl FilmSort {
+    pub(crate) const NAMES: &[&str] = &["pack", "name", "type"];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Pack => "pack",
+            Self::Name => "name",
+            Self::Type => "type",
+        }
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "pack" => Some(Self::Pack),
+            "name" => Some(Self::Name),
+            "type" => Some(Self::Type),
+            _ => None,
+        }
+    }
+}
+
+/// The group a film goes in when the list is sorted by type (#527). It
+/// follows the film alone, not the output (scanned or printed). Cine
+/// stocks have their own group, whatever their colour or polarity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FilmType {
+    ColourNegative,
+    ColourSlide,
+    BwNegative,
+    BwSlide,
+    Cine,
+}
+
+impl FilmType {
+    /// In the order the groups show.
+    const ALL: [Self; 5] = [
+        Self::ColourNegative,
+        Self::ColourSlide,
+        Self::BwNegative,
+        Self::BwSlide,
+        Self::Cine,
+    ];
+
+    pub(super) fn of(info: &ProfileInfo) -> Self {
+        match (info.stock_use, info.channel_model, info.polarity) {
+            (StockUse::Cine, _, _) => Self::Cine,
+            (StockUse::Still, ChannelModel::Colour, Polarity::Negative) => Self::ColourNegative,
+            (StockUse::Still, ChannelModel::Colour, Polarity::Positive) => Self::ColourSlide,
+            (StockUse::Still, ChannelModel::Bw, Polarity::Negative) => Self::BwNegative,
+            (StockUse::Still, ChannelModel::Bw, Polarity::Positive) => Self::BwSlide,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::ColourNegative => "type:colour-negative",
+            Self::ColourSlide => "type:colour-slide",
+            Self::BwNegative => "type:bw-negative",
+            Self::BwSlide => "type:bw-slide",
+            Self::Cine => "type:cine",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::ColourNegative => "Colour negative",
+            Self::ColourSlide => "Colour slide",
+            Self::BwNegative => "Black and white negative",
+            Self::BwSlide => "Black and white slide",
+            Self::Cine => "Cine",
+        }
+    }
+}
 
 pub(super) struct PackGroup {
     pub id: String,
@@ -28,7 +130,6 @@ pub(crate) const MATCH_DELAY: std::time::Duration = std::time::Duration::from_mi
 #[derive(Default)]
 pub(crate) struct Browser {
     packs: Vec<PackGroup>,
-    collapsed: BTreeSet<String>,
     /// Matches and previews a row once it has stayed put ([`MATCH_DELAY`]).
     settle: slint::Timer,
     /// What `settle` will preview, and the state it was asked in.
@@ -81,7 +182,9 @@ fn refresh(app: &AppWindow, editor: &Editor) {
     let old = row(app, state.get_highlighted());
     let query = state.get_filter().trim().to_lowercase();
     let favourites: BTreeSet<_> = state.get_favourites().iter().collect();
-    let sorted = state.get_sort_by_name();
+    let sort = FilmSort::parse(&state.get_sort()).unwrap_or_default();
+    let sorted = sort != FilmSort::Pack;
+    let collapsed: BTreeSet<_> = state.get_collapsed_groups().iter().collect();
     let mut rows = Vec::new();
     let mut add = |id: &str, name: &str, mut stocks: Vec<&BrowserStock>| {
         stocks.retain(|stock| stock.data.name.to_lowercase().contains(&query));
@@ -91,7 +194,7 @@ fn refresh(app: &AppWindow, editor: &Editor) {
         if sorted {
             stocks.sort_by_cached_key(|stock| stock.data.name.to_lowercase());
         }
-        let expanded = !query.is_empty() || !browser.collapsed.contains(id);
+        let expanded = !query.is_empty() || !collapsed.contains(id);
         rows.push(FilmBrowserRow {
             group: id.into(),
             name: name.into(),
@@ -111,21 +214,92 @@ fn refresh(app: &AppWindow, editor: &Editor) {
             }));
         }
     };
+    // Settings, Develop, Show each film once: a film that more than one
+    // pack has shows from one pack only.
+    let kept: Option<BTreeSet<*const BrowserStock>> = state.get_distinct().then(|| {
+        distinct(&browser.packs, &favourites)
+            .into_iter()
+            .map(std::ptr::from_ref)
+            .collect()
+    });
+    COPIES.with(|copies| {
+        let mut copies = copies.borrow_mut();
+        copies.clear();
+        let Some(kept) = &kept else { return };
+        let mut by_hash = std::collections::HashMap::<&str, Vec<String>>::new();
+        for stock in browser.packs.iter().flat_map(|pack| &pack.stocks) {
+            by_hash
+                .entry(stock.data.sha256.as_str())
+                .or_default()
+                .push(stock.id.clone());
+        }
+        for stock in browser.packs.iter().flat_map(|pack| &pack.stocks) {
+            if kept.contains(&std::ptr::from_ref(stock)) {
+                copies.insert(
+                    stock.id.clone(),
+                    by_hash[stock.data.sha256.as_str()].clone(),
+                );
+            }
+        }
+    });
+    let shown = |stock: &&BrowserStock| {
+        kept.as_ref()
+            .is_none_or(|kept| kept.contains(&std::ptr::from_ref(*stock)))
+    };
     let mut seen = BTreeSet::new();
     let starred = browser
         .packs
         .iter()
         .flat_map(|pack| &pack.stocks)
+        .filter(shown)
         .filter(|stock| favourites.contains(stock.id.as_str()) && seen.insert(stock.id.as_str()))
         .collect();
     add(FAVOURITES, "Favourites", starred);
-    for pack in &browser.packs {
-        add(&pack.id, &pack.name, pack.stocks.iter().collect());
+    if sort == FilmSort::Type {
+        let stocks: Vec<_> = browser
+            .packs
+            .iter()
+            .flat_map(|pack| &pack.stocks)
+            .filter(shown)
+            .collect();
+        for kind in FilmType::ALL {
+            let group = stocks.iter().copied().filter(|stock| stock.kind == kind);
+            add(kind.id(), kind.name(), group.collect());
+        }
+    } else {
+        for pack in &browser.packs {
+            add(
+                &pack.id,
+                &pack.name,
+                pack.stocks.iter().filter(shown).collect(),
+            );
+        }
     }
     let index = old
         .and_then(|old| {
             rows.iter()
                 .position(|row| row.group == old.group && row.id == old.id)
+                // The same film, now shown from another pack: in the same
+                // group (by name or type), else in that pack's group. A
+                // film unstarred in Favourites leaves it, so stays there.
+                // A group just collapsed keeps the highlight on its header.
+                .or_else(|| {
+                    let collapsed = rows
+                        .iter()
+                        .any(|row| row.group == old.group && row.hash.is_empty() && !row.expanded);
+                    if collapsed {
+                        return None;
+                    }
+                    let same = |row: &FilmBrowserRow| !old.hash.is_empty() && row.hash == old.hash;
+                    rows.iter()
+                        .position(|row| row.group == old.group && same(row))
+                        .or_else(|| {
+                            (old.group != FAVOURITES).then(|| {
+                                rows.iter()
+                                    .position(|row| row.group != FAVOURITES && same(row))
+                            })?
+                        })
+                })
                 .or_else(|| {
                     rows.iter()
                         .position(|row| row.group == old.group && row.hash.is_empty())
@@ -143,6 +317,32 @@ fn refresh(app: &AppWindow, editor: &Editor) {
         state.set_rows(super::model(rows));
     }
     state.set_highlighted(index);
+}
+
+/// Every film once, in pack order: a film in more than one pack with the
+/// same data shows once, as a favourite if any of its copies is one.
+fn distinct<'a>(
+    packs: &'a [PackGroup],
+    favourites: &BTreeSet<slint::SharedString>,
+) -> Vec<&'a BrowserStock> {
+    let mut stocks: Vec<&BrowserStock> = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    for stock in packs.iter().flat_map(|pack| &pack.stocks) {
+        match seen.entry(stock.data.sha256.as_str()) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(stocks.len());
+                stocks.push(stock);
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let kept = &mut stocks[*entry.get()];
+                if !favourites.contains(kept.id.as_str()) && favourites.contains(stock.id.as_str())
+                {
+                    *kept = stock;
+                }
+            }
+        }
+    }
+    stocks
 }
 
 pub(crate) fn end_preview(editor: &Editor) {
@@ -237,14 +437,13 @@ fn expand(app: &AppWindow, editor: &Editor, row: &FilmBrowserRow, expanded: bool
         return;
     }
     end_preview(editor);
-    let mut browser = editor.film_browser.borrow_mut();
-    if expanded {
-        browser.collapsed.remove(row.group.as_str());
-    } else {
-        browser.collapsed.insert(row.group.to_string());
+    // Kept with the panels (layout.rs), which refreshes the list.
+    if let Err(error) = editor.commands.execute(
+        "develop.film.group",
+        &json!({"group": row.group.as_str(), "expanded": expanded}),
+    ) {
+        crate::help::show_problem(app, &error.to_string());
     }
-    drop(browser);
-    refresh(app, editor);
 }
 
 fn activate(app: &AppWindow, editor: &Editor, index: i32) {
@@ -336,7 +535,8 @@ pub(super) fn inspect(app: &AppWindow) -> Value {
     let state = app.global::<FilmBrowserState>();
     json!({
         "filter": state.get_filter().as_str(),
-        "sort": if state.get_sort_by_name() { "name" } else { "pack" },
+        "sort": state.get_sort().as_str(),
+        "distinct": state.get_distinct(),
         "height": state.get_list_height(),
         "highlighted": state.get_highlighted(),
         "previewing": state.get_previewing(),

@@ -295,6 +295,9 @@ pub struct Layout {
     preset_groups: Vec<String>,
     /// The LUTs panel's collapsed folders (#368).
     lut_groups: Vec<String>,
+    /// The film list's collapsed groups (#527): Favourites, packs and
+    /// film types, by group id.
+    film_groups: Vec<String>,
     /// The Archive sidebar's closed levels and the target collection
     /// (#228).
     sidebar: SidebarPrefs,
@@ -420,6 +423,15 @@ impl Layout {
                     layout.lut_groups.dedup();
                     continue;
                 }
+                Some(("films", "collapsed")) => {
+                    layout.film_groups = value
+                        .split('/')
+                        .map(str::to_owned)
+                        .filter(|group| !group.is_empty() && !layout_line_breaks(group))
+                        .collect();
+                    layout.film_groups.dedup();
+                    continue;
+                }
                 Some(("presets", "collapsed")) => {
                     layout.preset_groups = value
                         .split('/')
@@ -519,6 +531,9 @@ impl Layout {
         if !self.lut_groups.is_empty() {
             text.push_str(&format!("luts.collapsed={}\n", self.lut_groups.join("/")));
         }
+        if !self.film_groups.is_empty() {
+            text.push_str(&format!("films.collapsed={}\n", self.film_groups.join("/")));
+        }
         // Folder keys escape `,` and line breaks (#227), so only a
         // malformed key is dropped.
         for (name, keys) in [
@@ -598,6 +613,19 @@ impl Layout {
         self.lut_groups.retain(|collapsed| collapsed != group);
         if !expanded && !group.contains('/') && !layout_line_breaks(group) {
             self.lut_groups.push(group.to_owned());
+        }
+    }
+
+    /// The film list's collapsed groups (#527).
+    pub fn film_groups_collapsed(&self) -> &[String] {
+        &self.film_groups
+    }
+
+    /// Collapses or expands a group of the film list.
+    pub fn set_film_group_expanded(&mut self, group: &str, expanded: bool) {
+        self.film_groups.retain(|collapsed| collapsed != group);
+        if !expanded && !group.is_empty() && !group.contains('/') && !layout_line_breaks(group) {
+            self.film_groups.push(group.to_owned());
         }
     }
 
@@ -734,6 +762,21 @@ impl Controller {
         {
             luts.set_collapsed_groups(Rc::new(VecModel::from(lut_groups)).into());
             luts.invoke_refresh();
+        }
+        let film_groups: Vec<slint::SharedString> = self
+            .layout
+            .film_groups_collapsed()
+            .iter()
+            .map(Into::into)
+            .collect();
+        let films = app.global::<crate::FilmBrowserState>();
+        if films
+            .get_collapsed_groups()
+            .iter()
+            .ne(film_groups.iter().cloned())
+        {
+            films.set_collapsed_groups(Rc::new(VecModel::from(film_groups)).into());
+            films.invoke_refresh();
         }
         for (index, heading) in panel_headings().iter().enumerate() {
             let collapsed = !self.layout.expanded(&heading.id);
@@ -988,6 +1031,7 @@ pub fn install(
 
     register_preset_group(app, registry, &controller);
     register_lut_group(app, registry, &controller);
+    register_film_group(app, registry, &controller);
 
     let mut ids = vec!["all".to_owned()];
     ids.extend(panel_headings().into_iter().map(|heading| heading.id));
@@ -1119,6 +1163,45 @@ fn register_lut_group(app: &AppWindow, registry: &Registry, controller: &Rc<RefC
                     .bool("expanded")
                     .unwrap_or_else(|| layout.lut_groups_collapsed().contains(&group));
                 layout.set_lut_group_expanded(&group, expanded);
+            });
+            Ok(())
+        },
+    );
+}
+
+/// Registers `develop.film.group`: a group of the film list collapsed or
+/// expanded, remembered with the panels (#527).
+fn register_film_group(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<Controller>>) {
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    registry.register(
+        CommandSpec::new(
+            "develop.film.group",
+            "Expand Film Group",
+            "Expands or collapses a group of the film list (a click on it; toggles \
+             without `expanded`). Remembered with the panels.",
+        )
+        .param(ParamSpec::required(
+            "group",
+            ParamKind::Text,
+            "The group, as `film.browser` reports it, for example `favourites`, \
+             `pack:starter-1.0.0` or `type:colour-negative`.",
+        ))
+        .param(ParamSpec::optional(
+            "expanded",
+            ParamKind::Bool,
+            "Expanded.",
+        )),
+        || true,
+        move |_, params: &Params| {
+            let Some(app) = weak.upgrade() else {
+                return Ok(());
+            };
+            let group = params.text("group").unwrap_or_default().to_owned();
+            handler.borrow_mut().change(&app, |layout, _| {
+                let expanded = params
+                    .bool("expanded")
+                    .unwrap_or_else(|| layout.film_groups_collapsed().contains(&group));
+                layout.set_film_group_expanded(&group, expanded);
             });
             Ok(())
         },

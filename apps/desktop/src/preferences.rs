@@ -14,6 +14,7 @@ use crate::appearance::{self, Accent, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::develop::histogram;
 use crate::develop::panel_layout::{self, PanelLayout};
+use crate::film::browser::FilmSort;
 use crate::info_overlay::{self, LINES};
 use crate::library::metadata_browser;
 use crate::{AppWindow, Appearance, Commands, FilmBrowserState, HistogramState, PreferencesState};
@@ -26,6 +27,7 @@ const FILM_HEIGHT: &str = "develop.panel.film_height";
 const FILM_SORT: &str = "develop.film.sort";
 const FILM_FAVOURITES: &str = "develop.film.favourites";
 const FILM_MATCH: &str = "develop.film.match";
+const FILM_DISTINCT: &str = "develop.film.distinct";
 const AUTO_ADD_FOLDERS: &str = "folders.auto_add";
 const METADATA_BROWSER: &str = "library.metadata";
 const ADOBE_PROFILE_FOLDERS: &str = "profiles.adobe_folders";
@@ -83,6 +85,7 @@ fn known_key(key: &str) -> bool {
             | FILM_SORT
             | FILM_FAVOURITES
             | FILM_MATCH
+            | FILM_DISTINCT
             | AUTO_ADD_FOLDERS
             | METADATA_BROWSER
             | ADOBE_PROFILE_FOLDERS
@@ -116,11 +119,13 @@ struct Preferences {
     /// The Develop panel's section order and hidden sections (#382).
     panel: PanelLayout,
     film_height: u16,
-    film_sort_by_name: bool,
+    film_sort: FilmSort,
     film_favourites: BTreeSet<String>,
     /// Choosing a film or turning Film on matches its exposure to the
     /// photo; off, the exposure stays as it is.
     film_match: bool,
+    /// A film that more than one pack has shows from one pack only.
+    film_distinct: bool,
     /// Opening an added folder in FOLDERS catalogues its new photos
     /// (#399); off, only Import and Sync Folder… do.
     auto_add_folders: bool,
@@ -145,9 +150,10 @@ impl Default for Preferences {
             overlay_size: info_overlay::Size::default(),
             panel: PanelLayout::default(),
             film_height: 0,
-            film_sort_by_name: false,
+            film_sort: FilmSort::Pack,
             film_favourites: BTreeSet::new(),
             film_match: true,
+            film_distinct: true,
             auto_add_folders: false,
             metadata_browser: metadata_browser::Options::default(),
             adobe_profile_folders: false,
@@ -253,12 +259,13 @@ impl Preferences {
                         prefs.preserved.push(line.to_owned());
                     }
                 },
-                (FILM_SORT, "name") => prefs.film_sort_by_name = true,
-                (FILM_SORT, "pack") => prefs.film_sort_by_name = false,
-                (FILM_SORT, _) => {
-                    prefs.film_sort_by_name = false;
-                    prefs.preserved.push(line.to_owned());
-                }
+                (FILM_SORT, order) => match FilmSort::parse(order) {
+                    Some(sort) => prefs.film_sort = sort,
+                    None => {
+                        prefs.film_sort = FilmSort::Pack;
+                        prefs.preserved.push(line.to_owned());
+                    }
+                },
                 (FILM_FAVOURITES, value) => match serde_json::from_str(value) {
                     Ok(favourites) => prefs.film_favourites = favourites,
                     Err(_) => {
@@ -277,6 +284,12 @@ impl Preferences {
                 (FILM_MATCH, "off") => prefs.film_match = false,
                 (FILM_MATCH, _) => {
                     prefs.film_match = true;
+                    prefs.preserved.push(line.to_owned());
+                }
+                (FILM_DISTINCT, "on") => prefs.film_distinct = true,
+                (FILM_DISTINCT, "off") => prefs.film_distinct = false,
+                (FILM_DISTINCT, _) => {
+                    prefs.film_distinct = true;
                     prefs.preserved.push(line.to_owned());
                 }
                 (AUTO_ADD_FOLDERS, "on") => prefs.auto_add_folders = true,
@@ -400,15 +413,9 @@ impl Preferences {
             ),
             ("overlay.size", self.overlay_size.name()),
             (HISTOGRAM_TYPE, self.histogram_type.name()),
-            (
-                FILM_SORT,
-                if self.film_sort_by_name {
-                    "name"
-                } else {
-                    "pack"
-                },
-            ),
+            (FILM_SORT, self.film_sort.name()),
             (FILM_MATCH, if self.film_match { "on" } else { "off" }),
+            (FILM_DISTINCT, if self.film_distinct { "on" } else { "off" }),
             (METADATA_BROWSER, metadata_browser.as_str()),
             (
                 AUTO_ADD_FOLDERS,
@@ -495,15 +502,17 @@ impl Preferences {
         film.set_list_height(f32::from(self.film_height));
         let favourites = self.film_favourites.iter().map(SharedString::from);
         let changed_favourites = film.get_favourites().iter().ne(favourites.clone());
-        let changed_sort = film.get_sort_by_name() != self.film_sort_by_name;
+        let changed_sort = film.get_sort() != self.film_sort.name();
+        let changed_distinct = film.get_distinct() != self.film_distinct;
         if changed_favourites {
             film.set_favourites(Rc::new(VecModel::from_iter(favourites)).into());
         }
         if changed_sort {
-            film.set_sort_by_name(self.film_sort_by_name);
+            film.set_sort(self.film_sort.name().into());
         }
+        film.set_distinct(self.film_distinct);
         film.set_match_brightness(self.film_match);
-        if changed_favourites || changed_sort {
+        if changed_favourites || changed_sort || changed_distinct {
             film.invoke_refresh();
         }
         // What Settings shows (#423).
@@ -795,7 +804,13 @@ fn register_film(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<C
     state.on_favourite(move |id| {
         let Some(app) = weak.upgrade() else { return };
         if let Err(message) = handler.borrow_mut().change(&app, FILM_FAVOURITES, |prefs| {
-            if !prefs.film_favourites.remove(id.as_str()) {
+            // A row can stand for copies of the film in other packs; it is
+            // starred if any copy is, and unstarring clears them all.
+            let copies = crate::film::browser::copies(&id);
+            let starred = copies
+                .iter()
+                .fold(false, |any, copy| prefs.film_favourites.remove(copy) | any);
+            if !starred {
                 prefs.film_favourites.insert(id.to_string());
             }
         }) {
@@ -807,18 +822,22 @@ fn register_film(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<C
         CommandSpec::new(
             FILM_SORT,
             "Sort Films",
-            "Sort films within each pack by pack order or name.",
+            "Sort films within each pack by pack order or name, or group them by type \
+             (colour negative, colour slide, black and white negative and slide, cine).",
         )
         .param(ParamSpec::required(
             "order",
-            ParamKind::choice(&["pack", "name"]),
+            ParamKind::choice(FilmSort::NAMES),
             "How to sort the films.",
         )),
         || true,
         move |_, params| {
             if let Some(app) = weak.upgrade() {
                 handler.borrow_mut().change(&app, FILM_SORT, |prefs| {
-                    prefs.film_sort_by_name = params.text("order") == Some("name");
+                    prefs.film_sort = params
+                        .text("order")
+                        .and_then(FilmSort::parse)
+                        .unwrap_or(FilmSort::Pack);
                 })?;
             }
             Ok(())
@@ -843,6 +862,29 @@ fn register_film(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<C
             if let Some(app) = weak.upgrade() {
                 handler.borrow_mut().change(&app, FILM_MATCH, |prefs| {
                     prefs.film_match = params.bool("enabled").unwrap_or(!prefs.film_match);
+                })?;
+            }
+            Ok(())
+        },
+    );
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    registry.register(
+        CommandSpec::new(
+            FILM_DISTINCT,
+            "Show Each Film Once",
+            "Whether a film that more than one pack has (the same data) shows from one pack \
+             only, in every sort order; on by default. Off, each pack shows its own copy.",
+        )
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "On or off; toggles when omitted.",
+        )),
+        || true,
+        move |_, params| {
+            if let Some(app) = weak.upgrade() {
+                handler.borrow_mut().change(&app, FILM_DISTINCT, |prefs| {
+                    prefs.film_distinct = params.bool("enabled").unwrap_or(!prefs.film_distinct);
                 })?;
             }
             Ok(())
@@ -1257,6 +1299,7 @@ pub fn inspect() -> serde_json::Value {
         "launch_import": state.get_launch_import(),
         "auto_add_folders": state.get_auto_add_folders(),
         "film_match": app.global::<FilmBrowserState>().get_match_brightness(),
+        "film_distinct": app.global::<FilmBrowserState>().get_distinct(),
         "previews": previews,
         "info_overlay": {
             "show": if state.get_overlay_briefly() { "briefly" } else { "always" },
@@ -1492,6 +1535,28 @@ mod tests {
         let prefs = Preferences::parse("preferences=1\ndevelop.film.match=sometimes\n").unwrap();
         assert!(prefs.film_match);
         assert_eq!(prefs.preserved, ["develop.film.match=sometimes"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn film_distinct_is_on_by_default_round_trips_and_keeps_unknown_values() {
+        let dir = workspace("film-distinct");
+        let path = dir.join("preferences");
+        assert!(Preferences::default().film_distinct);
+        for on in [false, true] {
+            let prefs = Preferences {
+                film_distinct: on,
+                ..Preferences::default()
+            };
+            prefs.write(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let line = format!("{FILM_DISTINCT}={}\n", if on { "on" } else { "off" });
+            assert!(text.contains(&line), "{text}");
+            assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
+        }
+        let prefs = Preferences::parse("preferences=1\ndevelop.film.distinct=maybe\n").unwrap();
+        assert!(prefs.film_distinct);
+        assert_eq!(prefs.preserved, ["develop.film.distinct=maybe"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
