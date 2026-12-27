@@ -321,6 +321,9 @@ fn film_previews_in_the_main_view(starter: &Path) {
         slint::platform::update_timers_and_animations();
         ui.wait(500);
         slint::platform::update_timers_and_animations();
+        // The preview started in that pass matches after its own delay.
+        ui.wait(500);
+        slint::platform::update_timers_and_animations();
     };
     let other_row = format!("develop.film.row.{other}");
     hover(&other_row);
@@ -349,6 +352,10 @@ fn film_previews_in_the_main_view(starter: &Path) {
     for _ in 0..=other {
         ui.press_key(Key::DownArrow);
     }
+    // The row is matched once it has stayed highlighted for a moment.
+    slint::platform::update_timers_and_animations();
+    ui.wait(500);
+    slint::platform::update_timers_and_animations();
     assert_eq!(rendering(&ui), Some(hovered_render));
     ui.press_key(Key::Escape);
     assert_eq!(rendering(&ui), saved_render);
@@ -444,7 +451,144 @@ fn film_previews_in_the_main_view(starter: &Path) {
     assert_eq!(committed(&ui), settings);
     assert_eq!(rendering(&ui), look);
 
+    film_exposure_matches_the_photo(&mut ui, &pump);
+
     develop_settings::film::install_stage(None);
     viewport_renderer::film::install_film_renderer(None);
     ui.editor.develop.shutdown();
+}
+
+/// Choosing a stock or turning Film on matches the Film exposure to the
+/// photo (the GFX 50R day shot: a slide scan needs about two stops), as
+/// part of the same step; other Film edits keep the exposure they hold.
+/// Pumps the harness until a condition holds.
+type Pump<'a> = &'a dyn Fn(&mut Harness, &str, &dyn Fn(&Harness) -> bool);
+
+fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf");
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    pump(ui, "the GFX photo to open", &|ui| {
+        ui.editor.develop.render_report().opened
+            && ui.app.get_controls_enabled()
+            && ui.editor.develop.mosaic().is_some()
+    });
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    let film = || {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .film
+            .clone()
+    };
+    let steps = || ui.editor.edits.borrow().document().history().len();
+    let provia = ui
+        .app
+        .global::<FilmBrowserState>()
+        .get_rows()
+        .iter()
+        .find(|row| row.name == "Fujifilm Provia 100F" && !row.hash.is_empty())
+        .expect("Provia")
+        .hash
+        .to_string();
+    let before = (film(), steps());
+    run("develop.film.stock", json!({"sha256": provia}));
+    let look = film().expect("a film look");
+    assert!(look.paper.is_none(), "Provia is scanned");
+    assert!(
+        (1.5..2.6).contains(&look.exposure_ev),
+        "the matched camera exposure: {}",
+        look.exposure_ev
+    );
+    assert_eq!(steps(), before.1 + 1, "one step with the stock");
+    assert_eq!(
+        ui.editor.edits.borrow().undo_label(),
+        Some("Choose film stock")
+    );
+    run("edit.undo", json!({}));
+    assert_eq!(film(), before.0, "one undo takes back stock and exposure");
+    run("edit.redo", json!({}));
+    assert_eq!(film(), Some(look.clone()));
+
+    // A value the user sets stays through other Film edits.
+    run("develop.film.set", json!({"exposure_ev": 0.5}));
+    let table = look.table.sha256.clone();
+    run("develop.film.table", json!({"sha256": table}));
+    assert_eq!(film().unwrap().exposure_ev, 0.5);
+    // Turning Film off and on again matches again.
+    run("develop.film.enable", json!({"enabled": false}));
+    assert_eq!(film().unwrap().exposure_ev, 0.5);
+    let steps_before = steps();
+    run("develop.film.enable", json!({"enabled": true}));
+    let on = film().unwrap();
+    assert_eq!(on.exposure_ev, look.exposure_ev);
+    assert_eq!(steps(), steps_before + 1);
+
+    // Holding an arrow key down the list previews each row as it passes
+    // and matches only the row it stops on.
+    let live = || {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .live()
+            .adjustments
+            .film
+            .clone()
+    };
+    let state = ui.app.global::<FilmBrowserState>();
+    let filter = crate::control::widgets::find(&ui.app, "develop.film.filter")
+        .expect("film filter")
+        .point(0.5, 0.5);
+    ui.click(filter.x, filter.y);
+    state.invoke_filter_edited("".into());
+    let rows = state.get_rows().row_count();
+    assert!(rows > 5, "a list to move through: {rows} rows");
+    // Up and down the list, ending on its last row, as a held key repeats.
+    let sweeps = 100usize.div_ceil(2 * rows) * 2 + 1;
+    let matches = film::match_count();
+    let started = Instant::now();
+    for sweep in 0..sweeps {
+        let key = if sweep % 2 == 0 {
+            Key::DownArrow
+        } else {
+            Key::UpArrow
+        };
+        for _ in 0..rows {
+            ui.press_key(key);
+            slint::platform::update_timers_and_animations();
+        }
+    }
+    let held = started.elapsed();
+    assert_eq!(state.get_highlighted() as usize, rows - 1);
+    assert_eq!(
+        film::match_count(),
+        matches,
+        "no match while the key is held"
+    );
+    let last = state
+        .get_rows()
+        .row_data(state.get_highlighted() as usize)
+        .expect("a highlighted row");
+    let unmatched = live().expect("the last row previews");
+    assert_eq!(unmatched.stock.sha256, last.hash.as_str());
+    ui.wait(500);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(film::match_count(), matches + 1, "the last row is matched");
+    let settled = live().expect("still previewing");
+    assert_eq!(settled.stock.sha256, last.hash.as_str());
+    assert_eq!(steps(), steps_before + 1, "previews record nothing");
+    eprintln!(
+        "{} presses over {rows} rows in {held:?}; matched {} EV, print {} EV",
+        sweeps * rows,
+        settled.exposure_ev,
+        settled.print_exposure_ev
+    );
+    ui.press_key(Key::Escape);
+    assert_eq!(film(), Some(on));
 }

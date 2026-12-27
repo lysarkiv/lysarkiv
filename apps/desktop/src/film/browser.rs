@@ -4,6 +4,8 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model};
 
+use develop_settings::film::FilmLook;
+
 use super::store::BrowserStock;
 use crate::{AppWindow, Editor, FilmBrowserRow, FilmBrowserState};
 
@@ -15,10 +17,18 @@ pub(super) struct PackGroup {
     pub stocks: Vec<BrowserStock>,
 }
 
+/// How long a previewed row must stay highlighted before its exposure is
+/// matched: holding an arrow key or sweeping the pointer down the list
+/// previews each row unmatched and matches only the one it stops on.
+pub(crate) const MATCH_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+
 #[derive(Default)]
 pub(crate) struct Browser {
     packs: Vec<PackGroup>,
     collapsed: BTreeSet<String>,
+    /// Matches the previewed look once it has stayed put ([`MATCH_DELAY`]).
+    settle: slint::Timer,
+    editor: std::rc::Weak<Editor>,
 }
 
 fn row(app: &AppWindow, index: i32) -> Option<FilmBrowserRow> {
@@ -123,27 +133,52 @@ fn preview(app: &AppWindow, editor: &Editor, index: i32) {
         end_preview(editor);
         return;
     };
-    let look = super::stock_look(
-        &editor.films.borrow(),
-        editor
-            .edits
-            .borrow()
-            .document()
-            .committed()
-            .adjustments
-            .film
-            .as_ref(),
-        &row.hash,
-    );
+    let current = editor
+        .edits
+        .borrow()
+        .document()
+        .committed()
+        .adjustments
+        .film
+        .clone();
+    let look = super::stock_look(&editor.films.borrow(), current.as_ref(), &row.hash);
     match look {
         Ok(look) => {
-            let change = editor.edits.borrow_mut().preview_film_stock(look);
+            let change = editor.edits.borrow_mut().preview_film_stock(look.clone());
             editor.apply(Ok(change));
+            let browser = editor.film_browser.borrow();
+            let weak = browser.editor.clone();
+            browser
+                .settle
+                .start(slint::TimerMode::SingleShot, MATCH_DELAY, move || {
+                    if let Some(editor) = weak.upgrade() {
+                        settle(&editor, &current, &look);
+                    }
+                });
         }
         Err(error) => {
             end_preview(editor);
             crate::help::show_problem(app, &error);
         }
+    }
+}
+
+/// Matches the previewed `look` ([`super::chosen`]) if it is still the
+/// preview on the photo.
+fn settle(editor: &Editor, current: &Option<FilmLook>, look: &FilmLook) {
+    let previewing = {
+        let edits = editor.edits.borrow();
+        let document = edits.document();
+        document.has_uncommitted_preview()
+            && document.live().adjustments.film.as_ref() == Some(look)
+    };
+    if !previewing {
+        return;
+    }
+    let matched = super::chosen(editor, current.as_ref(), look.clone());
+    if &matched != look {
+        let change = editor.edits.borrow_mut().preview_film_stock(matched);
+        editor.apply(Ok(change));
     }
 }
 
@@ -197,6 +232,7 @@ fn callback<A>(
 }
 
 pub(crate) fn install(app: &AppWindow, editor: &Rc<Editor>) {
+    editor.film_browser.borrow_mut().editor = Rc::downgrade(editor);
     let state = app.global::<FilmBrowserState>();
     let refresh_rows = callback(editor, |app, editor, ()| refresh(app, editor));
     state.on_refresh(move || refresh_rows(()));

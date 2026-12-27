@@ -270,6 +270,125 @@ pub(crate) fn inspect(editor: &Editor, in_develop: bool) -> Value {
     })
 }
 
+/// `look` with the Film exposure that makes it about as bright as the
+/// photo without film (render-core's `film_match`): Camera exposure for a
+/// scan, Print exposure for a print. Called when Film is turned on, a stock
+/// is chosen or previewed, or the output changes; nothing else matches, so
+/// saved looks, presets and pasted settings keep their exposure. `look`
+/// comes back as it is when the photo or the look cannot be measured.
+pub(crate) fn matched(editor: &Editor, look: FilmLook) -> FilmLook {
+    #[cfg(feature = "film")]
+    {
+        if look.enabled && matches!(editor.films.borrow().status(&look), FilmStatus::Ready) {
+            match matching::matched(editor, &look) {
+                Ok(Some(matched)) => return matched,
+                Ok(None) => {}
+                Err(error) => eprintln!("lysarkiv warning: Film exposure match: {error}"),
+            }
+        }
+    }
+    #[cfg(not(feature = "film"))]
+    let _ = editor;
+    look
+}
+
+/// The last frame measured, for one photo (by its decoded source) at one
+/// set of settings. It keeps the source's allocation (a `Weak`), so a later
+/// photo cannot be taken for it at the same address.
+#[cfg_attr(not(feature = "film"), allow(dead_code))]
+struct FrameCache<S, T> {
+    entry: Option<(std::sync::Weak<S>, String, std::rc::Rc<T>)>,
+}
+
+impl<S, T> Default for FrameCache<S, T> {
+    fn default() -> Self {
+        Self { entry: None }
+    }
+}
+
+#[cfg_attr(not(feature = "film"), allow(dead_code))]
+impl<S, T> FrameCache<S, T> {
+    fn get(&self, source: &std::sync::Arc<S>, settings: &str) -> Option<std::rc::Rc<T>> {
+        self.entry
+            .as_ref()
+            .filter(|(cached, text, _)| {
+                std::sync::Weak::ptr_eq(cached, &std::sync::Arc::downgrade(source))
+                    && text == settings
+            })
+            .map(|(_, _, frame)| frame.clone())
+    }
+
+    fn put(&mut self, source: &std::sync::Arc<S>, settings: String, frame: std::rc::Rc<T>) {
+        self.entry = Some((std::sync::Arc::downgrade(source), settings, frame));
+    }
+}
+
+#[cfg(feature = "film")]
+mod matching {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use develop_settings::film::FilmLook;
+    use raw_loader::MosaicSource;
+    use render_core::RenderControl;
+    use render_core::film_match::MatchFrame;
+
+    use super::FrameCache;
+    use crate::Editor;
+
+    thread_local! {
+        /// The last photo and settings measured, so previews of one stock
+        /// after another only render the film.
+        static FRAME: RefCell<FrameCache<MosaicSource, MatchFrame>> =
+            RefCell::new(FrameCache::default());
+        /// Matches run on this thread (the UI checks count them).
+        pub(super) static MATCHES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// `look` matched on the open photo at its committed settings; `None`
+    /// before the photo is decoded.
+    pub(super) fn matched(editor: &Editor, look: &FilmLook) -> Result<Option<FilmLook>, String> {
+        let Some(source) = editor.develop.mosaic() else {
+            return Ok(None);
+        };
+        let mut settings = editor.edits.borrow().document().committed().clone();
+        settings.adjustments.film = None;
+        let text = format!("{settings:?}");
+        let cached = FRAME.with(|cache| cache.borrow().get(&source, &text));
+        let frame = match cached {
+            Some(frame) => frame,
+            None => {
+                let frame = Rc::new(
+                    MatchFrame::develop(&source, &settings, look, &RenderControl::default())
+                        .map_err(|error| error.to_string())?,
+                );
+                FRAME.with(|cache| cache.borrow_mut().put(&source, text, frame.clone()));
+                frame
+            }
+        };
+        MATCHES.with(|count| count.set(count.get() + 1));
+        frame.matched(look).map(Some)
+    }
+}
+
+/// How many matches have run on this thread.
+pub fn match_count() -> usize {
+    #[cfg(feature = "film")]
+    return matching::MATCHES.with(std::cell::Cell::get);
+    #[cfg(not(feature = "film"))]
+    0
+}
+
+/// A stock chosen or previewed: `look` ([`stock_look`]) matched
+/// ([`matched`]), unless it is the current look and already on.
+pub(crate) fn chosen(editor: &Editor, current: Option<&FilmLook>, look: FilmLook) -> FilmLook {
+    if current.is_some_and(|current| current.enabled && current.stock.sha256 == look.stock.sha256) {
+        look
+    } else {
+        matched(editor, look)
+    }
+}
+
 pub(crate) fn stock_look(
     store: &FilmStore,
     current: Option<&FilmLook>,
@@ -296,4 +415,36 @@ pub(crate) fn stock_look(
         }
     }
     look.sanitized().map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FrameCache;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_frame_is_kept_for_its_own_photo_only() {
+        let mut cache = FrameCache::<u32, &str>::default();
+        let first = Arc::new(1);
+        cache.put(&first, "default".into(), Rc::new("first photo"));
+        assert_eq!(
+            cache.get(&first, "default").as_deref(),
+            Some(&"first photo")
+        );
+        assert!(cache.get(&first, "edited").is_none());
+        // Another photo at the same (default) settings has its own frame,
+        // also once the first photo is closed: the cache holds on to the
+        // first one's allocation, so the second cannot reuse its address.
+        let second = Arc::new(1);
+        assert!(cache.get(&second, "default").is_none());
+        drop(first);
+        let third = Arc::new(1);
+        assert!(cache.get(&third, "default").is_none());
+        cache.put(&third, "default".into(), Rc::new("third photo"));
+        assert_eq!(
+            cache.get(&third, "default").as_deref(),
+            Some(&"third photo")
+        );
+    }
 }

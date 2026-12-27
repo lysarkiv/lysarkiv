@@ -716,6 +716,20 @@ impl Plan {
 
     /// True when every step is per pixel (no halation, coupler spread,
     /// grain or sharpening), so [`Plan::pixel`] is the whole model.
+    /// The plan without its spatial and random steps (diffusion, halation
+    /// and scatter, the couplers' spread, grain and sharpening): the colour
+    /// model alone, which renders pixel by pixel.
+    pub fn without_spatial_effects(mut self) -> Plan {
+        self.camera_diffusion = None;
+        self.halation = None;
+        if let Some(couplers) = &mut self.couplers {
+            couplers.diffusion = None;
+        }
+        self.grain = None;
+        self.unsharp = None;
+        self
+    }
+
     pub fn is_per_pixel(&self) -> bool {
         let halation = self
             .halation
