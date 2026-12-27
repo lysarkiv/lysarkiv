@@ -54,7 +54,7 @@ component KindRow inherits HorizontalLayout {
         toggled(on) => { MigrateState.toggle(root.item.id, on); }
     }
     Text {
-        text: root.item.reason == "" ? root.item.count : (root.item.count + " · " + root.item.reason);
+        text: root.item.reason == "" ? root.item.count : (root.item.count + ": " + root.item.reason);
         color: Palette.muted;
         font-size: Metrics.font-body;
         vertical-alignment: center;

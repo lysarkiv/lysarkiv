@@ -239,7 +239,7 @@ export component PresetImportDialog inherits Rectangle {
                     }
                     Text {
                         text: PresetImportState.source-path == "" ? PresetImportState.source-name
-                            : (PresetImportState.source-name + " — " + PresetImportState.source-path);
+                            : (PresetImportState.source-name + " (" + PresetImportState.source-path + ")");
                         color: Palette.muted;
                         font-size: Metrics.font-body;
                         overflow: elide;

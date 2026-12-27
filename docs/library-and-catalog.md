@@ -80,11 +80,11 @@ The operation should behave like a resumable migration, not an ordinary file-man
 
 The underlying transfer system should support:
 
-- **Copy to library** — create a complete destination asset while retaining the source.
-- **Move to library** — verify the destination before removing source records or files.
-- **Link/import from library** — archive the same original in another library without duplicating the file.
-- **Merge libraries** — transfer a large set with duplicate and metadata-conflict handling.
-- **Export transfer package** — create a portable package for transfer through offline storage.
+- **Copy to library**: create a complete destination asset while retaining the source.
+- **Move to library**: verify the destination before removing source records or files.
+- **Link/import from library**: archive the same original in another library without duplicating the file.
+- **Merge libraries**: transfer a large set with duplicate and metadata-conflict handling.
+- **Export transfer package**: create a portable package for transfer through offline storage.
 
 Users should be able to choose independently whether to transfer:
 
@@ -738,7 +738,7 @@ is the window's starting point when there is no photo to open:
   when the rows or the filter change and bumps its `generation`. Develop's
   stepping and prefetch (#52), auto-advance and the filmstrip use it.
 - **The filmstrip.** Develop shows the sequence as one row of thumbnails
-  under the photo, with its position ("3 of 120 · filtered"). It is
+  under the photo, with its position ("3 of 120, filtered"). It is
   virtualised like the grid (`library::filmstrip::StripLayout`): only the
   visible slots plus one exist, and they share the grid's thumbnail cache
   and decode workers. The open photo is outlined and scrolled into view, and
@@ -906,7 +906,7 @@ their previews, volumes that tell offline from missing (#227), and
 pre-migration backups. Relinking moved folders, offline previews,
 integrity checks and repair tooling remain open.
 
-Archive performance depends primarily on asset count, metadata volume, preview strategy, and indexes—not only on the byte size of the originals.
+Archive performance depends primarily on asset count, metadata volume, preview strategy, and indexes, not only on the byte size of the originals.
 
 ## Initial priorities
 

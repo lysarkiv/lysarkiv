@@ -579,7 +579,7 @@ impl LibraryController {
     pub(super) fn cell_name(photo: &LibraryPhoto, stack: &CellStack) -> String {
         match &stack.version {
             Some(version) if stack.open || !version.current => {
-                format!("{} · {}", version.name, photo.file_name)
+                format!("{}: {}", version.name, photo.file_name)
             }
             _ => photo.file_name.to_string(),
         }

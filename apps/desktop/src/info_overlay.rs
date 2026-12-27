@@ -63,7 +63,7 @@ pub const LINES: usize = 3;
 /// Info 1's and Info 2's templates before any are chosen.
 pub const DEFAULT_TEMPLATES: [[&str; LINES]; 2] = [
     ["{filename}", "{date} {time}", "{dimensions}"],
-    ["{camera} · {lens}", "{exposure}", "{rating} {flag}"],
+    ["{camera}, {lens}", "{exposure}", "{rating} {flag}"],
 ];
 
 pub fn default_templates() -> [[String; LINES]; 2] {
@@ -192,7 +192,7 @@ impl Facts {
             .into_iter()
             .filter_map(|token| facts.get(token))
             .collect::<Vec<_>>()
-            .join(" · ");
+            .join(", ");
         facts.set(Token::Exposure, Some(exposure.as_str()));
         facts.set(Token::Dimensions, row(info::CAPTURE, "Dimensions"));
         let culling = &photo.culling;
@@ -239,7 +239,7 @@ impl Facts {
             (Token::Aperture, "f/2"),
             (Token::Shutter, "1/250 s"),
             (Token::Iso, "ISO 500"),
-            (Token::Exposure, "1/250 s · f/2 · ISO 500 · 50 mm"),
+            (Token::Exposure, "1/250 s, f/2, ISO 500, 50 mm"),
             (Token::Dimensions, "6032 × 4032"),
             (Token::Rating, "★★★"),
             (Token::Flag, "Pick"),
@@ -803,28 +803,28 @@ mod tests {
             (Token::Time, "10:20:30"),
         ]);
         assert_eq!(
-            line("{camera} · {lens}", &all).as_deref(),
-            Some("FUJIFILM X-Pro2 · XF50mmF2 R WR")
+            line("{camera}, {lens}", &all).as_deref(),
+            Some("FUJIFILM X-Pro2, XF50mmF2 R WR")
         );
         let no_lens = facts(&[(Token::Camera, "FUJIFILM X-Pro2")]);
         assert_eq!(
-            line("{camera} · {lens}", &no_lens).as_deref(),
+            line("{camera}, {lens}", &no_lens).as_deref(),
             Some("FUJIFILM X-Pro2")
         );
         let no_camera = facts(&[(Token::Lens, "XF50mmF2 R WR")]);
         assert_eq!(
-            line("{camera} · {lens}", &no_camera).as_deref(),
+            line("{camera}, {lens}", &no_camera).as_deref(),
             Some("XF50mmF2 R WR")
         );
-        assert_eq!(line("{camera} · {lens}", &Facts::default()), None);
+        assert_eq!(line("{camera}, {lens}", &Facts::default()), None);
         // The separator before the next value with one, not the gap.
         assert_eq!(
             line(
-                "{date} {time} · {camera}",
+                "{date} {time}, {camera}",
                 &facts(&[(Token::Date, "d"), (Token::Camera, "c")])
             )
             .as_deref(),
-            Some("d · c")
+            Some("d, c")
         );
         // A label goes with its token.
         let iso = facts(&[(Token::Aperture, "f/2"), (Token::Iso, "500")]);
@@ -906,10 +906,7 @@ mod tests {
         assert_eq!(get(Token::Aperture), Some("f/2"));
         assert_eq!(get(Token::Shutter), Some("1/250 s"));
         assert_eq!(get(Token::Iso), Some("ISO 500"));
-        assert_eq!(
-            get(Token::Exposure),
-            Some("1/250 s · f/2 · ISO 500 · 50 mm")
-        );
+        assert_eq!(get(Token::Exposure), Some("1/250 s, f/2, ISO 500, 50 mm"));
         assert_eq!(get(Token::Dimensions), Some("6032 × 4032"));
         assert_eq!(get(Token::Rating), Some("★★★"));
         assert_eq!(get(Token::Flag), Some("Pick"));
@@ -924,8 +921,8 @@ mod tests {
         assert_eq!(
             render(&defaults[1], &facts.with_process(Some(6))),
             [
-                "FUJIFILM X-Pro2 · XF50mmF2 R WR",
-                "1/250 s · f/2 · ISO 500 · 50 mm",
+                "FUJIFILM X-Pro2, XF50mmF2 R WR",
+                "1/250 s, f/2, ISO 500, 50 mm",
                 "★★★ Pick"
             ]
         );

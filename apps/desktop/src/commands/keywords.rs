@@ -116,7 +116,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Renames (`name`), moves (`parent`, 0 for the top level) or edits a keyword's \
              `synonyms` (comma-separated) and export flags. Names are unique among a \
              keyword's siblings, ignoring case. With only `keyword` it opens Edit Keyword…, \
-             or with `dialog` Rename… or Move to…. One undo step.",
+             or with `dialog` Rename… or Move to…; the change is one undo step.",
         )
         .param(keyword_param("The keyword."))
         .param(ParamSpec::optional(
@@ -197,7 +197,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Merge Keyword…",
             "Merges `keyword` into `into`: its photos and the keywords below it move there, \
              and its name and synonyms become `into`'s synonyms. Without `into` it opens \
-             Merge Into…. One undo step.",
+             Merge Into…; the merge is one undo step.",
         )
         .param(keyword_param("The keyword merged away."))
         .param(ParamSpec::optional(

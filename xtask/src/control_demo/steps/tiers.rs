@@ -59,7 +59,7 @@ fn unsupported_scan(client: &mut Client) -> Result<(), Box<dyn Error>> {
     let shot = client.screenshot("03-tiers-unsupported-loupe")?;
     let chip = &shot["inspect"]["library"]["offline_view"]["chip"];
     check(
-        shot["inspect"]["mode"] == "loupe" && chip == "Not supported · embedded preview",
+        shot["inspect"]["mode"] == "loupe" && chip == "Not supported, embedded preview",
         &format!("{FILM_SCAN} shows its picture in the Loupe, marked: {chip}"),
     )?;
     client.execute("view.grid", json!({}))?;

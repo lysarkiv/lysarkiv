@@ -254,7 +254,7 @@ pub fn summary(curve: &ToneCurveAdjustments) -> String {
     if parts.is_empty() && curve.splits() != ParametricCurve::DEFAULT_SPLITS {
         parts.push("Splits");
     }
-    parts.join(" · ")
+    parts.join(", ")
 }
 
 fn description(curve: &ToneCurveAdjustments, channel: CurveChannel) -> String {
@@ -1193,7 +1193,7 @@ mod tests {
             )
             .unwrap();
         curve.shadows = -20.0;
-        assert_eq!(summary(&curve), "Parametric · Red");
+        assert_eq!(summary(&curve), "Parametric, Red");
         assert!(curve_at(&curve, CurveChannel::Red, 128.0) > 155.0);
         assert_eq!(curve_at(&curve, CurveChannel::Green, 128.0).round(), 128.0);
         reset_channel(&mut curve, CurveChannel::Parametric);

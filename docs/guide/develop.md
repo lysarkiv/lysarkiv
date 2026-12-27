@@ -37,7 +37,7 @@ history and collection places.
 A photo with more than one version shows one tile in the grid, with the
 number of versions in its bottom right corner. Press **S** (or click the
 number, or choose **Photo ▸ Open Stack**) to open the stack: each version
-gets a tile of its own, side by side and tinted, named "Version · file",
+gets a tile of its own, side by side and tinted, named "Version: file",
 with "2/3" in the corner. **S** again (**Photo ▸ Close Stack**) closes it.
 
 In an open stack:

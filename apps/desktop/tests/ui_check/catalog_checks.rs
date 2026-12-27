@@ -37,7 +37,7 @@ fn switch_item(name: &str, command: &str, panel: bool) {
     let library = super::test_library(&ui, paths);
     Preferences::remember(&target).unwrap();
     let installed = install_library(&ui.app, &library, &ui.editor);
-    assert_eq!(catalogs::inspect(&ui.app)["title"], "Current — Lysarkiv");
+    assert_eq!(catalogs::inspect(&ui.app)["title"], "Current");
     assert_eq!(
         catalogs::inspect(&ui.app)["path"],
         archive.to_str().unwrap()

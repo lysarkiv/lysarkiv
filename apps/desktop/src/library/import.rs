@@ -1752,7 +1752,7 @@ impl LibraryController {
                     .count();
                 headings.push((
                     y,
-                    format!("{}  ·  {}", day_label(this), count_label(count, "photo")),
+                    format!("{}: {}", day_label(this), count_label(count, "photo")),
                 ));
                 y += HEADING_HEIGHT;
                 day = Some(this);

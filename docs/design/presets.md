@@ -69,7 +69,7 @@ avoid. A list that is too hidden is the other failure. The options:
 | Option | For | Against |
 |---|---|---|
 | **A Presets section at the top of the Develop panel**, with a key | One panel; the sliders the preset moves are just below the list; collapses to one heading like any section; no new pane or splitter | Pushes the controls down while expanded, so the panel scrolls sooner |
-| A tab in the side panel (Adjust · Presets) | Full height for a long list | Hides the sliders while browsing, so the effect of a preset on them is not seen |
+| A tab in the side panel (Adjust, Presets) | Full height for a long list | Hides the sliders while browsing, so the effect of a preset on them is not seen |
 | A second side panel on the left | Separate, as in Lightroom | Two panels, one each side; the layout Thomas finds annoying |
 | A popup from the panel's title bar (the first draft) | Costs no row | Not formal enough for a tool used all the time |
 
@@ -97,7 +97,7 @@ state is kept with the layout.
   Preset…) and **⋯** (Make Preset from Camera Recipe…, New Recipe Preset…,
   Import…, Show Presets Folder). Collapsed, the heading names the last
   preset applied to this photo, if that is still the top history step (for
-  example "Presets · Classic Cuban Neg 70 %"), as the LUTs heading names the
+  example "Presets: Classic Cuban Neg 70 %"), as the LUTs heading names the
   photo's LUT.
 - **Groups.** Presets are grouped (Recipes, My Looks and any groups the user
   makes) and sorted by name. Each group collapses on its own, remembered

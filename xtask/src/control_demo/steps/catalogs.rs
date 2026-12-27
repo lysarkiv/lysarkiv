@@ -49,7 +49,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         .expect("connected")
         .screenshot("catalogs-new")?;
     check(
-        shot["inspect"]["catalog"]["title"] == "Trip 2026 — Lysarkiv",
+        shot["inspect"]["catalog"]["title"] == "Trip 2026",
         "the window title names the new archive",
     )?;
     check(

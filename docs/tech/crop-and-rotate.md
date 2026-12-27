@@ -165,7 +165,7 @@ values before the first guide are kept as `base`, also as shot
 (`GuideBase::of` / `applied_to`), so deleting every guide in a later
 session returns to them as it does in the first. The crop tool restores
 the guides when it opens (`GuideSession::restore`) and shows them without
-solving ("Guides kept with the edit · drag one to solve again", also after
+solving ("Guides kept with the edit, drag one to solve again", also after
 a turn or flip in the tool); moving, adding or deleting one solves again.
 Done previews the guides with the framing (`EditDocument::preview_guides`)
 and commits both as one "Crop" step, so undo and redo cover guide changes

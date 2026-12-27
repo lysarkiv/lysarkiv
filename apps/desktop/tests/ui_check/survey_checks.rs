@@ -51,7 +51,7 @@ pub(super) fn survey_keys_clicks_culling_removal_develop_and_back() {
     assert_eq!(surveyed(&library), ids);
     assert_eq!(active(&library), Some(ids[2].clone()));
     assert_eq!(survey.get_count(), 3);
-    assert_eq!(survey.get_label(), "Survey  ·  3 photos");
+    assert_eq!(survey.get_label(), "Survey: 3 photos");
     assert!(!commands.is_enabled("library.survey"));
     assert!(!commands.is_enabled("library.move"));
     assert!(!commands.is_enabled("library.compare"));
@@ -233,7 +233,7 @@ pub(super) fn survey_keys_clicks_culling_removal_develop_and_back() {
         cell[2] > stage.0 * 0.9 && cell[3] > stage.1 * 0.9,
         "{cell:?}"
     );
-    assert_eq!(survey.get_label(), "Survey  ·  1 photo");
+    assert_eq!(survey.get_label(), "Survey: 1 photo");
 
     // Esc returns to the grid with the selection it had, the active photo
     // current.

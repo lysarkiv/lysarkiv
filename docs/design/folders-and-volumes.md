@@ -148,7 +148,7 @@ shown only to place them.
 A **left sidebar** in the Library grid, on the opposite side from the Info
 panel (I), with a splitter to resize it. It shows in the **grid** only:
 the Loupe, Compare, Survey and Develop keep the space for the photo and
-show the current source in the filmstrip's label instead ("Rome · 3 of
+show the current source in the filmstrip's label instead ("Rome, 3 of
 412"). **Tab** in the grid shows or hides it (Tab is unbound in the grid
 today, and it is the side-panel key in the Loupe and Develop), and
 **Library ▸ Show Library Sidebar** does the same. Shift-Tab still hides
@@ -157,7 +157,7 @@ with the layout (`catalog.sqlite3.layout`), as the other panes are.
 
 ```text
 ┌ Library ──────────────────────────────────────────────────────────────────┐
-│ (header: source "photo on nas ▸ 2024 ▸ Rome · incl. subfolders", filter bar)│
+│ (header: source "photo on nas ▸ 2024 ▸ Rome, incl. subfolders", filter bar)│
 ├────────────────────────────┬──────────────────────────────────┬───────────┤
 │ 🔍 Filter sidebar          │                                  │  Info (I) │
 │ ARCHIVE                    │                                  │           │
@@ -208,7 +208,7 @@ follows the filtered source, so nothing downstream changes.
 - **The filter is kept per source** for the session, as it is kept per
   folder today.
 - **The header** replaces today's folder label with the source and its
-  scope: "photo on nas ▸ 2024 ▸ Rome · incl. subfolders · 412 photos".
+  scope: "photo on nas ▸ 2024 ▸ Rome, incl. subfolders, 412 photos".
   Clicking it scrolls the sidebar to the row.
 - **Open Recent** keeps working: it lists recent sources, not only
   folders. (Superseded: #305 removed Open Recent; Import Photos… lists
@@ -469,7 +469,7 @@ it is not part of this proposal.
 | Grid tile | Normal | Greyed, ⦸ badge, cached thumbnail (developed if it was) | ⚠ badge, cached thumbnail |
 | Culling, ratings, labels | Yes | **Yes** | Yes |
 | Info panel, Edit Metadata, keywords, collections (#228) | Yes | **Yes** | Yes |
-| Loupe, Compare, Survey | Rendered from the original | **The offline preview** if the volume's [preview policy](#the-preview-policy) made one, with an "Original offline" chip, zoom up to its size; otherwise the thumbnail with **"Thumbnail only · original offline"** (see [How an offline photo is shown](#how-an-offline-photo-is-shown)) | The same, with "Original missing" and **Locate…** |
+| Loupe, Compare, Survey | Rendered from the original | **The offline preview** if the volume's [preview policy](#the-preview-policy) made one, with an "Original offline" chip, zoom up to its size; otherwise the thumbnail with **"Thumbnail only, original offline"** (see [How an offline photo is shown](#how-an-offline-photo-is-shown)) | The same, with "Original missing" and **Locate…** |
 | Develop | Edit | **Read-only**: shows the offline preview (or the thumbnail) with "The original is on 'photo on nas', which is not connected. Connect it to edit." and **Connect**; sliders disabled (decision 1) | Read-only: "The original is missing" with **Locate…** |
 | Photo ▸ Paste, Sync, Apply Preset, Reset (Library) | Yes | **Yes**: settings are archive data. The tile gets a small ↻ badge until a developed thumbnail can be rendered; parts of a preset that must be read from the original are skipped and reported | Yes, as offline |
 | Copy Settings from the photo | Yes | Yes (from the archive) | Yes |
@@ -1063,9 +1063,9 @@ proxy of the video itself (decision 17).
 | What the store has | Grid tile | Loupe, Compare, Survey | Develop |
 |---|---|---|---|
 | An offline preview | Thumbnail, greyed, ⦸ | The preview, fit to the window; zoom up to 2048 px, then "Preview only: the original is offline" | The preview, read-only, as in [the offline table](#what-each-view-does-with-offline-and-missing-photos) |
-| Only a thumbnail | Thumbnail, greyed, ⦸ and a **◌ "thumbnail only"** badge | The 512 px thumbnail fit to the window (so visibly soft), with the chip **"Thumbnail only · original offline"**; zoom is off | The thumbnail, read-only, with the same chip and Connect |
+| Only a thumbnail | Thumbnail, greyed, ⦸ and a **◌ "thumbnail only"** badge | The 512 px thumbnail fit to the window (so visibly soft), with the chip **"Thumbnail only, original offline"**; zoom is off | The thumbnail, read-only, with the same chip and Connect |
 | Only a Lightroom reference (imported, never seen online) | Lightroom's thumbnail, greyed, ⦸ | Lightroom's preview, labelled **"Lightroom preview"** (it shows Lightroom's rendering, not this app's) | As above, labelled |
-| Nothing (an offline import without Lightroom previews) | A grey tile with the file name, ⦸ ◌ | "No preview · original offline" | The same |
+| Nothing (an offline import without Lightroom previews) | A grey tile with the file name, ⦸ ◌ | "No preview, original offline" | The same |
 
 The filter bar's availability menu gains **Available offline** and
 **Thumbnail only**, so Thomas can see what he can look at on the train

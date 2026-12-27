@@ -249,10 +249,10 @@ impl Holding {
             let held = &entries[0].held;
             let (mount, note) = match held.mount(mounts) {
                 Ok(mount) => (&mount.path, String::new()),
-                Err(error) => (&held.last_mount, format!(" — {error}")),
+                Err(error) => (&held.last_mount, format!(": {error}")),
             };
             format!(
-                "{} — {} ({}){note}",
+                "{}: {} ({}){note}",
                 mount.display(),
                 count_label(count, "file"),
                 size_label(bytes)

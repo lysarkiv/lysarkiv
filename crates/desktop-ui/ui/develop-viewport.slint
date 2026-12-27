@@ -498,8 +498,8 @@ export component DevelopViewport inherits Rectangle {
         border-radius: Metrics.radius-sm;
         background: Palette.raised;
         zoom-keys-text := Text {
-            text: "Fit " + root.command-key + "0 · 1:2 " + root.command-key + "2 · 100% "
-                + root.command-key + "1 · Z toggles · pinch zooms · scroll pans";
+            text: "Fit " + root.command-key + "0, 1:2 " + root.command-key + "2, 100% "
+                + root.command-key + "1, Z toggles, pinch zooms, scroll pans";
             accessible-role: text;
             accessible-label: self.text;
             accessible-id: root.pane == 0 ? "develop.zoom_keys" : "compare.zoom_keys";

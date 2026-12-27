@@ -1131,8 +1131,8 @@ impl LibraryController {
         state.set_active_index(i32::try_from(self.survey.current).unwrap_or(-1));
         state.set_label(
             match count {
-                1 => "Survey  ·  1 photo".to_owned(),
-                count => format!("Survey  ·  {count} photos"),
+                1 => "Survey: 1 photo".to_owned(),
+                count => format!("Survey: {count} photos"),
             }
             .into(),
         );

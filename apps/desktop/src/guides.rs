@@ -494,13 +494,13 @@ impl GuideSession {
         }
         match self.outcome {
             Outcome::None if self.guides.is_empty() => (
-                "Guided: drag along up to two verticals and two horizontals · Esc leaves".into(),
+                "Guided: drag along up to two verticals and two horizontals, Esc leaves".into(),
                 false,
             ),
             Outcome::None => (String::new(), false),
             Outcome::Kept if self.guides.is_empty() => (String::new(), false),
             Outcome::Kept => (
-                "Guides kept with the edit · drag one to solve again".into(),
+                "Guides kept with the edit, drag one to solve again".into(),
                 false,
             ),
             Outcome::Solved(solution) => (summary(&solution), !solution.is_consistent()),
@@ -528,17 +528,17 @@ pub fn summary(solution: &GuidedSolution) -> String {
         }
     };
     let mut text = format!(
-        "Vertical {} · Horizontal {} · Straighten {}°",
+        "Vertical {}, Horizontal {}, Straighten {}°",
         value(geometry.perspective_vertical),
         value(geometry.perspective_horizontal),
         value(geometry.straighten_degrees),
     );
     if solution.clamped {
-        text.push_str(" · at a limit");
+        text.push_str(", at a limit");
     }
     if !solution.is_consistent() && solution.residual_degrees.is_finite() {
         text.push_str(&format!(
-            " · guides disagree by {:.1}°",
+            ", guides disagree by {:.1}°",
             solution.residual_degrees
         ));
     }
@@ -1201,7 +1201,7 @@ mod tests {
         assert_eq!(later.outcome(), Outcome::Kept);
         assert_eq!(
             later.status().0,
-            "Guides kept with the edit · drag one to solve again"
+            "Guides kept with the edit, drag one to solve again"
         );
         assert_eq!(later.kept(), kept);
         assert_eq!(tool.geometry(), solved, "restoring solves nothing");
@@ -1323,7 +1323,7 @@ mod tests {
         };
         assert_eq!(
             summary(&solution),
-            "Vertical -35.2 · Horizontal 0 · Straighten +1.3° · at a limit · guides disagree by 1.2°"
+            "Vertical -35.2, Horizontal 0, Straighten +1.3°, at a limit, guides disagree by 1.2°"
         );
     }
 }

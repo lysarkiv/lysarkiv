@@ -85,7 +85,7 @@ pub fn write(docs: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
     fs::write(
         out.join(SHORTCUTS),
         page(
-            "Keyboard shortcuts — Lysarkiv",
+            "Lysarkiv Keyboard Shortcuts",
             &format!("<nav><a href=\"{USER_GUIDE}\">Lysarkiv User Guide</a></nav>\n"),
             shortcuts
                 .as_deref()

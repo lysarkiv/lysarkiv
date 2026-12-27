@@ -7,7 +7,7 @@ Reference**) shows Lightroom's own preview of it on the left and this
 app's develop on the right, each half the stage. **O** again (or the menu
 item) goes back to one pane. It is off when the app starts, and it shows
 only in Develop, not in Compare or the Loupe. The chip below the
-reference says what it is, for example **Lightroom · standard preview**.
+reference says what it is, for example **Lightroom, standard preview**.
 
 - The reference is the preview Lightroom rendered and kept in the
   Lightroom catalog's `… Previews.lrdata` folder beside the `.lrcat`, with

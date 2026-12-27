@@ -1061,7 +1061,7 @@ impl ExportController {
                 Message::Started { index, name } => {
                     if !running.cancel.load(Ordering::Relaxed) {
                         label = Some(format!(
-                            "Exporting {} of {} — {name}",
+                            "Exporting {} of {}: {name}",
                             index + 1,
                             running.total
                         ));

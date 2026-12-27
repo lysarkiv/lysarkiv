@@ -86,7 +86,7 @@ off), **Size** (0…100, default 25) and **Roughness** (0…100, default 50).
   Post-Crop Vignette) whose rows open and close as the `effects_grain`
   disclosure (closed by default, so the 13" fit is unchanged); closed, it
   names its Amount. A collapsed Effects heading names both ("Post-Crop
-  Vignette −30 (Paint) · Grain 35"). The rows are named Amount, Size,
+  Vignette −30 (Paint), Grain 35"). The rows are named Amount, Size,
   Roughness; their accessible labels are full ("Grain Amount").
 - **Presets.** Lightroom's `GrainAmount` and `GrainSize` map onto Amount and
   Size, same scale; `GrainFrequency` is the slider Lightroom shows as

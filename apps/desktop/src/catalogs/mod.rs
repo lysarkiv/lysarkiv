@@ -176,12 +176,10 @@ pub fn startup(
 }
 
 pub fn title(path: &Path) -> String {
-    format!(
-        "{} — Lysarkiv",
-        path.file_stem()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-    )
+    path.file_stem()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn publish(app: &AppWindow) -> Result<(), String> {
@@ -193,7 +191,7 @@ fn publish(app: &AppWindow) -> Result<(), String> {
             let available = bundle::is_available(path);
             CatalogRecent {
                 label: format!(
-                    "{} — {}{}",
+                    "{} ({}){}",
                     path.file_name()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy(),
@@ -201,7 +199,7 @@ fn publish(app: &AppWindow) -> Result<(), String> {
                     if available {
                         ""
                     } else {
-                        " (missing — disk disconnected?)"
+                        " (missing, disk disconnected?)"
                     }
                 )
                 .into(),
@@ -462,7 +460,7 @@ pub fn install(
         move |_, _| {
             let missing: Vec<_> = Preferences::load()?.recent.into_iter().filter(|path| !bundle::is_available(path)).map(|path| path.display().to_string()).collect();
             if let Some(app) = weak.upgrade() {
-                crate::help::show_problem(&app, &format!("Missing archives (their disks may be disconnected): {}. Reconnect the disk, then use Open Archive…. Nothing was moved or deleted.", missing.join("; ")));
+                crate::help::show_problem(&app, &format!("Missing archives (their disks may be disconnected): {}. Reconnect the disk, or choose Open Archive… to find it. Nothing was moved or deleted.", missing.join("; ")));
             }
             Ok(())
         },

@@ -488,9 +488,9 @@ impl Ui {
         state.set_process_ready(preview.is_none());
         if let Some(PreviewInput { path, settings }) = preview {
             state.set_before_caption(
-                format!("Before · Process {}", settings.process_version.number()).into(),
+                format!("Before: Process {}", settings.process_version.number()).into(),
             );
-            state.set_after_caption(format!("After · Process {latest}").into());
+            state.set_after_caption(format!("After: Process {latest}").into());
             state.set_dialog_note("Rendering previews…".into());
             self.render_process_preview(path, settings, cancel);
         } else {

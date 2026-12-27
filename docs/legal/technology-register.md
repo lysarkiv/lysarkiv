@@ -10,12 +10,12 @@ It is not a freedom-to-operate opinion, patent search, claim chart, or represent
 
 ## Status values
 
-- **Proposed** — being considered; not adopted.
-- **Prototype** — used experimentally.
-- **Accepted** — approved for the current architecture.
-- **Needs review** — missing information or requiring specialist review.
-- **Deferred** — intentionally postponed.
-- **Rejected** — evaluated and not selected.
+- **Proposed**: being considered; not adopted.
+- **Prototype**: used experimentally.
+- **Accepted**: approved for the current architecture.
+- **Needs review**: missing information or requiring specialist review.
+- **Deferred**: intentionally postponed.
+- **Rejected**: evaluated and not selected.
 
 ## Register
 

@@ -362,7 +362,7 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
     ui.render();
     assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[1]));
     assert_eq!(view.get_kind(), "thumbnail");
-    assert_eq!(view.get_chip(), "Thumbnail only · original offline");
+    assert_eq!(view.get_chip(), "Thumbnail only, original offline");
     ui.press_key(slint::platform::Key::LeftArrow);
     run("view.develop", Value::Null).expect("Develop opens offline");
     ui.render();
