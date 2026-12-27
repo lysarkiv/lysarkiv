@@ -17,6 +17,7 @@ use develop_pyramid::{
     PresentationRejection, Pyramid, Quality, RectF, SAMPLE_REACH, SourceId, SourceKey, SpatialKey,
     SpatialPlane, SpotKey, StageParams, TEXEL_BYTES, TileId, UNPROTECTED, ViewEase, ViewPlan,
     ViewState, WhiteBalanceKey, ZoomMode, ZoomPreset, film_margin, plan_view_within, tiles_bytes,
+    visible_tile_bytes,
 };
 use image_domain::{
     AdmissionError, CLARITY_CELLS_ACROSS, EditParameters, FalloffPreview, FrameIdentity, Geometry,
@@ -154,11 +155,26 @@ pub struct ComposeReport {
     pub draws: usize,
     pub visible_tiles: usize,
     pub visible_resident: usize,
+    /// Where the film read the margin around the visible tiles.
+    pub film_margin: FilmMargin,
     /// CPU time to plan, encode and submit (on the CPU fallback, to
     /// compose).
     pub elapsed: Duration,
     /// Composed on the CPU because the frame did not fit the GPU.
     pub cpu_fallback: bool,
+}
+
+/// Where a frame's film reads the margin it blurs in past the visible
+/// tiles (#479).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilmMargin {
+    /// No film, or it reads nothing past the visible tiles.
+    None,
+    /// Tiles of this level: the target's while they fit beside the visible
+    /// tiles, else a coarser one.
+    Tiles(LevelKey),
+    /// The whole-frame plane under the tiles.
+    Plane,
 }
 
 /// The pixels of a composed frame.
@@ -398,9 +414,19 @@ pub struct DevelopView {
     /// below the visible ones in the GPU cache.
     margin: HashSet<SourceKey>,
     /// A visible tile the GPU cache refused under this view: the visible
-    /// tiles alone did not fit, so until the view changes it is planned
-    /// within this smaller budget, on a coarser level that fits and settles.
+    /// tiles alone did not fit, so until the view or the edits change it is
+    /// planned within this smaller budget, on a coarser level that fits and
+    /// settles.
     starved: Option<(ViewState, u64)>,
+    /// The view `protected` was planned for by a compose, and the bytes of
+    /// that plan's visible tiles; `None` when another path set it.
+    planned: Option<(ViewState, u64)>,
+    /// [`Self::planned`] when one of its protected tiles was refused: the
+    /// next compose of that view plans below those bytes, one level
+    /// coarser, however many of its tiles were refused.
+    refused_plan: Option<(ViewState, u64)>,
+    /// See [`Self::set_planning_budget`].
+    planning_budget: Option<u64>,
     /// [`Self::needed_stage_outputs`] while a compose stages its draws:
     /// caching a stage output changes neither the protected tiles nor the
     /// binned planes, so one set serves every run of the frame (#138).
@@ -535,6 +561,9 @@ impl DevelopView {
             protected: HashSet::new(),
             margin: HashSet::new(),
             starved: None,
+            planned: None,
+            refused_plan: None,
+            planning_budget: None,
             needed_while_staging: None,
             params: StageParams::from_edits(edits),
             edits,
@@ -663,6 +692,8 @@ impl DevelopView {
         self.last_request.clear();
         self.refused.clear();
         self.starved = None;
+        self.planned = None;
+        self.refused_plan = None;
         self.resend = false;
         self.last_interaction = None;
         self.finish_zoom_ease();
@@ -681,6 +712,7 @@ impl DevelopView {
             .collect();
         missing.extend(self.stale_planes());
         self.protected = tiles.into_iter().collect();
+        self.planned = None;
         self.margin.clear();
         if missing.is_empty() {
             if !self.last_request.is_empty() {
@@ -740,6 +772,8 @@ impl DevelopView {
         self.last_request.clear();
         self.refused.clear();
         self.starved = None;
+        self.planned = None;
+        self.refused_plan = None;
         self.resend = false;
         self.dirty = true;
         self.opened_at = Instant::now();
@@ -991,18 +1025,17 @@ impl DevelopView {
                 }
                 // A visible tile refused: the visible tiles alone do not
                 // fit beside what else must stay. Asking again would be
-                // refused again and the view would never settle, so plan
-                // it within half the budget, on a coarser level.
+                // refused again and the view would never settle, so the
+                // next compose plans it one level coarser. Only a tile of
+                // the plan made for the current view counts: one refused
+                // just after a pan belongs to the view before it.
                 if inserted.is_err()
                     && source_rank(&source, &self.protected, &self.margin) == 0
                     && !binned
-                    && let (Some(opened), Some(view)) = (&self.opened, self.view)
+                    && let Some((planned, bytes)) = self.planned
+                    && Some(planned) == self.view
                 {
-                    let budget = match self.starved {
-                        Some((starved, cap)) if starved == view => cap,
-                        _ => self.visible_tile_budget(&opened.pyramid),
-                    };
-                    self.starved = Some((view, budget / 2));
+                    self.refused_plan = Some((planned, bytes));
                     self.dirty = true;
                 }
             }
@@ -1059,6 +1092,10 @@ impl DevelopView {
     pub fn set_edits(&mut self, edits: EditParameters) {
         if edits != self.edits {
             self.dirty = true;
+            // What fits depends on the edits' stages: a view made coarser
+            // under a heavy edit is planned afresh once it changes.
+            self.starved = None;
+            self.refused_plan = None;
         }
         if film_reads_change(&self.edits, &edits) {
             self.edits_changed = Some(Instant::now());
@@ -2671,6 +2708,17 @@ impl DevelopView {
     /// budget less the pinned planes, with room left for transient stage
     /// outputs. Every non-identity keyed stage keeps one more plane per
     /// source resident, so the budget is shared between them.
+    /// Plans views within `bytes` of visible tiles instead of what the GPU
+    /// cache holds (`None`: the default). Tests use it to plan more than
+    /// fits, as a miscounted budget would.
+    #[doc(hidden)]
+    pub fn set_planning_budget(&mut self, bytes: Option<u64>) {
+        self.planning_budget = bytes;
+        self.starved = None;
+        self.refused_plan = None;
+        self.dirty = true;
+    }
+
     fn visible_tile_budget(&self, pyramid: &Pyramid) -> u64 {
         let plane_bytes =
             |level: &LevelSpec| u64::from(level.width) * u64::from(level.height) * TEXEL_BYTES;
@@ -2775,10 +2823,18 @@ impl DevelopView {
             return Ok(Err(ComposeOutcome::NotReady));
         };
         let quality = self.quality(started);
-        let visible_budget = match self.starved {
+        let mut visible_budget = match self.starved {
             Some((starved, cap)) if starved == view => cap,
-            _ => self.visible_tile_budget(&pyramid),
+            _ => self
+                .planning_budget
+                .unwrap_or_else(|| self.visible_tile_budget(&pyramid)),
         };
+        if let Some((refused, bytes)) = self.refused_plan.take()
+            && refused == view
+        {
+            visible_budget = visible_budget.min(bytes.saturating_sub(1));
+            self.starved = Some((view, visible_budget));
+        }
         let plan = plan_view_within(&pyramid, image_to_stored, &view, quality, visible_budget);
         let settled_target = plan.settled_target;
         let mut finest_scale = pyramid
@@ -2849,6 +2905,7 @@ impl DevelopView {
         // wanted with them (#131); mid-glide, those of the landing view.
         if let Some(landing) = &landing {
             let contexts = self.spot_context_requests(&landing.visible);
+            self.planned = None;
             self.request_tiles(landing, &contexts, started);
         } else {
             let mut contexts = self.spot_context_requests(&plan.visible);
@@ -2866,6 +2923,10 @@ impl DevelopView {
                 .chain(&contexts)
                 .map(|tile| self.source_key(*tile))
                 .collect();
+            self.planned = pyramid
+                .level(plan.target)
+                .filter(|level| level.storage == LevelStorage::Tiled)
+                .map(|level| (view, visible_tile_bytes(level, plan.visible_stored)));
             self.request_tiles(&plan, &contexts, started);
         }
 
@@ -2958,6 +3019,7 @@ impl DevelopView {
                 .map(|tile| self.source_key(*tile))
                 .chain(drawn)
                 .collect();
+            self.planned = None;
             self.margin.clear();
         }
         let layer_count = layers.len();
@@ -3050,6 +3112,11 @@ impl DevelopView {
             draws: draw_count,
             visible_tiles,
             visible_resident,
+            film_margin: match margin_level {
+                _ if film_on_plane => FilmMargin::Plane,
+                Some(level) => FilmMargin::Tiles(level),
+                None => FilmMargin::None,
+            },
             elapsed: started.elapsed(),
             cpu_fallback,
         };

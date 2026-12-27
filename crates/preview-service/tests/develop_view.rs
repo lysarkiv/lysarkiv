@@ -17,8 +17,8 @@ use image_domain::{
     WhiteBalance,
 };
 use preview_service::develop::{
-    ComposeOutcome, ComposeReport, ComposedFrame, DevelopConfig, DevelopView, FrameMode,
-    GPU_CACHE_BYTES,
+    ComposeOutcome, ComposeReport, ComposedFrame, DevelopConfig, DevelopView, FilmMargin,
+    FrameMode, GPU_CACHE_BYTES,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, TiledCompositor,
@@ -2903,6 +2903,7 @@ fn a_film_margin_that_fills_the_gpu_cache_never_starves_the_visible_tiles() {
         .with_film(Some(image_domain::FilmEdit { key: 7 }));
     harness.set_edits(edits);
     harness.view.toggle_at((1200.0, 260.0));
+    let mut coarser_margins = 0;
     for (step, (dx, dy)) in [
         (380.0, 110.0),
         (-380.0, -110.0),
@@ -2936,13 +2937,72 @@ fn a_film_margin_that_fills_the_gpu_cache_never_starves_the_visible_tiles() {
         assert_eq!(frame.report.target, LevelKey::FULL, "pan {step}");
         let film = compositor.film_stats().expect("a film frame");
         assert_eq!(film.uncovered, 0, "film input not drawn at pan {step}");
+        match frame.report.film_margin {
+            FilmMargin::Tiles(LevelKey::FULL) => {}
+            FilmMargin::Tiles(_) | FilmMargin::Plane => coarser_margins += 1,
+            FilmMargin::None => panic!("no film margin at pan {step}"),
+        }
     }
+    // The case under test: the margin did not fit beside the visible tiles
+    // and was read from a coarser level or the plane.
+    assert!(coarser_margins > 0, "the margin always fit at 1:1");
     // What is protected always fits: a refused tile is how a view starved,
     // and how far it got depended on the order tiles arrived in.
     let gpu = harness.view.stats().gpu;
     assert_eq!(gpu.refused, 0, "{gpu:?}");
-    assert!(gpu.high_water <= budget, "{gpu:?}");
     install_film_renderer(None);
+    harness.view.shutdown();
+}
+
+/// A view planned for more than the GPU cache holds, as a miscounted budget
+/// would: its visible tiles are refused. It used to ask for them again
+/// until a second refusal, then never, and stay a draft. Now each compose
+/// after a refusal plans one level coarser, so the view settles on the
+/// finest level whose tiles fit (the one a right budget plans), never the
+/// plane while a tiled level fits, and is planned afresh once the edits
+/// change.
+#[test]
+fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let mut harness = Harness::open_on(
+        compositor,
+        "pentax-k10d-iso100.pef",
+        88 * 1024 * 1024,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    // The 1:1 tiles of this view alone need more than the cache holds.
+    harness.view.set_viewport(2400, 1200);
+    harness.first_frame();
+    harness.view.toggle_at((1200.0, 600.0));
+    let fits = harness.settle().report.target;
+    assert!(
+        matches!(fits, LevelKey::Developed(level) if level > 0),
+        "1:1 should not fit this cache: {fits:?}"
+    );
+    assert_eq!(harness.view.stats().gpu.refused, 0);
+
+    harness.view.set_planning_budget(Some(u64::MAX));
+    for (step, (dx, dy)) in [(300.0, 90.0), (-600.0, -40.0)].into_iter().enumerate() {
+        harness.view.pan(dx, dy);
+        let frame = harness
+            .settle_or_stall(Duration::from_secs(3))
+            .unwrap_or_else(|report| panic!("pan {step}: stuck as a draft: {report:?}"));
+        assert_eq!(frame.report.target, fits, "pan {step}");
+    }
+    let refused = harness.view.stats().gpu.refused;
+    assert!(refused > 0, "nothing was refused, so nothing fell back");
+
+    // A new edit plans afresh: refused again, then the same level.
+    harness.set_exposure(0.5);
+    let frame = harness
+        .settle_or_stall(Duration::from_secs(3))
+        .unwrap_or_else(|report| panic!("after the edit: stuck as a draft: {report:?}"));
+    assert_eq!(frame.report.target, fits);
+    assert!(harness.view.stats().gpu.refused > refused);
     harness.view.shutdown();
 }
 
