@@ -13,6 +13,21 @@ use crate::{AppWindow, Editor, FilmBrowserRow, FilmBrowserState};
 
 const FAVOURITES: &str = "favourites";
 
+thread_local! {
+    /// With Show each film once on, the ids of every copy of each shown
+    /// film, by the shown row's id, so a star acts on the film as a whole.
+    static COPIES: std::cell::RefCell<std::collections::HashMap<String, Vec<String>>> =
+        Default::default();
+}
+
+/// The ids a star on the row `id` stands for: `id` and, with Show each
+/// film once on, the hidden copies of the same film in other packs.
+pub(crate) fn copies(id: &str) -> Vec<String> {
+    COPIES
+        .with(|copies| copies.borrow().get(id).cloned())
+        .unwrap_or_else(|| vec![id.to_owned()])
+}
+
 /// How the film list is ordered (Settings, Develop, Sort films).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FilmSort {
@@ -207,6 +222,26 @@ fn refresh(app: &AppWindow, editor: &Editor) {
             .map(std::ptr::from_ref)
             .collect()
     });
+    COPIES.with(|copies| {
+        let mut copies = copies.borrow_mut();
+        copies.clear();
+        let Some(kept) = &kept else { return };
+        let mut by_hash = std::collections::HashMap::<&str, Vec<String>>::new();
+        for stock in browser.packs.iter().flat_map(|pack| &pack.stocks) {
+            by_hash
+                .entry(stock.data.sha256.as_str())
+                .or_default()
+                .push(stock.id.clone());
+        }
+        for stock in browser.packs.iter().flat_map(|pack| &pack.stocks) {
+            if kept.contains(&std::ptr::from_ref(stock)) {
+                copies.insert(
+                    stock.id.clone(),
+                    by_hash[stock.data.sha256.as_str()].clone(),
+                );
+            }
+        }
+    });
     let shown = |stock: &&BrowserStock| {
         kept.as_ref()
             .is_none_or(|kept| kept.contains(&std::ptr::from_ref(*stock)))
@@ -244,6 +279,12 @@ fn refresh(app: &AppWindow, editor: &Editor) {
         .and_then(|old| {
             rows.iter()
                 .position(|row| row.group == old.group && row.id == old.id)
+                // The same film, now shown from another pack.
+                .or_else(|| {
+                    rows.iter().position(|row| {
+                        row.group == old.group && !old.hash.is_empty() && row.hash == old.hash
+                    })
+                })
                 .or_else(|| {
                     rows.iter()
                         .position(|row| row.group == old.group && row.hash.is_empty())

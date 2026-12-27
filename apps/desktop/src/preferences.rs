@@ -804,7 +804,13 @@ fn register_film(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<C
     state.on_favourite(move |id| {
         let Some(app) = weak.upgrade() else { return };
         if let Err(message) = handler.borrow_mut().change(&app, FILM_FAVOURITES, |prefs| {
-            if !prefs.film_favourites.remove(id.as_str()) {
+            // A row can stand for copies of the film in other packs; it is
+            // starred if any copy is, and unstarring clears them all.
+            let copies = crate::film::browser::copies(&id);
+            let starred = copies
+                .iter()
+                .fold(false, |any, copy| prefs.film_favourites.remove(copy) | any);
+            if !starred {
                 prefs.film_favourites.insert(id.to_string());
             }
         }) {

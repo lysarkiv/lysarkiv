@@ -182,6 +182,44 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
         .unwrap();
     assert_eq!(gold.id, "extra/kodak_gold_200");
     assert!(gold.favourite);
+
+    // A star stands for every copy of the film. Starred in both packs,
+    // one click on the shown row clears both.
+    let gold_row = |group: &str| {
+        film.get_rows()
+            .iter()
+            .position(|row| row.group == group && row.name == "Kodak Gold 200")
+    };
+    let mut star = |id: &str| {
+        film.invoke_favourite(id.into());
+        ui.render();
+    };
+    run("develop.film.distinct", json!({"enabled": false}));
+    star("starter/kodak_gold_200");
+    run("develop.film.distinct", json!({"enabled": true}));
+    assert_eq!(names("favourites"), ["Kodak Gold 200"]);
+    star("extra/kodak_gold_200");
+    assert!(names("favourites").is_empty());
+    assert!(!film.get_rows().iter().any(|row| row.favourite));
+    // Starred in the second pack only, the row shows that copy. After
+    // unstarring, it shows the first pack's copy and stays highlighted.
+    star("starter/kodak_gold_200");
+    let index = gold_row("type:colour-negative").unwrap();
+    assert_eq!(
+        film.get_rows().row_data(index).unwrap().id,
+        "starter/kodak_gold_200"
+    );
+    film.set_highlighted(index as i32);
+    star("starter/kodak_gold_200");
+    let highlighted = film
+        .get_rows()
+        .row_data(film.get_highlighted() as usize)
+        .unwrap();
+    assert_eq!(highlighted.id, "extra/kodak_gold_200");
+    assert!(!highlighted.favourite);
+    film.set_highlighted(-1);
+    star("extra/kodak_gold_200");
+    assert_eq!(names("favourites"), ["Kodak Gold 200"]);
     assert_eq!(names("type:colour-slide"), ["Fujifilm Provia 100F"]);
     assert_eq!(names("type:cine"), ["Kodak Double-X Negative Film 5222"]);
     film.set_list_height(0.0);
