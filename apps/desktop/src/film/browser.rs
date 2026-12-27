@@ -282,7 +282,14 @@ fn refresh(app: &AppWindow, editor: &Editor) {
                 // The same film, now shown from another pack: in the same
                 // group (by name or type), else in that pack's group. A
                 // film unstarred in Favourites leaves it, so stays there.
+                // A group just collapsed keeps the highlight on its header.
                 .or_else(|| {
+                    let collapsed = rows
+                        .iter()
+                        .any(|row| row.group == old.group && row.hash.is_empty() && !row.expanded);
+                    if collapsed {
+                        return None;
+                    }
                     let same = |row: &FilmBrowserRow| !old.hash.is_empty() && row.hash == old.hash;
                     rows.iter()
                         .position(|row| row.group == old.group && same(row))

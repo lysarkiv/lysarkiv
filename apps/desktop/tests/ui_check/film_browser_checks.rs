@@ -233,6 +233,27 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
     assert_eq!(highlighted.id, "extra/kodak_gold_200");
     film.set_highlighted(-1);
     star("extra/kodak_gold_200");
+    // Each pack showing its own copy, Left collapses the highlighted
+    // film's group and the highlight stays on its header.
+    run("develop.film.distinct", json!({"enabled": false}));
+    ui.render();
+    click_widget(&mut ui, "develop.film.filter");
+    film.set_highlighted(gold_row("pack:extra-1.0.0").unwrap() as i32);
+    ui.press_key(Key::LeftArrow);
+    ui.render();
+    let highlighted = film
+        .get_rows()
+        .row_data(film.get_highlighted() as usize)
+        .unwrap();
+    assert_eq!(highlighted.group, "pack:extra-1.0.0");
+    assert!(highlighted.hash.is_empty() && !highlighted.expanded);
+    assert!(gold_row("pack:starter-1.0.0").is_some());
+    film.set_highlighted(-1);
+    run(
+        "develop.film.group",
+        json!({"group": "pack:extra-1.0.0", "expanded": true}),
+    );
+    run("develop.film.distinct", json!({"enabled": true}));
     run("develop.film.sort", json!({"order": "type"}));
     ui.render();
     assert_eq!(names("favourites"), ["Kodak Gold 200"]);
