@@ -52,6 +52,20 @@ into durable crates (production code does not depend on `spikes/`):
   balance changes the budget filled. A redeveloped tile was then refused
   and never asked for again, and the view reported settled with tiles
   missing. Refused spatial outputs were also filtered again on every frame.
+- The GPU cache ranks what it protects. The tiles only a film's margin
+  reads (and their stage outputs) rank below the visible tiles, so a
+  visible tile pushes them out instead of being refused. The margin counts
+  against the visible-tile budget too: when it does not fit at the view's
+  level it is read from a coarser level, or from the plane under the
+  tiles, and the visible tiles keep their level. The overscan prefetch
+  around the view is cut to what fits beside them, so it does not evict
+  itself and get asked for again forever. If a visible tile is refused all
+  the same, that view is planned within half the budget, on a coarser
+  level that fits. Before this, at 1:1 in a wide 2x window on a 50 MP
+  photo with a film look, the margin was 74 tiles beside 28 visible ones
+  (about 526 MB of planes in a 256 MiB cache). A visible tile could then be
+  refused twice, was never asked for again, and the badge stayed on Draft
+  with nothing queued.
 - A source is one file under one process version. The view opens the
   photo with its stored process (`MosaicSource::for_process`: V1
   unclipped, V2 reconstructed highlights, V3 also the residual X-Trans
