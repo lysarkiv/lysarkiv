@@ -126,7 +126,12 @@ impl LibraryController {
     /// Returns false, with no read pending, when the folder could not be
     /// read.
     pub(super) fn reload_folder_rows(&mut self, folder: &Path) -> bool {
-        let wanted = self.scroll;
+        // Read again while a read is pending: the place it was to go back
+        // to, unless the user scrolled since.
+        let wanted = match self.folder_load.as_ref().and_then(|load| load.scroll) {
+            Some((wanted, shown)) if self.scroll == shown => wanted,
+            _ => self.scroll,
+        };
         let Some(rows) = self.first_folder_rows(folder) else {
             return false;
         };

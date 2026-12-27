@@ -664,3 +664,55 @@ fn the_selection_stays_while_a_folder_is_read_again() {
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// Two reads of the folder in a row (a removal, then its undo, before the
+/// first read is in): the grid still goes back to where it was.
+#[test]
+fn the_place_stays_when_a_folder_is_read_again_twice() {
+    use crate::library::remove::RemoveMode;
+    let (mut ui, library, installed, fixture, workspace) = imported("place", 1_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    pump(&mut ui, &library, "the folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    let ids: Vec<_> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    let scroll = |ui: &Harness| -ui.app.global::<crate::LibraryState>().get_viewport_y();
+    // Far past the first photos: near the end of the folder.
+    library.borrow_mut().select_index(990);
+    ui.render();
+    let place = scroll(&ui);
+    assert!(place > 0.0);
+    let held = HeldFolderReads::new();
+    library
+        .borrow_mut()
+        .remove_photos(&ids[10..11], RemoveMode::Catalog)
+        .expect("remove");
+    assert!(library.borrow().reading_folder());
+    ui.render();
+    assert!(scroll(&ui) < place, "only the first photos are in");
+    ui.editor
+        .commands
+        .execute("library.undo", &json!({}))
+        .expect("undo");
+    assert!(library.borrow().reading_folder());
+    ui.render();
+    drop(held);
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    assert_eq!(library.borrow().photos().len(), 1_000);
+    assert_eq!(scroll(&ui), place);
+    assert_eq!(library.borrow().selected_id(), Some(&ids[990]));
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
