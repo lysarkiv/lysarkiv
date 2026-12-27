@@ -3,28 +3,36 @@
 Open **Film** in Develop to choose a film stock and either print it on paper
 or scan it. Film files aren't bundled with the app.
 
-1. In **Settings › Film**, choose **Add Film Pack…** for a ZIP, or **Add Pack
+1. In **Settings › Profiles › Film**, choose **Add Film Pack…** for a ZIP, or **Add Pack
    Folder…** for an unpacked pack. The app checks its files before copying
    them into its per-user `Film` folder. You can move the original afterward.
    Hidden files that Finder or Windows add (such as `.DS_Store` or
    `__MACOSX`) are skipped.
-2. Choose a **Stock** in Develop. The list groups colour negatives, B&W
-   negatives and slides. Negatives start with their usual paper if installed;
-   slides are scanned. The card shows the route. For a negative, choose
-   another compatible paper or **Scan** under **Output**. Changing stock keeps
-   your film settings and **Table**, which turns the photo's colours into spectra.
-   Choose **Show previews** below **Stock** to see your photo on each installed
-   stock. Click a preview to choose that stock. Previews start after the main
-   view settles and update when you edit. **Hide previews** stops the work.
-   The panel remembers your choice.
-3. Adjust camera exposure, grain, halation or diffusion. With paper
+2. In Develop, open **Film** and choose a stock from the list. Films are
+   grouped by pack. Click a pack name to open or close it, or type in
+   **Filter films** to narrow the list by name. Each row shows the paper or
+   **Scanned**, and a check marks the chosen film. Rest the pointer on a row
+   or press **Up**/**Down** from the filter to preview it on the photo. Move
+   off the list or press **Esc** to go back without making an edit.
+   Click a film or press **Enter** to choose it. **Left**/**Right** close or
+   open the highlighted group.
+3. Use a row's **⋯** menu to add or remove a favourite. Favourites also
+   appear at the top of the list. The app remembers them across archives,
+   even when a pack is removed and later reinstalled. In **Settings ›
+   Develop**, choose **Pack order** or **Name** under **Sort films**. Drag
+   the grip below the list to resize it. Film and Presets remember their
+   heights separately.
+4. Negatives start with their usual paper if installed; slides are scanned.
+   For a negative, choose another compatible paper or **Scan** under
+   **Output**. Changing stock keeps your film settings and **Table** (if it
+   is still installed), which turns the photo's colours into spectra.
+5. Adjust camera exposure, grain, halation or diffusion. With paper
    selected, you can also change print exposure and the yellow and magenta
    filters. More print exposure gives a darker print, as in a darkroom.
    The filters are measured from neutral in Kodak CC units.
    Diffusion softens detail and adds a glow around bright areas.
    The photo updates as you drag a slider, first as a quick draft and then
-   in full once you stop. Each drag is one undo step. The previews wait until
-   you stop.
+   in full once you stop. Each drag is one undo step.
 
 Use the switch on the Film heading to turn the look off without clearing
 it. Like other Develop sections, you can move Film or hide it from the

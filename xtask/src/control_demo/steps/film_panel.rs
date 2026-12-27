@@ -15,15 +15,10 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         client.execute("library.open", json!({}))?;
     }
     let panel = "develop.section.film";
-    let disclosure = "develop.film.previews";
     client.execute("develop.section", json!({"section": "film", "expanded": true}))?;
     show_panel_row(client, panel)?;
     client.call("ui.scroll", json!({"id": panel, "dx": 0, "dy": -2000}))?;
     let empty = client.screenshot("03-film-panel-empty")?;
-    let mib = |inspect: &Value| {
-        number(&inspect["inspect"]["memory"]["resident"]).unwrap_or(0.0) / (1024.0 * 1024.0)
-    };
-    let resident_before = mib(&empty);
     check(empty["inspect"]["film"]["look"].is_null(), "Film starts with no recipe")?;
     let pack = demo.dir.join("film-starter.zip");
     fs::copy(source, &pack)?;
@@ -34,46 +29,6 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         .ok_or("The starter pack did not install Portra 400.")?;
     client.execute("develop.film.stock", json!({"sha256": stock["sha256"]}))?;
     client.execute("develop.film.set", json!({"exposure_ev": 0.5, "diffusion": 25}))?;
-    let before = client.call("ui.settle", json!({}))?;
-    check(
-        before["inspect"]["film"]["previews"]["stocks"] == json!([])
-            && before["inspect"]["film"]["previews"]["rendered"] == 0,
-        "Film does not render stock previews until they are shown",
-    )?;
-    show_panel_row(client, disclosure)?;
-    client.call("ui.click", json!({"id": disclosure}))?;
-    // The screenshot waits for the stock previews (#481), as it waits for
-    // the photo. Scroll on from the Stock row so all five previews fit.
-    show_panel_row(client, "develop.film.stock")?;
-    client.call("ui.scroll", json!({"id": "develop.film.stock", "dx": 0, "dy": -450}))?;
-    let previews = client.screenshot("03-film-panel-previews")?;
-    let stocks = previews["inspect"]["film"]["previews"]["stocks"].as_array();
-    check(
-        stocks.is_some_and(|stocks| {
-            stocks.len() == 5
-                && stocks.iter().all(|stock| stock["state"] == "ready")
-                && stocks.iter().filter(|stock| stock["selected"] == true).count() == 1
-        }),
-        "Film shows the photo on each stock, with the chosen one marked",
-    )?;
-    // To the Library and back to the same photo: the previews return.
-    client.execute("view.grid", json!({}))?;
-    client.execute("view.develop", json!({}))?;
-    let back = client.call("ui.settle", json!({}))?;
-    check(
-        back["inspect"]["film"]["previews"]["stocks"]
-            .as_array()
-            .is_some_and(|stocks| stocks.len() == 5 && stocks.iter().all(|stock| stock["state"] == "ready")),
-        "Film shows the previews again after a trip to the grid",
-    )?;
-    show_panel_row(client, disclosure)?;
-    client.call("ui.click", json!({"id": disclosure}))?;
-    let hidden = client.call("ui.settle", json!({}))?;
-    check(
-        hidden["inspect"]["film"]["previews"]["stocks"] == json!([])
-            && hidden["inspect"]["film"]["previews"]["busy"] == false,
-        "Hiding stock previews stops their work",
-    )?;
     // Scroll past the other sections so Film's controls and status fit.
     show_panel_row(client, panel)?;
     client.call("ui.scroll", json!({"id": panel, "dx": 0, "dy": -2000}))?;
@@ -105,12 +60,6 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     )?;
     client.execute("edit.undo", json!({}))?;
     client.execute("edit.undo", json!({}))?;
-    eprintln!(
-        "film panel: resident {resident_before:.0} MiB before the previews, {:.0} MiB with \
-         them, {:.0} MiB after hiding the previews",
-        mib(&previews),
-        mib(&hidden),
-    );
     fs::remove_file(pack)?;
     Ok(())
 }

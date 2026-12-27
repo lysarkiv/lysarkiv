@@ -50,6 +50,7 @@ export component Splitter inherits Rectangle {
     // The pane is before it (left, as the Archive sidebar is) rather than
     // after it.
     in property <bool> leading: false;
+    in property <bool> grip: false;
     // The pane's size as shown, and its bounds.
     in property <length> size;
     in property <length> minimum;
@@ -88,6 +89,15 @@ export component Splitter inherits Rectangle {
         height: root.vertical ? parent.height : Metrics.splitter-line-width;
         visible: root.active || touch.has-hover;
         background: root.active ? Palette.splitter-active : Palette.splitter-hover;
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 24px;
+        height: 3px;
+        visible: root.grip;
+        border-radius: 1.5px;
+        background: touch.has-hover || root.active ? Palette.text : Palette.muted;
     }
 
     focus := FocusScope {

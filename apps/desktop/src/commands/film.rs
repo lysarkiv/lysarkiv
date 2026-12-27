@@ -7,7 +7,7 @@ use slint::ComponentHandle;
 use super::develop::{editing, on_editor, when};
 use super::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::film::{self, CONTROLS};
-use crate::{AppWindow, Editor, FilmState};
+use crate::{AppWindow, Editor, FilmBrowserState, FilmState};
 
 fn current(editor: &Editor) -> Option<FilmLook> {
     editor
@@ -32,7 +32,7 @@ fn change(editor: &Editor, look: Option<FilmLook>, label: &str) -> Result<(), St
 }
 
 fn refresh(editor: &Editor, app: &AppWindow) {
-    editor.film_previews.store_changed();
+    film::browser::end_preview(editor);
     film::publish(app, editor);
     if editing(app) {
         editor.render(app);
@@ -40,7 +40,21 @@ fn refresh(editor: &Editor, app: &AppWindow) {
 }
 
 pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
-    film::previews::install(app, editor);
+    film::browser::install(app, editor);
+    registry.register(
+        CommandSpec::new(
+            "develop.film.preview_cancel",
+            "Cancel Film Preview",
+            "Restores the current photo's look without recording a step.",
+        ),
+        when(app, |app| app.global::<FilmBrowserState>().get_previewing()),
+        on_editor(editor, |editor, _| {
+            if let Some(app) = editor.app.upgrade() {
+                film::browser::cancel(&app, editor);
+            }
+            Ok(())
+        }),
+    );
     for (id, label, help, pack) in [
         (
             "film.pack.install",
@@ -136,17 +150,7 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         on_editor(editor, |editor, params| {
             let hash = params.text("sha256").ok_or("Choose a film stock.")?;
             let old = current(editor);
-            if old.as_ref().is_some_and(|look| look.stock.sha256 == hash) {
-                return Ok(());
-            }
-            let store = editor.films.borrow();
-            let stock = store.choices(film::store::Choice::Stock).into_iter().find(|stock| stock.sha256 == hash);
-            let look = match stock {
-                // As its preview shows it: the current settings and table.
-                Some(stock) => film::previews::preview_look(&store, old.as_ref(), &stock),
-                None => store.new_look(hash).map_err(|error| error.to_string()),
-            }?;
-            drop(store);
+            let look = film::stock_look(&editor.films.borrow(), old.as_ref(), hash)?;
             change(editor, Some(look), "Choose film stock")
         }),
     );

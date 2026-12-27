@@ -101,11 +101,15 @@ impl PanelLayout {
     }
 
     pub fn set_presets_height(&mut self, height: u16) {
+        self.presets_height = normalized_list_height(height);
+    }
+
+    pub(crate) fn normalized_list_height(height: u16) -> Option<u16> {
         // Match the splitter's 3, 12 (default) and 30 row heights.
-        self.presets_height = match height {
+        match height {
             0 | 264 => None,
             height => Some(height.clamp(66, 660)),
-        };
+        }
     }
 
     pub fn presets_height(&self) -> u16 {
@@ -244,7 +248,6 @@ pub fn publish(app: &AppWindow, layout: &PanelLayout) {
     state.set_custom(!layout.is_default());
     let film = app.global::<FilmState>();
     film.set_section_shown(layout.shown(FILM_HEADING));
-    film.invoke_previews_visibility_changed();
 }
 
 /// Shows the section menu where a heading or the panel was right-pressed.
@@ -308,7 +311,6 @@ mod tests {
         assert!(ids.contains(&"light".to_owned()));
         assert!(!ids.contains(&"histogram".to_owned()));
         assert!(!ids.contains(&crate::edits::PRESENCE_DETAIL.to_owned()));
-        assert!(!ids.contains(&crate::edits::FILM_PREVIEWS.to_owned()));
     }
 
     #[test]

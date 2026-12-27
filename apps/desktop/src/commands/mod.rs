@@ -445,6 +445,7 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "Escape", "develop.color_mixer.target_cancel", ""),
     key("develop", "Escape", "develop.cancel_white_balance_pick", ""),
     key("develop", "Escape", "develop.tone_curve.target_cancel", ""),
+    key("develop", "Escape", "develop.film.preview_cancel", ""),
     key("develop", "W", "develop.pick_white_balance", ""),
     key("develop", "Left", "nav.step", r#"{"delta":-1}"#),
     key("develop", "Right", "nav.step", r#"{"delta":1}"#),

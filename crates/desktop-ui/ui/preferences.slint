@@ -11,6 +11,7 @@ import { PanelScrollView } from "primitives.slint";
 import { SidecarSettings } from "sidecar-settings.slint";
 import { ProfileSettings } from "profile-settings.slint";
 import { FilmSettings } from "film.slint";
+import { FilmBrowserState } from "film-browser.slint";
 import { PreviewSettings } from "preview-settings.slint";
 
 export global PreferencesState {
@@ -307,8 +308,8 @@ component InfoSet inherits VerticalLayout {
 // it changes.
 export component SettingsView inherits Rectangle {
     // The sections down the left side, in order.
-    property <[string]> sections: ["Appearance", "At Launch", "Info Overlay", "This archive", "Folders", "Previews", "Profiles"];
-    property <[string]> section-ids: ["appearance", "launch", "info-overlay", "catalog", "folders", "previews", "profiles"];
+    property <[string]> sections: ["Appearance", "At Launch", "Info Overlay", "This archive", "Folders", "Previews", "Profiles", "Develop"];
+    property <[string]> section-ids: ["appearance", "launch", "info-overlay", "catalog", "folders", "previews", "profiles", "develop"];
     property <bool> tokens-open: false;
     // The section chosen in the list, while Settings stays scrolled
     // where it went: one near the end can't reach the top.
@@ -317,8 +318,8 @@ export component SettingsView inherits Rectangle {
     // The section at the top of the scrolled content.
     property <length> top: -scroll.viewport-y + Metrics.space-lg;
     property <int> current: root.chosen >= 0 && scroll.viewport-y == root.chosen-y ? root.chosen
-        : scroll.viewport-y <= -(content.preferred-height - scroll.visible-height) + 1px && content.preferred-height > scroll.visible-height ? 6
-        : root.top >= profiles.y ? 6 : root.top >= previews.y ? 5 : root.top >= folders.y ? 4 : root.top >= catalog.y ? 3
+        : scroll.viewport-y <= -(content.preferred-height - scroll.visible-height) + 1px && content.preferred-height > scroll.visible-height ? 7
+        : root.top >= develop.y ? 7 : root.top >= profiles.y ? 6 : root.top >= previews.y ? 5 : root.top >= folders.y ? 4 : root.top >= catalog.y ? 3
         : root.top >= overlay.y ? 2 : root.top >= launch.y ? 1 : 0;
 
     public function focus-settings() { keys.focus(); }
@@ -332,7 +333,8 @@ export component SettingsView inherits Rectangle {
     function show-section(index: int) {
         scroll.viewport-y = -max(0px, min(content.preferred-height - scroll.visible-height,
             (index == 0 ? appearance.y : index == 1 ? launch.y : index == 2 ? overlay.y
-                : index == 3 ? catalog.y : index == 4 ? folders.y : index == 5 ? previews.y : profiles.y) - Metrics.space-lg));
+                : index == 3 ? catalog.y : index == 4 ? folders.y : index == 5 ? previews.y
+                : index == 6 ? profiles.y : develop.y) - Metrics.space-lg));
         root.chosen = index;
         root.chosen-y = scroll.viewport-y;
     }
@@ -666,6 +668,27 @@ export component SettingsView inherits Rectangle {
                             Section {
                                 title: "Film";
                                 FilmSettings {}
+                            }
+                        }
+                        develop := Section {
+                            title: "Develop";
+                            Setting {
+                                label: "Sort films";
+                                HorizontalLayout {
+                                    spacing: Metrics.space-md;
+                                    Radio {
+                                        text: "Pack order";
+                                        checked: !FilmBrowserState.sort-by-name;
+                                        accessible-id: "settings.develop.film-sort.pack";
+                                        clicked => { Commands.run("develop.film.sort", "{\"order\":\"pack\"}"); }
+                                    }
+                                    Radio {
+                                        text: "Name";
+                                        checked: FilmBrowserState.sort-by-name;
+                                        accessible-id: "settings.develop.film-sort.name";
+                                        clicked => { Commands.run("develop.film.sort", "{\"order\":\"name\"}"); }
+                                    }
+                                }
                             }
                         }
                     }

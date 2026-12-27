@@ -74,6 +74,7 @@ mod event_queue;
 mod export_checks;
 mod export_metadata_checks;
 mod fake_mounts;
+mod film_browser_checks;
 mod film_checks;
 mod flag_toggle_checks;
 mod folder_checks;

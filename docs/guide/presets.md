@@ -14,6 +14,10 @@ it sets in short, such as "Tone, Colour +4" (two groups of settings and
 how many more), or **LUT missing** in red if its LUT cannot be found (the
 rest of the preset still applies).
 
+Scroll inside the list to see more presets. A fade at the bottom edge
+means there are more rows below. Drag the grip to change the list's height;
+the app remembers it separately from Film's.
+
 - **Rest the pointer** on a preset to preview it on the photo. Nothing is
   recorded; moving from preset to preset keeps a preview on the photo,
   and moving off the list takes it away at once.

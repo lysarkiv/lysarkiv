@@ -4,7 +4,7 @@ use serde_json::json;
 /// Both run in one test, in turn: the second installs the build's film
 /// stage, which is global, and the first checks the panel without one.
 #[test]
-fn film_pack_selection_edits_missing_data_and_stock_previews() {
+fn film_pack_selection_edits_missing_data_and_live_preview() {
     let Some(starter) = std::env::var_os("LYSARKIV_FILM_PACK")
         .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
     else {
@@ -20,9 +20,9 @@ fn film_pack_selection_edits_missing_data_and_stock_previews() {
     // A thread of its own: each thread has one headless window.
     std::thread::scope(|scope| {
         scope
-            .spawn(|| stock_previews_render_from_the_open_photo(Path::new(&starter)))
+            .spawn(|| film_previews_in_the_main_view(Path::new(&starter)))
             .join()
-            .expect("the stock previews check");
+            .expect("the Film preview check");
     });
 }
 
@@ -44,22 +44,23 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
     let app = ui.app.clone_strong();
     let film = app.global::<FilmState>();
     assert_eq!(film.get_packs().row_count(), 1);
-    assert_eq!(film.get_stocks().row_count(), 9);
+    let browser = app.global::<FilmBrowserState>();
+    assert_eq!(browser.get_rows().row_count(), 6);
     let stock_index = |name: &str| {
-        film.get_stocks()
+        browser
+            .get_rows()
             .iter()
-            .position(|item| item == name)
+            .position(|item| item.name == name && !item.hash.is_empty())
             .expect(name)
     };
     let stock_id = |name: &str| {
-        film.get_stock_ids()
+        browser
+            .get_rows()
             .row_data(stock_index(name))
             .expect(name)
+            .hash
             .to_string()
     };
-    assert!(stock_index("Colour negative") < stock_index("Kodak Portra 400"));
-    assert!(stock_index("B&W negative") < stock_index("Kodak Double-X Negative Film 5222"));
-    assert!(stock_index("Slide") < stock_index("Fujifilm Provia 100F"));
     run(
         "develop.panel.show",
         json!({"section": "film", "shown": false}),
@@ -85,20 +86,9 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
         false
     );
     click_widget(&mut ui, "develop.section.film");
-    scroll_panel_to(&mut ui, "develop.film.stock");
-    assert!(!film.get_previews_open());
-    click_widget(&mut ui, "develop.film.previews");
-    assert!(layout::Layout::read(&catalog).expanded("film_previews"));
-    click_widget(&mut ui, "develop.film.previews");
-    assert!(!layout::Layout::read(&catalog).expanded("film_previews"));
-    click_widget(&mut ui, "develop.film.stock");
     click_widget(
         &mut ui,
-        &format!("develop.film.stock.{}", stock_index("Slide")),
-    );
-    click_widget(
-        &mut ui,
-        &format!("develop.film.stock.{}", stock_index("Fujifilm Provia 100F")),
+        &format!("develop.film.row.{}", stock_index("Fujifilm Provia 100F")),
     );
     let editor = Rc::clone(&ui.editor);
     let committed = || editor.edits.borrow().document().committed().clone();
@@ -221,17 +211,11 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
     );
 }
 
-/// The Film panel's previews (#481): each stock on the open photo, from
-/// Develop's decoded mosaic once its preview has settled; new ones for new
-/// edits, a stale job stopped, the clicked stock's look as its preview
-/// showed it, back after a trip to the grid, new ones for new film
-/// data, none while the panel is closed. Runs the
-/// develop pool on a headless GPU adapter and passes without one.
-fn stock_previews_render_from_the_open_photo(starter: &Path) {
+fn film_previews_in_the_main_view(starter: &Path) {
     use render_core::film_stage::FilmAdapter;
 
     let Some(compositor) = headless_compositor() else {
-        eprintln!("no GPU adapter; skipping the stock previews");
+        eprintln!("no GPU adapter; skipping the Film preview render");
         return;
     };
     let workspace = tempfile::tempdir().expect("Film previews workspace");
@@ -254,13 +238,13 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
         store.resolve(sha256)
     })));
 
-    let inspect = |ui: &Harness| film::previews::inspect(&ui.editor.film_previews);
-    // Opened before the photo: the headless renderer cannot draw the GPU
-    // frame of a settled photo, so nothing below draws the window.
-    scroll_panel_to(&mut ui, "develop.section.film");
-    click_widget(&mut ui, "develop.section.film");
-    assert_eq!(inspect(&ui)["stocks"], json!([]), "no photo: no previews");
-    assert_eq!(inspect(&ui)["busy"], false);
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    run(
+        "develop.section",
+        json!({"section": "film", "expanded": true}),
+    );
+    // The headless renderer cannot draw a GPU frame, so nothing below
+    // draws the window once the photo is open.
 
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
@@ -272,7 +256,6 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             assert_eq!(*ui.editor.fatal_error.borrow(), None);
             ui.editor.develop.pump();
-            // The headless clock moves only when told: the previews' timer.
             ui.wait(10);
             slint::platform::update_timers_and_animations();
             std::thread::sleep(Duration::from_millis(2));
@@ -281,153 +264,19 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     pump(&mut ui, "the photo to open", &|ui| {
         ui.editor.develop.render_report().opened && ui.app.get_controls_enabled()
     });
-    assert_eq!(inspect(&ui)["stocks"], json!([]), "previews off by default");
-    assert_eq!(inspect(&ui)["rendered"], 0);
-    run(
-        "develop.section",
-        json!({"section": "film_previews", "expanded": true}),
-    );
-    let all_ready = |ui: &Harness| {
-        let previews = inspect(ui);
-        let stocks = previews["stocks"].as_array().unwrap();
-        !stocks.is_empty()
-            && stocks.iter().all(|stock| stock["state"] == "ready")
-            && previews["busy"] == false
-    };
-    pump(&mut ui, "the first previews", &all_ready);
-    let previews = inspect(&ui);
-    assert_eq!(previews["stocks"].as_array().unwrap().len(), 5);
-    assert_eq!(previews["rendered"], 5, "each stock once");
     let app = ui.app.clone_strong();
-    let film = app.global::<FilmState>();
-    let rows = film.get_previews();
-    assert_eq!(rows.row_count(), 5);
-    for cell in rows.iter() {
-        let size = cell.image.size();
-        assert!(
-            cell.ready && size.width > 0 && size.height > 0,
-            "{}",
-            cell.name
-        );
-        assert!(size.width.max(size.height) <= film::previews::SIZE);
-    }
-    let first = rows.row_data(0).unwrap();
-    assert!(!first.selected, "no look yet");
-    let pixels = |cell: &crate::FilmPreview| {
-        cell.image
-            .to_rgb8()
-            .expect("RGB preview")
-            .as_bytes()
-            .to_vec()
-    };
-    let before = pixels(&first);
-    let other_before = pixels(&rows.row_data(1).unwrap());
-
-    // Choosing a stock is an edit: every preview is made again for it, and
-    // the chosen one is marked. A further edit while they render stops
-    // that job before its next stock.
-    run(
-        "develop.film.stock",
-        json!({"sha256": first.id.to_string()}),
-    );
-    pump(&mut ui, "a preview job", &|ui| {
-        inspect(ui)["running"] == true
-    });
-    let cancelled = inspect(&ui)["cancelled"].as_u64().unwrap();
-    run(
-        "develop.section",
-        json!({"section": "film_previews", "expanded": false}),
-    );
-    pump(&mut ui, "the hidden previews", &|ui| {
-        inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
-    });
-    assert!(inspect(&ui)["cancelled"].as_u64().unwrap() > cancelled);
-    run(
-        "develop.section",
-        json!({"section": "film_previews", "expanded": true}),
-    );
-    pump(&mut ui, "a resumed preview job", &|ui| {
-        inspect(ui)["running"] == true
-    });
-    let cancelled = inspect(&ui)["cancelled"].as_u64().unwrap();
-    run(
-        "develop.film.set",
-        json!({"exposure_ev": 1.0, "grain_amount": 0.0}),
-    );
-    pump(&mut ui, "the edited previews", &all_ready);
-    let previews = inspect(&ui);
-    assert!(previews["cancelled"].as_u64().unwrap() > cancelled);
-    assert!(previews["rendered"].as_u64().unwrap() >= 10);
-    let chosen = film.get_previews().row_data(0).unwrap();
-    assert!(chosen.selected && chosen.id == first.id);
-    assert_ne!(pixels(&chosen), before, "+1 EV shows in its preview");
-    let other = film.get_previews().row_data(1).unwrap();
-    assert!(!other.selected);
-    assert_ne!(pixels(&other), other_before, "and in the other stocks'");
-
-    // Clicking another stock's preview (which runs develop.film.stock with
-    // its id) applies the look that preview showed: the current settings
-    // and table on that stock. Without grain, it renders the same pixels.
-    let live = |ui: &Harness| {
-        ui.editor
-            .edits
-            .borrow()
-            .document()
-            .live()
-            .adjustments
-            .film
-            .clone()
-    };
-    let stock = ui
-        .editor
-        .films
-        .borrow()
-        .choices(film::store::Choice::Stock)
-        .into_iter()
-        .find(|stock| *stock.sha256 == *other.id)
-        .expect("the other stock");
-    let shown = film::previews::preview_look(&ui.editor.films.borrow(), live(&ui).as_ref(), &stock)
-        .expect("the other stock's preview look");
-    let rendered = inspect(&ui)["rendered"].as_u64().unwrap();
-    run(
-        "develop.film.stock",
-        json!({"sha256": other.id.to_string()}),
-    );
-    let look = live(&ui).expect("the clicked stock's look");
-    assert_eq!(look, shown);
-    assert_eq!((look.exposure_ev, look.grain_amount), (1.0, 0.0));
-    pump(&mut ui, "the previews on the clicked stock", &|ui| {
-        inspect(ui)["rendered"].as_u64().unwrap() > rendered && all_ready(ui)
-    });
-    let clicked = film.get_previews().row_data(1).unwrap();
-    assert!(clicked.selected && clicked.id == other.id);
-    assert_eq!(pixels(&clicked), pixels(&other), "as its preview showed");
-
-    // Undoing the three edits brings back the first previews from the cache.
-    let rendered = inspect(&ui)["rendered"].clone();
-    for _ in 0..3 {
-        run("edit.undo", json!({}));
-    }
-    let none_selected = |ui: &Harness| {
-        let previews = inspect(ui);
-        let stocks = previews["stocks"].as_array().unwrap();
-        stocks.iter().all(|stock| stock["selected"] == false)
-    };
-    pump(&mut ui, "the cached previews", &|ui| {
-        none_selected(ui) && all_ready(ui)
-    });
-    assert_eq!(inspect(&ui)["rendered"], rendered, "from the cache");
-    assert_eq!(pixels(&film.get_previews().row_data(0).unwrap()), before);
-
-    // A Film slider shows on the photo while it is dragged: each step goes
-    // to Develop as live input (rendered as a draft film), the previews
-    // wait, and the release records one step.
-    run(
-        "develop.film.stock",
-        json!({"sha256": first.id.to_string()}),
-    );
-    run("develop.panel.move", json!({"section": "film", "to": 0}));
-    pump(&mut ui, "the previews on the chosen stock", &all_ready);
+    let films = app.global::<FilmBrowserState>();
+    let portra = films
+        .get_rows()
+        .iter()
+        .position(|row| row.name == "Kodak Portra 400")
+        .unwrap();
+    let other = films
+        .get_rows()
+        .iter()
+        .position(|row| row.name == "Kodak Gold 200")
+        .unwrap();
+    let stock_hash = |index| films.get_rows().row_data(index).unwrap().hash.to_string();
     let committed = |ui: &Harness| ui.editor.edits.borrow().document().committed().clone();
     let steps = |ui: &Harness| ui.editor.edits.borrow().document().history().len();
     let rendering = |ui: &Harness| ui.editor.develop.edits().film;
@@ -451,14 +300,61 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
             std::thread::sleep(Duration::from_millis(2));
         }
     };
+    run("develop.film.stock", json!({"sha256": stock_hash(portra)}));
+    run(
+        "develop.film.set",
+        json!({"exposure_ev": 1.0, "grain_amount": 0.0}),
+    );
+    let (committed_frame, _) = shown_frame(&ui, true);
+    let saved = committed(&ui);
+    let saved_steps = steps(&ui);
+    let saved_render = rendering(&ui);
+    let point = |id: &str| {
+        crate::control::widgets::find(&app, id)
+            .expect(id)
+            .point(0.5, 0.5)
+    };
+    let hover = |id| {
+        ui.dispatch(WindowEvent::PointerMoved {
+            position: point(id),
+        });
+        // Let the property change start the timer before advancing the clock.
+        slint::platform::update_timers_and_animations();
+        ui.wait(500);
+        slint::platform::update_timers_and_animations();
+    };
+    let other_row = format!("develop.film.row.{other}");
+    hover(&other_row);
+    let hovered = rendering(&ui).expect("hover shows film");
+    assert_eq!(hovered.stock.sha256, stock_hash(other));
+    assert_eq!(hovered.exposure_ev, 1.0);
+    assert_ne!(shown_frame(&ui, true).0, committed_frame);
+    assert_eq!(steps(&ui), saved_steps);
+    hover("develop.viewport");
+    assert_eq!(rendering(&ui), saved_render);
+    assert_eq!(committed(&ui), saved);
+    assert_eq!(steps(&ui), saved_steps);
+
+    let filter = point("develop.film.filter");
+    ui.click(filter.x, filter.y);
+    for _ in 0..=other {
+        ui.press_key(Key::DownArrow);
+    }
+    assert_eq!(rendering(&ui).as_ref(), Some(&hovered));
+    ui.press_key(Key::Escape);
+    assert_eq!(rendering(&ui), saved_render);
+    assert_eq!(steps(&ui), saved_steps);
+    ui.click(filter.x, filter.y);
+    for _ in 0..=other {
+        ui.press_key(Key::DownArrow);
+    }
+    ui.press_key(Key::Return);
+    assert_eq!(committed(&ui).adjustments.film.as_ref(), Some(&hovered));
+    assert_eq!(steps(&ui), saved_steps + 1);
+
     let (frame, quality) = shown_frame(&ui, true);
     assert_eq!(quality, develop_pyramid::Quality::Settled, "settled before");
-    let (settings, steps_before, look, previews_rendered) = (
-        committed(&ui),
-        steps(&ui),
-        rendering(&ui),
-        inspect(&ui)["rendered"].clone(),
-    );
+    let (settings, steps_before, look) = (committed(&ui), steps(&ui), rendering(&ui));
     assert!(look.is_some(), "the film look renders");
     const SLIDER: &str = "develop.film.diffusion";
     let at = crate::control::widgets::find(&ui.app, SLIDER)
@@ -496,12 +392,6 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
         }
         assert_eq!(committed(ui), settings, "nothing recorded yet");
         assert_eq!(steps(ui), steps_before);
-        assert_eq!(
-            inspect(ui)["rendered"],
-            previews_rendered,
-            "the previews wait"
-        );
-        assert_eq!(inspect(ui)["running"], false);
     });
     let dragged = committed(&ui);
     assert_ne!(dragged, settings, "the release records the drag");
@@ -544,70 +434,6 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     run("edit.undo", json!({}));
     assert_eq!(committed(&ui), settings);
     assert_eq!(rendering(&ui), look);
-
-    run("edit.undo", json!({}));
-    pump(&mut ui, "the cached previews again", &|ui| {
-        none_selected(ui) && all_ready(ui)
-    });
-    let rendered = inspect(&ui)["rendered"].clone();
-
-    // New film data: what a stock renders with depends on what is
-    // installed, so the previews are made again.
-    run("film.pack.remove", json!({"id": "starter-1.0.0"}));
-    pump(&mut ui, "no film data", &|ui| {
-        inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
-    });
-    run("film.pack.install", json!({"path": zip}));
-    pump(&mut ui, "the previews with the new data", &|ui| {
-        inspect(ui)["rendered"] != rendered && all_ready(ui)
-    });
-    assert_eq!(
-        inspect(&ui)["rendered"].as_u64().unwrap(),
-        rendered.as_u64().unwrap() + 5,
-        "none from before the change"
-    );
-
-    // To the Library and back to the same photo: the previews return, still
-    // from the cache.
-    let library = |ui: &Harness| ui.app.global::<LibraryState>().get_active();
-    let controller = super::test_library(
-        &ui,
-        crate::library::LibraryPaths {
-            catalog: root.join("catalog.sqlite3"),
-            cache_dir: root.join("cache"),
-        },
-    );
-    crate::browse::show_grid(&ui.app, &controller);
-    pump(&mut ui, "the grid", &|ui| {
-        library(ui) && inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
-    });
-    crate::browse::develop(
-        &ui.app,
-        &controller,
-        &ui.editor,
-        &source,
-        develop::Surroundings::default(),
-    );
-    assert!(!library(&ui));
-    pump(&mut ui, "the previews back in Develop", &all_ready);
-    assert_eq!(
-        inspect(&ui)["rendered"].as_u64().unwrap(),
-        rendered.as_u64().unwrap() + 5,
-        "still from the cache"
-    );
-
-    run(
-        "develop.section",
-        json!({"section": "film", "expanded": false}),
-    );
-    pump(&mut ui, "the closed panel", &|ui| {
-        inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
-    });
-    assert_eq!(film.get_previews().row_count(), 0);
-    assert!(
-        film.get_previews_open(),
-        "closing Film keeps the disclosure choice"
-    );
 
     develop_settings::film::install_stage(None);
     viewport_renderer::film::install_film_renderer(None);

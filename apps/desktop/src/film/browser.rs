@@ -1,0 +1,267 @@
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+use slint::{ComponentHandle, Model};
+
+use super::store::BrowserStock;
+use crate::{AppWindow, Editor, FilmBrowserRow, FilmBrowserState};
+
+const FAVOURITES: &str = "favourites";
+
+pub(super) struct PackGroup {
+    pub id: String,
+    pub name: String,
+    pub stocks: Vec<BrowserStock>,
+}
+
+#[derive(Default)]
+pub(crate) struct Browser {
+    packs: Vec<PackGroup>,
+    collapsed: BTreeSet<String>,
+}
+
+fn row(app: &AppWindow, index: i32) -> Option<FilmBrowserRow> {
+    app.global::<FilmBrowserState>()
+        .get_rows()
+        .row_data(usize::try_from(index).ok()?)
+}
+
+pub(crate) fn publish(app: &AppWindow, editor: &Editor) {
+    editor.film_browser.borrow_mut().packs = editor.films.borrow().browser_groups();
+    refresh(app, editor);
+}
+
+fn refresh(app: &AppWindow, editor: &Editor) {
+    let browser = editor.film_browser.borrow();
+    let state = app.global::<FilmBrowserState>();
+    let old = row(app, state.get_highlighted());
+    let query = state.get_filter().trim().to_lowercase();
+    let favourites: BTreeSet<_> = state.get_favourites().iter().collect();
+    let sorted = state.get_sort_by_name();
+    let mut rows = Vec::new();
+    let mut add = |id: &str, name: &str, mut stocks: Vec<&BrowserStock>| {
+        stocks.retain(|stock| stock.data.name.to_lowercase().contains(&query));
+        if stocks.is_empty() {
+            return;
+        }
+        if sorted {
+            stocks.sort_by_cached_key(|stock| stock.data.name.to_lowercase());
+        }
+        let expanded = !query.is_empty() || !browser.collapsed.contains(id);
+        rows.push(FilmBrowserRow {
+            group: id.into(),
+            name: name.into(),
+            expanded,
+            count: stocks.len() as i32,
+            ..Default::default()
+        });
+        if expanded {
+            rows.extend(stocks.into_iter().map(|stock| FilmBrowserRow {
+                group: id.into(),
+                id: stock.id.as_str().into(),
+                hash: stock.data.sha256.as_str().into(),
+                name: stock.data.name.as_str().into(),
+                note: stock.note.as_str().into(),
+                favourite: favourites.contains(stock.id.as_str()),
+                ..Default::default()
+            }));
+        }
+    };
+    let mut seen = BTreeSet::new();
+    let starred = browser
+        .packs
+        .iter()
+        .flat_map(|pack| &pack.stocks)
+        .filter(|stock| favourites.contains(stock.id.as_str()) && seen.insert(stock.id.as_str()))
+        .collect();
+    add(FAVOURITES, "Favourites", starred);
+    for pack in &browser.packs {
+        add(&pack.id, &pack.name, pack.stocks.iter().collect());
+    }
+    let index = old
+        .and_then(|old| {
+            rows.iter()
+                .position(|row| row.group == old.group && row.id == old.id)
+                .or_else(|| {
+                    rows.iter()
+                        .position(|row| row.group == old.group && row.hash.is_empty())
+                })
+        })
+        .map_or(-1, |index| index as i32);
+    let current = state.get_rows();
+    if current.row_count() == rows.len() {
+        for (index, row) in rows.into_iter().enumerate() {
+            if current.row_data(index).as_ref() != Some(&row) {
+                current.set_row_data(index, row);
+            }
+        }
+    } else {
+        state.set_rows(super::model(rows));
+    }
+    state.set_highlighted(index);
+}
+
+pub(crate) fn end_preview(editor: &Editor) {
+    let change = editor.edits.borrow_mut().end_film_stock_preview();
+    if change.needs_render() {
+        editor.apply(Ok(change));
+    }
+}
+
+pub(crate) fn cancel(app: &AppWindow, editor: &Editor) {
+    let state = app.global::<FilmBrowserState>();
+    state.set_highlighted(-1);
+    state.set_filter("".into());
+    end_preview(editor);
+    refresh(app, editor);
+    app.invoke_focus_current();
+}
+
+fn preview(app: &AppWindow, editor: &Editor, index: i32) {
+    let Some(row) = row(app, index).filter(|row| !row.hash.is_empty()) else {
+        end_preview(editor);
+        return;
+    };
+    let look = super::stock_look(
+        &editor.films.borrow(),
+        editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .film
+            .as_ref(),
+        &row.hash,
+    );
+    match look {
+        Ok(look) => {
+            let change = editor.edits.borrow_mut().preview_film_stock(look);
+            editor.apply(Ok(change));
+        }
+        Err(error) => {
+            end_preview(editor);
+            crate::help::show_problem(app, &error);
+        }
+    }
+}
+
+fn expand(app: &AppWindow, editor: &Editor, row: &FilmBrowserRow, expanded: bool) {
+    let state = app.global::<FilmBrowserState>();
+    if !state.get_filter().trim().is_empty() {
+        return;
+    }
+    end_preview(editor);
+    let mut browser = editor.film_browser.borrow_mut();
+    if expanded {
+        browser.collapsed.remove(row.group.as_str());
+    } else {
+        browser.collapsed.insert(row.group.to_string());
+    }
+    drop(browser);
+    refresh(app, editor);
+}
+
+fn activate(app: &AppWindow, editor: &Editor, index: i32) {
+    let Some(row) = row(app, index) else {
+        end_preview(editor);
+        app.invoke_focus_current();
+        return;
+    };
+    if row.hash.is_empty() {
+        expand(app, editor, &row, !row.expanded);
+    } else {
+        if let Err(error) = editor
+            .commands
+            .execute("develop.film.stock", &json!({"sha256": row.hash.as_str()}))
+        {
+            crate::help::show_problem(app, &error.to_string());
+        }
+        app.invoke_focus_current();
+    }
+}
+
+fn callback<A>(
+    editor: &Rc<Editor>,
+    action: impl Fn(&AppWindow, &Editor, A) + 'static,
+) -> impl Fn(A) + 'static {
+    let weak = Rc::downgrade(editor);
+    move |arg| {
+        if let Some(editor) = weak.upgrade()
+            && let Some(app) = editor.app.upgrade()
+        {
+            action(&app, &editor, arg);
+        }
+    }
+}
+
+pub(crate) fn install(app: &AppWindow, editor: &Rc<Editor>) {
+    let state = app.global::<FilmBrowserState>();
+    let refresh_rows = callback(editor, |app, editor, ()| refresh(app, editor));
+    state.on_refresh(move || refresh_rows(()));
+    let hide = callback(editor, |_, editor, ()| end_preview(editor));
+    state.on_left(move || hide(()));
+    let escape = callback(editor, |app, editor, ()| cancel(app, editor));
+    state.on_escape(move || escape(()));
+    state.on_hovered(callback(editor, preview));
+    state.on_activate(callback(editor, activate));
+    let accept = callback(editor, |app, editor, ()| {
+        activate(
+            app,
+            editor,
+            app.global::<FilmBrowserState>().get_highlighted(),
+        );
+    });
+    state.on_accept(move || accept(()));
+    state.on_step(callback(editor, |app, editor, delta: i32| {
+        let state = app.global::<FilmBrowserState>();
+        let count = state.get_rows().row_count() as i32;
+        if count == 0 {
+            return;
+        }
+        let current = state.get_highlighted();
+        let next = if current < 0 && delta < 0 {
+            count - 1
+        } else {
+            (current + delta).clamp(0, count - 1)
+        };
+        state.set_highlighted(next);
+        preview(app, editor, next);
+    }));
+    state.on_expand(callback(editor, |app, editor, open: bool| {
+        if let Some(row) = row(app, app.global::<FilmBrowserState>().get_highlighted())
+            && (row.hash.is_empty() || !open)
+        {
+            expand(app, editor, &row, open);
+        }
+    }));
+    state.on_filter_edited(callback(editor, |app, editor, filter| {
+        let state = app.global::<FilmBrowserState>();
+        state.set_filter(filter);
+        state.set_highlighted(-1);
+        state.set_scroll_position(0.0);
+        end_preview(editor);
+        refresh(app, editor);
+    }));
+}
+
+pub(super) fn inspect(app: &AppWindow) -> Value {
+    let state = app.global::<FilmBrowserState>();
+    json!({
+        "filter": state.get_filter().as_str(),
+        "sort": if state.get_sort_by_name() { "name" } else { "pack" },
+        "height": state.get_list_height(),
+        "highlighted": state.get_highlighted(),
+        "previewing": state.get_previewing(),
+        "rows": state.get_rows().iter().map(|row| json!({
+            "group": row.group.as_str(),
+            "name": row.name.as_str(),
+            "id": row.id.as_str(),
+            "sha256": row.hash.as_str(),
+            "note": row.note.as_str(),
+            "expanded": row.expanded,
+            "favourite": row.favourite,
+        })).collect::<Vec<_>>(),
+    })
+}

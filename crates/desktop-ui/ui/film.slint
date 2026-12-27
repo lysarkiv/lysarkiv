@@ -4,6 +4,7 @@ import { Dropdown } from "dropdown.slint";
 import { Commands } from "commands.slint";
 import { Metrics, Palette } from "theme.slint";
 import { OptionNote } from "toggles.slint";
+import { FilmBrowser } from "film-browser.slint";
 
 export struct FilmPackRow {
     id: string,
@@ -23,22 +24,9 @@ export struct FilmControlRow {
     adjustable: bool,
 }
 
-/// One stock's small preview of the open photo (#481).
-export struct FilmPreview {
-    id: string,
-    name: string,
-    image: image,
-    ready: bool,
-    selected: bool,
-}
-
 export global FilmState {
-    in property <bool> previews-open;
     in property <bool> panel-open;
     in property <bool> section-shown: true;
-    out property <bool> previews-visible: previews-open && panel-open && section-shown;
-    callback previews-visibility-changed();
-    in property <[FilmPreview]> previews;
     in property <bool> available;
     in property <bool> has-look;
     in property <bool> enabled;
@@ -52,10 +40,6 @@ export global FilmState {
     in property <string> look-credit;
     in property <string> model-credit;
     in property <[FilmPackRow]> packs;
-    in property <[string]> stocks;
-    in property <[bool]> stock-headings;
-    in property <[string]> stock-ids;
-    in property <int> stock-index;
     in property <[string]> papers;
     in property <[string]> paper-ids;
     in property <int> paper-index;
@@ -69,7 +53,6 @@ component FilmOption inherits HorizontalLayout {
     in property <string> label;
     in property <string> kind;
     in property <[string]> labels;
-    in property <[bool]> headings;
     in property <[string]> ids;
     in property <int> selected;
     in property <bool> enabled;
@@ -91,7 +74,6 @@ component FilmOption inherits HorizontalLayout {
         focusable: true;
         enabled: root.enabled;
         labels: root.labels;
-        indexed-headings: root.headings;
         current-index: root.selected;
         index-selected(index) => {
             if index >= 0 && index < root.ids.length && root.ids[index] != "" {
@@ -138,78 +120,15 @@ component FilmSliderRow inherits VerticalLayout {
     }
 }
 
-component FilmPreviewRow inherits HorizontalLayout {
-    in property <FilmPreview> preview;
-    in property <bool> enabled;
-    function choose() {
-        Commands.run("develop.film.stock", "{\"sha256\":\"" + root.preview.id + "\"}");
-    }
-    spacing: Metrics.space-xs;
-    accessible-role: button;
-    accessible-id: "develop.film.preview." + root.preview.id;
-    accessible-label: root.preview.name;
-    accessible-action-default => { root.choose(); }
-    Rectangle {
-        width: 96px;
-        height: 64px;
-        border-radius: 4px;
-        border-width: root.preview.selected ? 2px : 1px;
-        border-color: root.preview.selected ? Palette.text : Palette.faint;
-        clip: true;
-        Image {
-            x: 2px;
-            y: 2px;
-            width: parent.width - 4px;
-            height: parent.height - 4px;
-            source: root.preview.image;
-            image-fit: contain;
-        }
-        Text {
-            visible: !root.preview.ready;
-            text: "…";
-            color: Palette.muted;
-        }
-        TouchArea {
-            enabled: root.enabled;
-            clicked => { root.choose(); }
-        }
-    }
-    Text {
-        horizontal-stretch: 1;
-        text: root.preview.name;
-        color: root.preview.selected ? Palette.text : Palette.muted;
-        font-size: Metrics.font-sm;
-        vertical-alignment: center;
-        wrap: word-wrap;
-    }
-}
-
 export component FilmControls inherits VerticalLayout {
     in property <bool> enabled;
     spacing: Metrics.space-xs;
     if !FilmState.has-stocks || !FilmState.has-tables: OptionNote {
         text: "Add a film pack or a stock and spectral table in Settings › Film.";
     }
-    FilmOption {
-        label: "Stock"; kind: "stock";
-        enabled: root.enabled && FilmState.has-stocks && FilmState.has-tables;
-        labels: FilmState.stocks; headings: FilmState.stock-headings;
-        ids: FilmState.stock-ids; selected: FilmState.stock-index;
-    }
-    HorizontalLayout {
-        alignment: start;
-        Button {
-            kind: ButtonKind.ghost;
-            text: FilmState.previews-open ? "Hide previews" : "Show previews";
-            enabled: FilmState.previews-open || (root.enabled && FilmState.has-stocks && FilmState.has-tables);
-            focusable: true;
-            accessible-id: "develop.film.previews";
-            clicked => { Commands.run("develop.section", "{\"section\":\"film_previews\"}"); }
-        }
-    }
-    for preview in FilmState.previews: FilmPreviewRow {
-        preview: preview;
-        enabled: root.enabled;
+    if FilmState.has-stocks: FilmBrowser {
+        enabled: root.enabled && FilmState.has-tables;
+        shown: FilmState.panel-open && FilmState.section-shown;
     }
     if FilmState.has-look: VerticalLayout {
         spacing: Metrics.space-xs;
