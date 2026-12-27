@@ -460,7 +460,7 @@ pub fn install(
         move |_, _| {
             let missing: Vec<_> = Preferences::load()?.recent.into_iter().filter(|path| !bundle::is_available(path)).map(|path| path.display().to_string()).collect();
             if let Some(app) = weak.upgrade() {
-                crate::help::show_problem(&app, &format!("Missing archives (their disks may be disconnected): {}. Reconnect the disk, then use Open Archive…. Nothing was moved or deleted.", missing.join("; ")));
+                crate::help::show_problem(&app, &format!("Missing archives (their disks may be disconnected): {}. Reconnect the disk, or choose Open Archive… to find it. Nothing was moved or deleted.", missing.join("; ")));
             }
             Ok(())
         },
