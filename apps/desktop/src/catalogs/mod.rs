@@ -176,12 +176,10 @@ pub fn startup(
 }
 
 pub fn title(path: &Path) -> String {
-    format!(
-        "{} — Lysarkiv",
-        path.file_stem()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-    )
+    path.file_stem()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn publish(app: &AppWindow) -> Result<(), String> {
