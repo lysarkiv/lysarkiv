@@ -612,6 +612,8 @@ pub struct TiledCompositor {
     film_cache: Mutex<film::FilmCache>,
     /// The film's GPU path, made on first use (`None`: the device cannot).
     film_gpu: std::sync::OnceLock<Option<Mutex<film::FilmGpuPath>>>,
+    interactive_film: std::sync::OnceLock<std::sync::Weak<Self>>,
+    film_job: Mutex<Option<film::FilmJob>>,
     /// This compositor's number, unique in the process
     /// ([`crate::film::FilmGpuRequest::device_id`]).
     id: u64,
@@ -1121,6 +1123,8 @@ impl TiledCompositor {
             film_stats: Mutex::new(None),
             film_cache: Mutex::new(film::FilmCache::default()),
             film_gpu: std::sync::OnceLock::new(),
+            interactive_film: std::sync::OnceLock::new(),
+            film_job: Mutex::new(None),
             id: {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -1569,12 +1573,13 @@ impl TiledCompositor {
     }
 
     /// Submits what `pending` holds, if anything.
-    fn submit(&self, pending: &mut Option<wgpu::CommandEncoder>) {
+    fn submit(&self, pending: &mut Option<wgpu::CommandEncoder>) -> Option<wgpu::SubmissionIndex> {
         self.pending_runs.store(0, Ordering::Relaxed);
-        if let Some(encoder) = pending.take() {
-            self.queue.submit([encoder.finish()]);
+        pending.take().map(|encoder| {
+            let submission = self.queue.submit([encoder.finish()]);
             self.submits.fetch_add(1, Ordering::Relaxed);
-        }
+            submission
+        })
     }
 
     /// A bind group of the one-uniform stage layout holding `bytes`.
@@ -2473,7 +2478,7 @@ impl TiledCompositor {
         policy: FilmCachePolicy,
     ) -> Result<Arc<wgpu::Texture>, RenderError> {
         if let Some((geometry, renderer)) = film::film_view(view) {
-            return self.compose_film(view, draws, readable, &geometry, renderer.as_ref(), policy);
+            return self.compose_film(view, draws, readable, &geometry, renderer, policy);
         }
         self.clear_film_cache(policy.scope);
         self.compose_pass(view, draws, readable, None)

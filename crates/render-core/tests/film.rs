@@ -760,7 +760,7 @@ fn pan_zoom_timing() {
     let adapter = Arc::new(FilmAdapter::new(folder_resolver(&pack)));
     install(adapter.clone());
     install_film_renderer(Some(adapter.clone()));
-    let compositor = TiledCompositor::new(device.clone(), queue).expect("compositor");
+    let compositor = Arc::new(TiledCompositor::new(device.clone(), queue).expect("compositor"));
     let scope = 1;
     let (width, height) = (4476u32, 2984u32);
     let (photo_w, photo_h) = (6000.0f64, 4000.0f64);
@@ -1069,6 +1069,100 @@ fn pan_zoom_timing() {
         frames,
         changed_frame(1.0, offset(752.0), false),
     );
+
+    // The interactive path initially returns no new frame, so the UI can
+    // continue to display the Draft while the sharp window is in progress.
+    compositor.clear_film_cache(scope);
+    compose(fit, middle, false);
+    compose(1.0, middle, false);
+    for i in 1..=8 {
+        compose(1.0, offset(48.0 * f64::from(i)), true);
+    }
+    compositor.enable_interactive_film();
+    let interactive = |s, centre, retain| {
+        let (view, draws) = view_at(s, centre, false, None, &look);
+        compositor.compose_with_film(
+            &view,
+            &draws,
+            false,
+            FilmCachePolicy {
+                scope,
+                retain,
+                source_scale: draws[0].placement.level_scale,
+                ..FilmCachePolicy::default()
+            },
+        )
+    };
+    let started = Instant::now();
+    assert!(matches!(
+        interactive(1.0, offset(384.0), false),
+        Err(viewport_renderer::RenderError::FilmPending)
+    ));
+    std::thread::sleep(Duration::from_millis(30).saturating_sub(started.elapsed()));
+    let resumed = compose(1.0, offset(432.0), true);
+    assert!(resumed.1, "the new pan uses the kept Film output");
+    println!(
+        "  interactive re-pan first GPU-ready frame: {:.1} ms",
+        ms(resumed.0)
+    );
+    for (name, scale, centre) in [("1:1", 1.0, offset(768.0)), ("Fit", fit, middle)] {
+        if name == "Fit" {
+            compositor.clear_film_cache(scope);
+        }
+        let started = Instant::now();
+        loop {
+            match interactive(scale, centre, true) {
+                Ok(_) => break,
+                Err(viewport_renderer::RenderError::FilmPending)
+                    if started.elapsed() < Duration::from_secs(5) =>
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("interactive {name} did not settle: {error}"),
+            }
+        }
+        compositor.wait_idle().expect("finish settled frame");
+        assert!(!compositor.film_job_pending());
+        assert!(!compositor.film_stats().expect("film").reused);
+        println!(
+            "  interactive {name} settled GPU-ready: {:.1} ms",
+            ms(started.elapsed())
+        );
+        interactive(scale, centre, true).expect("reuse the settled frame");
+        assert!(compositor.film_stats().expect("film").reused);
+
+        let (view, draws) = view_at(scale, centre, false, None, &look);
+        let readable = || {
+            compositor
+                .compose_with_film(
+                    &view,
+                    &draws,
+                    true,
+                    FilmCachePolicy {
+                        scope,
+                        source_scale: draws[0].placement.level_scale,
+                        ..FilmCachePolicy::default()
+                    },
+                )
+                .expect("compose readable film")
+        };
+        let read = |frame: &wgpu::Texture| compositor.read_rgba8(frame).expect("read film frame");
+        let settled = read(&readable());
+        compositor.clear_film_cache(scope);
+        let started = Instant::now();
+        let synchronous = readable();
+        compositor
+            .wait_idle()
+            .expect("finish synchronous reference");
+        println!(
+            "  synchronous {name} settled GPU-ready: {:.1} ms",
+            ms(started.elapsed())
+        );
+        assert!(
+            settled == read(&synchronous),
+            "settled {name} pixels differ from the synchronous render"
+        );
+    }
     install_film_renderer(None);
     develop_settings::film::install_stage(None);
 }
