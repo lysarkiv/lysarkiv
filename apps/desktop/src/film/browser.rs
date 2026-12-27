@@ -279,11 +279,19 @@ fn refresh(app: &AppWindow, editor: &Editor) {
         .and_then(|old| {
             rows.iter()
                 .position(|row| row.group == old.group && row.id == old.id)
-                // The same film, now shown from another pack.
+                // The same film, now shown from another pack: in the same
+                // group (by name or type), else in that pack's group. A
+                // film unstarred in Favourites leaves it, so stays there.
                 .or_else(|| {
-                    rows.iter().position(|row| {
-                        row.group == old.group && !old.hash.is_empty() && row.hash == old.hash
-                    })
+                    let same = |row: &FilmBrowserRow| !old.hash.is_empty() && row.hash == old.hash;
+                    rows.iter()
+                        .position(|row| row.group == old.group && same(row))
+                        .or_else(|| {
+                            (old.group != FAVOURITES).then(|| {
+                                rows.iter()
+                                    .position(|row| row.group != FAVOURITES && same(row))
+                            })?
+                        })
                 })
                 .or_else(|| {
                     rows.iter()

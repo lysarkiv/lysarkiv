@@ -217,8 +217,24 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
         .unwrap();
     assert_eq!(highlighted.id, "extra/kodak_gold_200");
     assert!(!highlighted.favourite);
+    // In Pack order the shown copy moves to the other pack's group, and
+    // the highlight follows it there.
+    run("develop.film.sort", json!({"order": "pack"}));
+    star("starter/kodak_gold_200");
+    let index = gold_row("pack:starter-1.0.0").unwrap();
+    assert!(gold_row("pack:extra-1.0.0").is_none());
+    film.set_highlighted(index as i32);
+    star("starter/kodak_gold_200");
+    let highlighted = film
+        .get_rows()
+        .row_data(film.get_highlighted() as usize)
+        .unwrap();
+    assert_eq!(highlighted.group, "pack:extra-1.0.0");
+    assert_eq!(highlighted.id, "extra/kodak_gold_200");
     film.set_highlighted(-1);
     star("extra/kodak_gold_200");
+    run("develop.film.sort", json!({"order": "type"}));
+    ui.render();
     assert_eq!(names("favourites"), ["Kodak Gold 200"]);
     assert_eq!(names("type:colour-slide"), ["Fujifilm Provia 100F"]);
     assert_eq!(names("type:cine"), ["Kodak Double-X Negative Film 5222"]);
