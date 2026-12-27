@@ -40,6 +40,27 @@ impl FilmCache {
         self.evict(self.cap());
     }
 
+    /// Makes a parked scope's kept output (see [`Self::park`]) its last
+    /// output again, outside the cap, when the view shows again: it is the
+    /// output the view shows. Nothing changes if the scope has a last one.
+    pub(super) fn unpark(&mut self, scope: u64) {
+        if self
+            .entries
+            .iter()
+            .any(|output| output.scope == scope && output.last)
+        {
+            return;
+        }
+        if let Some(output) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|output| output.scope == scope)
+        {
+            output.last = true;
+        }
+    }
+
     /// Keeps only the scope's last output, as a view outside Develop does.
     pub(super) fn keep_last_only(&mut self, scope: u64) {
         self.remove_where(|output| output.scope == scope && (!output.last || output.retained));

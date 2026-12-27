@@ -3454,6 +3454,21 @@ fn a_parked_view_shows_its_film_again_without_running_it() {
     assert!(stats.reused && stats.draft == 1, "{stats:?}");
     assert_eq!(harness.pixels(&again), expected);
 
+    // Shown again, the kept output is the view's own last output: a small
+    // cap keeps it, and a curve (after the film) reuses it.
+    compositor.set_film_cache_cap(1 << 20);
+    assert!(compositor.film_cache_bytes() > 1 << 20);
+    let curves = image_domain::ToneCurves {
+        point: image_domain::PointCurve::new(&[[0, 0], [128, 160], [255, 255]]).unwrap(),
+        ..image_domain::ToneCurves::IDENTITY
+    };
+    harness.set_edits(film(0.0).with_curves(curves));
+    harness.settle();
+    assert_eq!(runs(), before, "the curve reuses the film");
+    compositor.set_film_cache_cap(512 << 20);
+    harness.set_edits(film(0.0));
+    harness.settle();
+
     harness.view.park();
     harness.view.activate(film(0.5));
     let brighter = harness.settle();

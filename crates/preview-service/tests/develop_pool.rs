@@ -292,6 +292,63 @@ fn recent_photos_make_room_for_the_next_prefetch() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A recent photo is not dropped for a prefetch that would not fit even
+/// without it (#526): with a large photo open, the photo before the one
+/// just left stays, and going back to it reads no RAW.
+#[test]
+fn a_recent_photo_stays_when_dropping_it_would_not_make_room() {
+    let Some(compositor) = compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut sizes = Vec::new();
+    let mut measure = DevelopPool::new(Arc::clone(&compositor), PoolConfig::default());
+    measure.set_viewport(VIEWPORT.0, VIEWPORT.1);
+    let mut now = Instant::now();
+    for index in [0, 1, 2] {
+        now += Duration::from_secs(5);
+        measure.show(request(index), Vec::new(), now);
+        pump_until(&mut measure, has_draft);
+        sizes.push(measure.current().expect("open").resident_bytes().0);
+    }
+    measure.shutdown();
+    let (older, just_left, large) = (sizes[0], sizes[1], sizes[2]);
+    // The two recent photos fit; the large photo's estimate does not fit
+    // beside even the photo just left alone.
+    let budget = older + just_left + large / 2;
+    assert!(just_left + large > budget && older < large / 2);
+
+    let mut pool = DevelopPool::new(
+        compositor,
+        PoolConfig {
+            mosaic_budget_bytes: budget,
+            ..PoolConfig::default()
+        },
+    );
+    pool.set_viewport(VIEWPORT.0, VIEWPORT.1);
+    let next = PhotoRequest::new(
+        fixture("canon-eos-5d-iso400.cr2"),
+        edits(ProcessVersion::LATEST),
+    );
+    for index in [0, 1] {
+        now += Duration::from_secs(5);
+        pool.show(request(index), Vec::new(), now);
+        pump_until(&mut pool, has_draft);
+    }
+    now += Duration::from_secs(5);
+    pool.show(request(2), vec![next], now);
+    pump_until(&mut pool, has_draft);
+    pump_quiet(&mut pool);
+    let stats = pool.stats();
+    assert_eq!((stats.parked, stats.prefetch_opens), (2, 0), "{stats:?}");
+
+    now += Duration::from_secs(5);
+    let shown = pool.show(request(0), Vec::new(), now);
+    assert_eq!(shown, Shown::Prefetched { draft: true });
+    assert_eq!(pool.stats().raw_reads, 3, "{:?}", pool.stats());
+    pool.shutdown();
+}
+
 #[test]
 fn a_view_under_another_process_version_is_never_reused() {
     let Some(mut pool) = pool(PoolConfig::default()) else {

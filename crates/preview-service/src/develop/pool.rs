@@ -582,27 +582,57 @@ impl DevelopPool {
     /// parked mosaics and `extra` bytes more fit
     /// [`PoolConfig::mosaic_budget_bytes`]. The photo just left always
     /// stays. Returns whether they fit.
+    /// If they cannot fit even without all of those, none is dropped; nor
+    /// is one whose mosaic another parked view still holds, as dropping it
+    /// frees nothing.
     fn fit_recent(&mut self, extra: u64) -> bool {
-        loop {
-            let parked = self.parked.iter().filter_map(|entry| entry.view.as_ref());
-            if mosaic_bytes(parked) + extra <= self.config.mosaic_budget_bytes {
-                return true;
+        let budget = self.config.mosaic_budget_bytes;
+        let without = |drop: &[usize]| {
+            mosaic_bytes(
+                self.parked
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !drop.contains(index))
+                    .filter_map(|(_, entry)| entry.view.as_ref()),
+            ) + extra
+        };
+        if without(&[]) <= budget {
+            return true;
+        }
+        let just_left = self.steps_left;
+        let mut candidates: Vec<usize> = (0..self.parked.len())
+            .filter(|&index| {
+                let entry = &self.parked[index];
+                entry.left.is_some_and(|left| left != just_left)
+                    && !self.neighbours.iter().any(|request| entry.matches(request))
+            })
+            .collect();
+        candidates.sort_unstable_by_key(|&index| self.parked[index].left);
+        // The oldest first, until they fit.
+        let mut drop = Vec::new();
+        for index in candidates {
+            drop.push(index);
+            if without(&drop) <= budget {
+                break;
             }
-            let just_left = self.steps_left;
-            let oldest = self
-                .parked
-                .iter()
-                .enumerate()
-                .filter(|(_, entry)| entry.left.is_some_and(|left| left != just_left))
-                .filter(|(_, entry)| !self.neighbours.iter().any(|request| entry.matches(request)))
-                .min_by_key(|(_, entry)| entry.left)
-                .map(|(index, _)| index);
-            let Some(index) = oldest else {
-                return false;
-            };
+        }
+        if without(&drop) > budget {
+            return false;
+        }
+        // Keep those whose going would not have helped, newest first.
+        for position in (0..drop.len()).rev() {
+            let mut fewer = drop.clone();
+            fewer.remove(position);
+            if without(&fewer) <= budget {
+                drop = fewer;
+            }
+        }
+        drop.sort_unstable_by(|a, b| b.cmp(a));
+        for index in drop {
             let entry = self.parked.remove(index);
             self.evict(entry);
         }
+        true
     }
 
     fn evict(&mut self, entry: Entry) {

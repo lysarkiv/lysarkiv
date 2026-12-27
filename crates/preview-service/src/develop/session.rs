@@ -795,6 +795,7 @@ impl DevelopView {
             self.invalidate_film();
         } else {
             // Its last film output, kept by [`Self::park`], still matches.
+            self.compositor.unpark_film(self.film_scope.id);
             self.film_base_attempted = false;
         }
         if let Some(view) = &mut self.view {
