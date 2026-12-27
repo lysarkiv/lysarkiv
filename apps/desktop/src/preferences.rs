@@ -14,6 +14,7 @@ use crate::appearance::{self, Accent, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::develop::histogram;
 use crate::develop::panel_layout::{self, PanelLayout};
+use crate::film::browser::FilmSort;
 use crate::info_overlay::{self, LINES};
 use crate::library::metadata_browser;
 use crate::{AppWindow, Appearance, Commands, FilmBrowserState, HistogramState, PreferencesState};
@@ -116,7 +117,7 @@ struct Preferences {
     /// The Develop panel's section order and hidden sections (#382).
     panel: PanelLayout,
     film_height: u16,
-    film_sort_by_name: bool,
+    film_sort: FilmSort,
     film_favourites: BTreeSet<String>,
     /// Choosing a film or turning Film on matches its exposure to the
     /// photo; off, the exposure stays as it is.
@@ -145,7 +146,7 @@ impl Default for Preferences {
             overlay_size: info_overlay::Size::default(),
             panel: PanelLayout::default(),
             film_height: 0,
-            film_sort_by_name: false,
+            film_sort: FilmSort::Pack,
             film_favourites: BTreeSet::new(),
             film_match: true,
             auto_add_folders: false,
@@ -253,12 +254,13 @@ impl Preferences {
                         prefs.preserved.push(line.to_owned());
                     }
                 },
-                (FILM_SORT, "name") => prefs.film_sort_by_name = true,
-                (FILM_SORT, "pack") => prefs.film_sort_by_name = false,
-                (FILM_SORT, _) => {
-                    prefs.film_sort_by_name = false;
-                    prefs.preserved.push(line.to_owned());
-                }
+                (FILM_SORT, order) => match FilmSort::parse(order) {
+                    Some(sort) => prefs.film_sort = sort,
+                    None => {
+                        prefs.film_sort = FilmSort::Pack;
+                        prefs.preserved.push(line.to_owned());
+                    }
+                },
                 (FILM_FAVOURITES, value) => match serde_json::from_str(value) {
                     Ok(favourites) => prefs.film_favourites = favourites,
                     Err(_) => {
@@ -400,14 +402,7 @@ impl Preferences {
             ),
             ("overlay.size", self.overlay_size.name()),
             (HISTOGRAM_TYPE, self.histogram_type.name()),
-            (
-                FILM_SORT,
-                if self.film_sort_by_name {
-                    "name"
-                } else {
-                    "pack"
-                },
-            ),
+            (FILM_SORT, self.film_sort.name()),
             (FILM_MATCH, if self.film_match { "on" } else { "off" }),
             (METADATA_BROWSER, metadata_browser.as_str()),
             (
@@ -495,12 +490,12 @@ impl Preferences {
         film.set_list_height(f32::from(self.film_height));
         let favourites = self.film_favourites.iter().map(SharedString::from);
         let changed_favourites = film.get_favourites().iter().ne(favourites.clone());
-        let changed_sort = film.get_sort_by_name() != self.film_sort_by_name;
+        let changed_sort = film.get_sort() != self.film_sort.name();
         if changed_favourites {
             film.set_favourites(Rc::new(VecModel::from_iter(favourites)).into());
         }
         if changed_sort {
-            film.set_sort_by_name(self.film_sort_by_name);
+            film.set_sort(self.film_sort.name().into());
         }
         film.set_match_brightness(self.film_match);
         if changed_favourites || changed_sort {
@@ -807,18 +802,22 @@ fn register_film(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<C
         CommandSpec::new(
             FILM_SORT,
             "Sort Films",
-            "Sort films within each pack by pack order or name.",
+            "Sort films within each pack by pack order or name, or group them by type \
+             (colour negative, colour slide, black and white negative and slide, cine).",
         )
         .param(ParamSpec::required(
             "order",
-            ParamKind::choice(&["pack", "name"]),
+            ParamKind::choice(FilmSort::NAMES),
             "How to sort the films.",
         )),
         || true,
         move |_, params| {
             if let Some(app) = weak.upgrade() {
                 handler.borrow_mut().change(&app, FILM_SORT, |prefs| {
-                    prefs.film_sort_by_name = params.text("order") == Some("name");
+                    prefs.film_sort = params
+                        .text("order")
+                        .and_then(FilmSort::parse)
+                        .unwrap_or(FilmSort::Pack);
                 })?;
             }
             Ok(())

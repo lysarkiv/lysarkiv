@@ -19,7 +19,10 @@ export struct FilmBrowserRow {
 export global FilmBrowserState {
     in property <[FilmBrowserRow]> rows;
     in property <[string]> favourites;
-    in property <bool> sort-by-name;
+    // Settings › Develop: "pack", "name" or "type" (#527).
+    in property <string> sort: "pack";
+    // Ids of the collapsed groups, kept with the panels.
+    in property <[string]> collapsed-groups;
     // Settings › Develop: picking a film matches its exposure to the photo.
     in property <bool> match-brightness: true;
     in-out property <length> list-height;

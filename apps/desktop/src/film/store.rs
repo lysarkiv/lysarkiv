@@ -52,6 +52,7 @@ pub(super) struct BrowserStock {
     pub id: String,
     pub data: FilmData,
     pub note: String,
+    pub kind: super::browser::FilmType,
 }
 
 fn sort_choices(entries: &mut Vec<FilmData>) {
@@ -374,6 +375,7 @@ impl FilmStore {
                                 || "Scanned".to_owned(),
                                 |paper| paper.data.name.clone(),
                             ),
+                            kind: super::browser::FilmType::of(info),
                         })
                     })
                     .collect();

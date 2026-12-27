@@ -119,8 +119,13 @@ turns off the look without removing it. `film.look`, `film.status` and
 
 `film.browser` reports the visible rows in order, the filter, sort order,
 saved list height, highlighted row and whether a preview is active.
-Use `develop.film.sort {order:"pack"}` (or `"name"`) to change the
-app-wide sort order. Hover a row to preview on the main photo without
+Use `develop.film.sort {order:"pack"}` (or `"name"`, or `"type"`) to
+change the app-wide sort order. `"type"` groups the films as Colour
+negative, Colour slide, Black and white negative, Black and white slide
+and Cine, by name, and shows a film that two packs share only once.
+`develop.film.group {group, expanded}` collapses or expands a group (a
+row's `group`, for example `type:cine`); collapsed groups are kept with
+the panels. Hover a row to preview on the main photo without
 recording an edit. Move off the list or use `develop.film.preview_cancel`
 to restore the current look. There is no separate stock preview render.
 

@@ -678,15 +678,21 @@ export component SettingsView inherits Rectangle {
                                     spacing: Metrics.space-md;
                                     Radio {
                                         text: "Pack order";
-                                        checked: !FilmBrowserState.sort-by-name;
+                                        checked: FilmBrowserState.sort == "pack";
                                         accessible-id: "settings.develop.film-sort.pack";
                                         clicked => { Commands.run("develop.film.sort", "{\"order\":\"pack\"}"); }
                                     }
                                     Radio {
                                         text: "Name";
-                                        checked: FilmBrowserState.sort-by-name;
+                                        checked: FilmBrowserState.sort == "name";
                                         accessible-id: "settings.develop.film-sort.name";
                                         clicked => { Commands.run("develop.film.sort", "{\"order\":\"name\"}"); }
+                                    }
+                                    Radio {
+                                        text: "Type";
+                                        checked: FilmBrowserState.sort == "type";
+                                        accessible-id: "settings.develop.film-sort.type";
+                                        clicked => { Commands.run("develop.film.sort", "{\"order\":\"type\"}"); }
                                     }
                                 }
                             }

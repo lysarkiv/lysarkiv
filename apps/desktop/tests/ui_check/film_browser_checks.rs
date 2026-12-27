@@ -110,13 +110,70 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
     assert_eq!(names("favourites"), ["Kodak Gold 200"]);
     assert_eq!(names("pack:extra-1.0.0"), ["Kodak Gold 200"]);
 
-    film.invoke_filter_edited("".into());
+    click_widget(&mut ui, "develop.film.filter");
+    for _ in "gold".chars() {
+        ui.press_key(Key::Backspace);
+    }
+    assert_eq!(film.get_filter(), "");
     app.global::<PanelLayoutState>()
         .invoke_save_presets_height(176.0);
     scroll_panel_to(&mut ui, "develop.film.resize");
     drag_widget(&mut ui, "develop.film.resize", (0.0, -88.0), |_| {});
     let height = film.get_list_height();
     assert!(height > 0.0 && height < 264.0 && height != 176.0);
+
+    // Sort by type (#527): one group per film type, by name, and a film
+    // two packs share shows once, as the starred copy.
+    run("app.settings", json!({"shown": true}));
+    click_widget(&mut ui, "settings.nav.develop");
+    click_widget(&mut ui, "settings.develop.film-sort.type");
+    ui.snapshot("film-sort-settings");
+    run("app.settings", json!({"shown": false}));
+    ui.render();
+    let headers = || {
+        film.get_rows()
+            .iter()
+            .filter(|row| row.hash.is_empty())
+            .map(|row| (row.group.to_string(), row.expanded))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        headers(),
+        [
+            ("favourites".to_owned(), true),
+            ("type:colour-negative".to_owned(), true),
+            ("type:colour-slide".to_owned(), true),
+            ("type:cine".to_owned(), true),
+        ]
+    );
+    assert_eq!(
+        names("type:colour-negative"),
+        ["Kodak Ektar 100", "Kodak Gold 200", "Kodak Portra 400"]
+    );
+    let gold = film
+        .get_rows()
+        .iter()
+        .find(|row| row.group == "type:colour-negative" && row.name == "Kodak Gold 200")
+        .unwrap();
+    assert_eq!(gold.id, "extra/kodak_gold_200");
+    assert!(gold.favourite);
+    assert_eq!(names("type:colour-slide"), ["Fujifilm Provia 100F"]);
+    assert_eq!(names("type:cine"), ["Kodak Double-X Negative Film 5222"]);
+    film.set_list_height(0.0);
+    ui.render();
+    scroll_panel_to(&mut ui, "develop.film.list");
+    ui.snapshot("film-sort-type");
+    let slide = film
+        .get_rows()
+        .iter()
+        .position(|row| row.group == "type:colour-slide" && row.hash.is_empty())
+        .unwrap();
+    scroll_panel_to(&mut ui, &format!("develop.film.group.{slide}"));
+    click_widget(&mut ui, &format!("develop.film.group.{slide}"));
+    ui.render();
+    assert!(names("type:colour-slide").is_empty());
+    assert!(!headers()[2].1);
+    film.set_list_height(height);
 
     std::thread::scope(|scope| {
         scope
@@ -144,7 +201,12 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
                         .get_presets_height(),
                     176.0
                 );
-                assert!(film.get_sort_by_name());
+                assert_eq!(film.get_sort(), "type");
+                assert!(
+                    film.get_rows()
+                        .iter()
+                        .any(|row| row.group == "type:colour-slide" && !row.expanded)
+                );
                 assert_eq!(favourites()[0].name, "Kodak Gold 200");
                 let run = |id, params| reopened.editor.commands.execute(id, &params).expect(id);
                 run("film.pack.remove", json!({"id": "extra-1.0.0"}));
