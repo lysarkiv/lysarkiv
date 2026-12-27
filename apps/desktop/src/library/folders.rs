@@ -1152,15 +1152,14 @@ impl LibraryController {
         if !covers {
             return false;
         }
-        let rows = match self.source.clone() {
-            Some(Source::Folder(shown)) => self.catalog_folder_rows(&shown),
-            _ => self.source_rows().ok(),
-        };
-        let Some(rows) = rows else {
+        if let Some(Source::Folder(shown)) = self.source.clone() {
+            // Its first photos now, the rest from a worker that replaces
+            // an older one (#518).
+            return self.reload_folder_rows(&shown);
+        }
+        let Ok(rows) = self.source_rows() else {
             return false;
         };
-        // Newer than a worker's read of the folder (#518).
-        self.forget_folder_load();
         self.replace_rows(rows);
         true
     }

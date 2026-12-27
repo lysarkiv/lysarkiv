@@ -1499,6 +1499,12 @@ impl LibraryController {
         }
         self.metadata.publish(self.app.upgrade().as_ref());
         self.build_cells(rows);
+        self.invalidate_sequence();
+        // Only the folder's first photos are in while the rest are read
+        // (#518): a selection waits for them all.
+        if self.folder_load.is_some() && self.selected.is_some() {
+            return;
+        }
         let positions = &self.positions;
         self.selection.retain(|id| positions.contains_key(id));
         if self
@@ -1533,7 +1539,6 @@ impl LibraryController {
                 self.select_only(id);
             }
         }
-        self.invalidate_sequence();
     }
 
     /// Replaces rows by id and inserts new ones in path order.

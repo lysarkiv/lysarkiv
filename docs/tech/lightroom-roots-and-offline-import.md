@@ -119,10 +119,11 @@ slow. What changed:
   reads the whole folder and replaces the rows if the same folder is
   still shown with the same Include Subfolders, so a newer click always
   wins. Turning Include Subfolders on or off and a catalog change (a
-  removal, a relink, its undo) read the folder again the same way,
-  dropping the older worker; a check's reload drops it too. The scan's
-  own snapshot takes over when it arrives. Rows that change while either
-  list is on its way (a thumbnail from Lightroom's preview, a photo
+  removal, a relink, its undo) and a finished check read the folder
+  again the same way, dropping the older worker. A selection waits for
+  the whole list, so it stays the same; removing the current photo makes
+  the next one current. The scan's own snapshot takes over when it
+  arrives. Rows that change while either list is on its way (a thumbnail from Lightroom's preview, a photo
   indexed) are kept over the list's older copies. Loading rows only as
   the user scrolls is #520.
 - **Thumbnails.** See *Thumbnails from Lightroom's previews* above. A

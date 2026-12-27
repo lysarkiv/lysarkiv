@@ -400,6 +400,9 @@ fn the_header_says_thumbnails_are_being_made_until_they_are_done() {
     pump(&mut ui, &library, "every thumbnail", |library| {
         library.background_work().is_empty()
     });
+    // The work can end between the drain and the look above: the next
+    // drain clears the header.
+    pump(&mut ui, &library, "the header", |_| true);
     assert_eq!(work(&ui), "");
 
     installed.shutdown();
@@ -589,6 +592,71 @@ fn include_subfolders_while_a_folder_is_read_wins() {
         !library.reading_folder() && library.is_idle()
     });
     assert_eq!(library.borrow().photos().len(), 1_000);
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Removing photos reads the big folder again, its first photos at once and
+/// the rest in the background. A selection past the first photos waits for
+/// them: it is the same once they are all in, and removing the current
+/// photo makes the next one current.
+#[test]
+fn the_selection_stays_while_a_folder_is_read_again() {
+    use crate::library::remove::RemoveMode;
+    let (mut ui, library, installed, fixture, workspace) = imported("keep", 1_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    pump(&mut ui, &library, "the folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    let ids: Vec<_> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 1_000);
+    library.borrow_mut().select_index(700);
+    let current = |library: &RefCell<LibraryController>| {
+        let library = library.borrow();
+        (
+            library.selected_id().cloned(),
+            library.selected_index(),
+            library.selected_photos().len(),
+        )
+    };
+
+    // A photo before it goes.
+    let held = HeldFolderReads::new();
+    library
+        .borrow_mut()
+        .remove_photos(&ids[10..11], RemoveMode::Catalog)
+        .expect("remove");
+    assert!(library.borrow().reading_folder());
+    assert_eq!(library.borrow().selected_id(), Some(&ids[700]));
+    drop(held);
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    assert_eq!(current(&library), (Some(ids[700].clone()), Some(699), 1));
+
+    // The current photo goes: the next one is current.
+    let held = HeldFolderReads::new();
+    library
+        .borrow_mut()
+        .remove_photos(&ids[700..701], RemoveMode::Catalog)
+        .expect("remove the current photo");
+    assert!(library.borrow().reading_folder());
+    assert_eq!(library.borrow().selected_id(), Some(&ids[701]));
+    drop(held);
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    assert_eq!(current(&library), (Some(ids[701].clone()), Some(699), 1));
 
     installed.shutdown();
     library.borrow_mut().shutdown();

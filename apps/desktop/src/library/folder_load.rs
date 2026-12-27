@@ -4,9 +4,10 @@
 //! second, which the window would otherwise wait for.
 //!
 //! Only the latest read's worker is kept: opening another folder, the same
-//! one again, turning Include Subfolders on or off, or a change to the
-//! catalog (a removal, a relink, its undo) starts a new one or drops the
-//! older one, so its rows can never replace newer ones. A scan's snapshot
+//! one again, turning Include Subfolders on or off, a change to the
+//! catalog (a removal, a relink, its undo) or a finished check starts a
+//! new one or drops the older one, so its rows can never replace newer
+//! ones. A selection waits for the whole list. A scan's snapshot
 //! of the folder, or a check's, is newer than the worker's read and
 //! replaces it too. Rows that change while a full list is on its way (a
 //! thumbnail from Lightroom's preview, a photo indexed) are newer than the
@@ -119,8 +120,9 @@ impl LibraryController {
     }
 
     /// Reads folder source `folder` again (Include Subfolders turned on or
-    /// off, or the catalog changed): the first photos now and the rest
-    /// from a worker, back at the same scroll offset once they are all in.
+    /// off, the catalog changed, or a check finished): the first photos now
+    /// and the rest from a worker, back at the same scroll offset and with
+    /// the same selection once they are all in.
     /// Returns false, with no read pending, when the folder could not be
     /// read.
     pub(super) fn reload_folder_rows(&mut self, folder: &Path) -> bool {
@@ -217,8 +219,9 @@ impl LibraryController {
             Err(error) => {
                 self.stop_noting_newer_rows();
                 eprintln!("library: could not read {}: {error}", load.folder.display());
-                // The first photos stay; the status no longer says more
-                // are coming.
+                // The first photos stay, and the selection settles on
+                // them; the status no longer says more are coming.
+                self.refilter();
                 true
             }
         }
