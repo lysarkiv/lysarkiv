@@ -71,7 +71,9 @@ what is visible, so when zoomed in the session also asks for and draws
 the tiles under it (`viewport_renderer::film::film_reach`), and keeps the
 coarse plane underneath until they are all there. Otherwise the film
 would read black past the visible tiles, and the edges would change with
-the pan. film-gpu renders it on the compositor's own device without it
+the pan. Those margin tiles must fit the GPU cache beside the visible
+ones: when they do not, they come from a coarser level, or the film reads
+its margin from the plane (`develop_pyramid::film_margin`). film-gpu renders it on the compositor's own device without it
 leaving the GPU (#336): a small pass turns the float texture into a
 storage buffer (and counts the pixels no plane covered),
 `FilmGpu::render_window_on_gpu` renders from that buffer into another,
@@ -288,6 +290,9 @@ and CPU compositors against each other with a stand-in film, and
 `a_zoomed_film_reads_its_margin_from_tiles_at_every_pan` zooms to 100 %
 with a stand-in film that reaches past a tile: nothing is uncovered, and
 each visible pixel is the same at three pan positions.
+`a_film_margin_that_fills_the_gpu_cache_never_starves_the_visible_tiles`
+pans a wide 100 % view whose margin does not fit beside the visible
+tiles: every pan settles with all visible tiles drawn and nothing refused.
 `viewport-renderer`'s `a_film_draft_is_cheaper_and_the_settled_frame_is_unchanged`
 checks that a draft renders a quarter of the window and looks close to
 the full frame, that the settled frame after it is byte for byte what a

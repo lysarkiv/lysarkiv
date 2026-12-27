@@ -56,7 +56,7 @@ pub use levels::{
     BinnedLevelSpec, DRAFT_UPSCALE_TOLERANCE, LevelKey, LevelSpec, LevelStorage, Pyramid, Quality,
     SETTLED_UPSCALE_TOLERANCE,
 };
-pub use lru::{ByteLru, LruStats};
+pub use lru::{ByteLru, LruStats, UNPROTECTED};
 pub use mask_tool::{
     BrushSettings, MaskFrame, MaskHit, MaskKind, MaskMarks, MaskPart, MaskRelease, MaskTool, dashes,
 };
@@ -66,6 +66,6 @@ pub use preview::{PreviewImage, frame_preview};
 pub use rect::{LevelRect, RectF};
 pub use tiles::{
     SAMPLE_REACH, TEXEL_BYTES, TILE_CORE, TILE_HALO, TileGeometry, TileGrid, TileId, ViewPlan,
-    plan_view, plan_view_within, visible_tile_bytes,
+    film_margin, plan_view, plan_view_within, tiles_bytes, visible_tile_bytes,
 };
 pub use view::{BoundsEase, MAX_ZOOM, ViewEase, ViewState, ZoomMode, ZoomPreset, ease_out};

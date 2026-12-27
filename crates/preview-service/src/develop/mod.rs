@@ -16,7 +16,7 @@ pub use service::{
     SourceVariant,
 };
 pub use session::{
-    ComposeOutcome, ComposeReport, ComposedFrame, DevelopStats, DevelopView, FrameHistogram,
-    FrameImage, FrameMode, GPU_CACHE_BYTES, PICK_RADIUS_MAX, PICK_RADIUS_MIN, PickError,
-    PumpResult, SETTLE_DELAY, StageKey, StageRuns, WhiteBalancePick,
+    ComposeOutcome, ComposeReport, ComposedFrame, DevelopStats, DevelopView, FilmMargin,
+    FrameHistogram, FrameImage, FrameMode, GPU_CACHE_BYTES, PICK_RADIUS_MAX, PICK_RADIUS_MIN,
+    PickError, PumpResult, SETTLE_DELAY, StageKey, StageRuns, WhiteBalancePick,
 };

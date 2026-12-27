@@ -22,6 +22,9 @@ struct Entry<V> {
     last_use: u64,
 }
 
+/// The rank of an entry any insert may evict ([`ByteLru::insert_ranked`]).
+pub const UNPROTECTED: u8 = u8::MAX;
+
 /// Holds values up to a byte budget, evicting the least recently used.
 ///
 /// Inserting never exceeds the budget: older unprotected entries are evicted
@@ -98,14 +101,37 @@ impl<K: Eq + Hash + Clone, V> ByteLru<K, V> {
         bytes: u64,
         protected: impl Fn(&K) -> bool,
     ) -> Result<Vec<(K, V)>, V> {
+        self.insert_ranked(key, value, bytes, |key| {
+            if protected(key) { 0 } else { UNPROTECTED }
+        })
+    }
+
+    /// [`Self::insert`] with ranks: `rank` says how much each key is
+    /// needed, 0 most. A value may evict entries of a higher rank and
+    /// [`UNPROTECTED`] ones, never those of its own rank or lower (more
+    /// needed). Entries of the highest rank go first, least recently used
+    /// first within a rank. So a visible tile can push out a tile only the
+    /// film's margin reads, but not the other way round.
+    pub fn insert_ranked(
+        &mut self,
+        key: K,
+        value: V,
+        bytes: u64,
+        rank: impl Fn(&K) -> u8,
+    ) -> Result<Vec<(K, V)>, V> {
+        let own = rank(&key);
+        let evictable = |other: &K| {
+            let other = rank(other);
+            other == UNPROTECTED || other > own
+        };
         let replaced = self.entries.get(&key).map_or(0, |entry| entry.bytes);
-        let evictable: u64 = self
+        let room: u64 = self
             .entries
             .iter()
-            .filter(|(other, _)| **other != key && !protected(other))
+            .filter(|(other, _)| **other != key && evictable(other))
             .map(|(_, entry)| entry.bytes)
             .sum();
-        if bytes > self.budget || self.stats.bytes - replaced - evictable + bytes > self.budget {
+        if bytes > self.budget || self.stats.bytes - replaced - room + bytes > self.budget {
             self.stats.refused += 1;
             return Err(value);
         }
@@ -117,10 +143,10 @@ impl<K: Eq + Hash + Clone, V> ByteLru<K, V> {
             let victim = self
                 .entries
                 .iter()
-                .filter(|(key, _)| !protected(key))
-                .min_by_key(|(_, entry)| entry.last_use)
+                .filter(|(key, _)| evictable(key))
+                .max_by_key(|(key, entry)| (rank(key), std::cmp::Reverse(entry.last_use)))
                 .map(|(key, _)| key.clone());
-            // Counted above, so only a `protected` that changes its mind
+            // Counted above, so only a `rank` that changes its mind
             // between calls gets here.
             let Some(victim) = victim else {
                 self.stats.refused += 1;
@@ -226,6 +252,36 @@ mod tests {
         assert!(lru.contains(&1));
         let evicted = lru.insert(4, 4, 60, |_| false).expect("evicts 1");
         assert_eq!(evicted, vec![(1, 1)]);
+    }
+
+    #[test]
+    fn a_ranked_insert_evicts_only_less_needed_entries() {
+        // Ranks: 0 visible, 1 the film's margin, UNPROTECTED the rest.
+        let rank = |key: &u32| match key {
+            1..=9 => 0,
+            10..=19 => 1,
+            _ => UNPROTECTED,
+        };
+        let mut lru = ByteLru::new(100);
+        lru.insert_ranked(1, "visible", 40, rank).expect("fits");
+        lru.insert_ranked(10, "margin", 30, rank).expect("fits");
+        lru.insert_ranked(20, "old", 20, rank).expect("fits");
+        lru.insert_ranked(11, "margin", 10, rank).expect("fits");
+        // A margin tile cannot push out a visible one, nor another margin
+        // tile; only the unprotected entry goes.
+        assert_eq!(lru.insert_ranked(12, "margin", 40, rank), Err("margin"));
+        let evicted = lru.insert_ranked(13, "margin", 20, rank).expect("fits");
+        assert_eq!(evicted, vec![(20, "old")]);
+        // A visible tile pushes out margin tiles, least recently used
+        // first, and never more than it needs.
+        lru.get(&10);
+        let evicted = lru.insert_ranked(2, "visible", 30, rank).expect("fits");
+        assert_eq!(evicted, vec![(11, "margin"), (13, "margin")]);
+        assert_eq!(lru.bytes(), 100);
+        // Visible tiles never push out each other.
+        assert_eq!(lru.insert_ranked(3, "visible", 31, rank), Err("visible"));
+        assert!(lru.contains(&1) && lru.contains(&2) && lru.contains(&10));
+        assert_eq!(lru.stats().refused, 2);
     }
 
     #[test]

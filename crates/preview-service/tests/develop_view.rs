@@ -17,8 +17,8 @@ use image_domain::{
     WhiteBalance,
 };
 use preview_service::develop::{
-    ComposeOutcome, ComposeReport, ComposedFrame, DevelopConfig, DevelopView, FrameMode,
-    GPU_CACHE_BYTES,
+    ComposeOutcome, ComposeReport, ComposedFrame, DevelopConfig, DevelopView, FilmMargin,
+    FrameMode, GPU_CACHE_BYTES,
 };
 use viewport_renderer::{
     ClippingOverlay, ComposeView, DrawPlacement, ReferencePlane, TiledCompositor,
@@ -228,12 +228,25 @@ impl Harness {
     /// [`Self::settle`], or `Err` with the last frame's report once the view
     /// has been settled with nothing pending but tiles missing for `stall`.
     fn settle_or_stall(&mut self, stall: Duration) -> Result<ComposedFrame, ComposeReport> {
+        self.settle_or_stall_seeing(stall, &mut |_| {})
+    }
+
+    /// [`Self::settle_or_stall`], showing `seen` each frame's report.
+    fn settle_or_stall_seeing(
+        &mut self,
+        stall: Duration,
+        seen: &mut dyn FnMut(&ComposeReport),
+    ) -> Result<ComposedFrame, ComposeReport> {
         let started = Instant::now();
         let mut stuck_since: Option<Instant> = None;
         let mut idle = false;
         loop {
             assert!(started.elapsed() < DEADLINE, "settle timed out");
-            match self.compose() {
+            let composed = self.compose();
+            if let Ok(frame) = &composed {
+                seen(&frame.report);
+            }
+            match composed {
                 Ok(frame)
                     if frame.report.quality == Quality::Settled
                         && self.view.stats().pending == 0
@@ -2870,6 +2883,184 @@ fn a_zoomed_film_reads_its_margin_from_tiles_at_every_pan() {
             "a visible pixel changed by {worst} with the pan ({dx}, {dy})"
         );
     }
+}
+
+/// A wide 1:1 view whose film reads far past it, in a GPU cache that holds
+/// the visible tiles but not the film's whole margin beside them, as a 2x
+/// window on a 1080p screen does with a 50 MP photo. The margin used to be
+/// protected like the visible tiles: once it filled the cache a visible
+/// tile was refused twice, never asked for again, and the view stayed a
+/// draft with nothing queued. Now the margin is read from a coarser level
+/// when it does not fit: every pan settles with all visible tiles drawn
+/// and the film's input covered, and nothing is refused.
+#[test]
+fn a_film_margin_that_fills_the_gpu_cache_never_starves_the_visible_tiles() {
+    use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let budget = 224 * 1024 * 1024;
+    let mut harness = Harness::open_on(
+        compositor.clone(),
+        "pentax-k10d-iso100.pef",
+        budget,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    harness.view.set_viewport(2400, 520);
+    install_film_renderer(Some(Arc::new(ReachingFilm { reach: 1400 })));
+    harness.first_frame();
+    let edits = EditParameters::with_process(harness.view.process(), ExposureEv::new(0.0).unwrap())
+        .with_film(Some(image_domain::FilmEdit { key: 7 }));
+    harness.set_edits(edits);
+    harness.view.toggle_at((1200.0, 260.0));
+    let mut coarser_margins = 0;
+    for (step, (dx, dy)) in [
+        (380.0, 110.0),
+        (-380.0, -110.0),
+        (900.0, 300.0),
+        (-450.0, 0.0),
+        (-900.0, -300.0),
+        (0.0, 600.0),
+        (700.0, -200.0),
+        (-1300.0, 0.0),
+        (380.0, -400.0),
+        (1100.0, 300.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A pan and a small correction just after it, as a trackpad gives.
+        harness.view.pan(dx, dy);
+        let _ = harness.compose();
+        harness.view.pan(dx.signum() * 14.0, dy.signum() * 8.0);
+        // Settled with nothing queued is never a draft.
+        let frame = harness
+            .settle_or_stall(Duration::from_secs(3))
+            .unwrap_or_else(|report| {
+                panic!(
+                    "pan {step}: settled with {} of {} visible tiles; {:?}",
+                    report.visible_resident,
+                    report.visible_tiles,
+                    harness.view.stats().gpu
+                )
+            });
+        assert_eq!(frame.report.target, LevelKey::FULL, "pan {step}");
+        let film = compositor.film_stats().expect("a film frame");
+        assert_eq!(film.uncovered, 0, "film input not drawn at pan {step}");
+        match frame.report.film_margin {
+            FilmMargin::Tiles(LevelKey::FULL) => {}
+            FilmMargin::Tiles(_) | FilmMargin::Plane => coarser_margins += 1,
+            FilmMargin::None => panic!("no film margin at pan {step}"),
+        }
+    }
+    // The case under test: the margin did not fit beside the visible tiles
+    // and was read from a coarser level or the plane.
+    assert!(coarser_margins > 0, "the margin always fit at 1:1");
+    // What is protected always fits: a refused tile is how a view starved,
+    // and how far it got depended on the order tiles arrived in.
+    let gpu = harness.view.stats().gpu;
+    assert_eq!(gpu.refused, 0, "{gpu:?}");
+    install_film_renderer(None);
+    harness.view.shutdown();
+}
+
+/// A view planned for more than the GPU cache holds, as a miscounted budget
+/// would: its visible tiles are refused. It used to ask for them again
+/// until a second refusal, then never, and stay a draft. Now each compose
+/// after a refusal plans one level coarser, so the view settles on the
+/// finest level whose tiles fit (the one a right budget plans), never the
+/// plane while a tiled level fits. A value edit (a slider drag) keeps that
+/// level; one that changes the stages kept per tile plans afresh.
+#[test]
+fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let mut harness = Harness::open_on(
+        compositor,
+        "pentax-k10d-iso100.pef",
+        88 * 1024 * 1024,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    // The 1:1 tiles of this view alone need more than the cache holds.
+    harness.view.set_viewport(2400, 1200);
+    harness.first_frame();
+    harness.view.toggle_at((1200.0, 600.0));
+    let fits = harness.settle().report.target;
+    let level_of = |key: LevelKey| match key {
+        LevelKey::Developed(level) => level,
+        other => panic!("not a tiled level: {other:?}"),
+    };
+    assert!(
+        matches!(fits, LevelKey::Developed(level) if level > 0),
+        "1:1 should not fit this cache: {fits:?}"
+    );
+    assert_eq!(harness.view.stats().gpu.refused, 0);
+
+    harness.view.set_planning_budget(Some(u64::MAX));
+    let settled_levels = |harness: &mut Harness, what: &str| {
+        let mut levels: Vec<u32> = Vec::new();
+        let frame = harness
+            .settle_or_stall_seeing(Duration::from_secs(3), &mut |report| {
+                if let (Quality::Settled, LevelKey::Developed(level)) =
+                    (report.quality, report.target)
+                    && levels.last() != Some(&level)
+                {
+                    levels.push(level);
+                }
+            })
+            .unwrap_or_else(|report| panic!("{what}: stuck as a draft: {report:?}"));
+        (frame, levels)
+    };
+    for (step, (dx, dy)) in [(300.0, 90.0), (-600.0, -40.0)].into_iter().enumerate() {
+        harness.view.pan(dx, dy);
+        let (frame, levels) = settled_levels(&mut harness, &format!("pan {step}"));
+        assert_eq!(frame.report.target, fits, "pan {step}");
+        // One level coarser per compose, never skipping one that fits.
+        assert!(
+            levels.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "pan {step}: levels {levels:?}"
+        );
+        if step == 0 {
+            assert_eq!(levels.first(), Some(&0), "pan 0 planned 1:1 first");
+        }
+    }
+    let refused = harness.view.stats().gpu.refused;
+    assert!(refused > 0, "nothing was refused, so nothing fell back");
+
+    // A value edit keeps the level: nothing finer is planned or refused.
+    harness.set_exposure(0.5);
+    let (frame, levels) = settled_levels(&mut harness, "after exposure");
+    assert_eq!(frame.report.target, fits);
+    assert_eq!(levels, [level_of(fits)], "after exposure");
+    assert_eq!(harness.view.stats().gpu.refused, refused);
+
+    // A spot keeps one more plane per tile: planned afresh, refused again,
+    // and settled on a tiled level.
+    let spot = image_domain::Spot {
+        mode: image_domain::SpotMode::Heal,
+        x: 0.5,
+        y: 0.5,
+        source_x: 0.55,
+        source_y: 0.5,
+        radius: 0.01,
+        feather: 0.5,
+        opacity: 1.0,
+    };
+    let process = harness.view.process();
+    harness.set_edits(
+        EditParameters::with_process(process, ExposureEv::new(0.5).unwrap())
+            .with_spots(image_domain::Spots::new(&[spot]).unwrap()),
+    );
+    let (frame, _) = settled_levels(&mut harness, "after a spot");
+    assert!(matches!(frame.report.target, LevelKey::Developed(_)));
+    assert!(harness.view.stats().gpu.refused > refused);
+    harness.view.shutdown();
 }
 
 /// [`ReachingFilm`] that also accepts work on the compositor's GPU path
