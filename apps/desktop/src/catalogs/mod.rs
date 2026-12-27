@@ -398,7 +398,7 @@ pub fn install(
                                     // Only this exit restarts; any other quit just quits.
                                     exec.set(true);
                                     if !crate::test_support::enabled()
-                                        && let Err(error) = slint::quit_event_loop()
+                                        && let Err(error) = crate::quit::exit_event_loop()
                                     {
                                         exec.set(false);
                                         eprintln!("archive switch: {error}");

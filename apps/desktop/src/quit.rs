@@ -107,6 +107,78 @@ fn millis(duration: Duration) -> u128 {
     duration.as_millis()
 }
 
+/// How long [`exit_event_loop`] waits for an open menu to close.
+#[cfg(target_os = "macos")]
+const MENU_WAIT: Duration = Duration::from_secs(2);
+
+/// Ends the event loop, after closing any native menu still on screen
+/// (#516). On macOS 27, stopping the app while a menu is open makes
+/// AppKit free the menu's glass window twice as it tears the menu down,
+/// and the app crashes. An archive switch or a scripted quit can end the
+/// loop while a menu is open, so close it and wait until AppKit has freed
+/// its windows.
+pub fn exit_event_loop() -> Result<(), slint::EventLoopError> {
+    #[cfg(target_os = "macos")]
+    {
+        let open = menu::open_windows();
+        if !open.is_empty() {
+            eprintln!("quit: closing the open menu first");
+            menu::close();
+            quit_when_freed(open, Instant::now());
+            return Ok(());
+        }
+    }
+    slint::quit_event_loop()
+}
+
+#[cfg(target_os = "macos")]
+fn quit_when_freed(windows: Vec<objc2::rc::Weak<objc2_app_kit::NSWindow>>, started: Instant) {
+    slint::Timer::single_shot(Duration::from_millis(20), move || {
+        let freed = windows.iter().all(|window| window.load().is_none());
+        if !freed && started.elapsed() < MENU_WAIT {
+            quit_when_freed(windows, started);
+            return;
+        }
+        eprintln!(
+            "quit: menu {} after {} ms",
+            if freed { "freed" } else { "still kept" },
+            millis(started.elapsed())
+        );
+        if let Err(error) = slint::quit_event_loop() {
+            eprintln!("quit: {error}");
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+mod menu {
+    use objc2::MainThreadMarker;
+    use objc2::rc::Weak;
+    use objc2_app_kit::{NSApplication, NSPopUpMenuWindowLevel, NSWindow};
+
+    /// The windows of the menus on screen (from the menu bar or a context
+    /// menu): AppKit shows menus in windows at the pop-up menu level.
+    pub(super) fn open_windows() -> Vec<Weak<NSWindow>> {
+        let Some(main_thread) = MainThreadMarker::new() else {
+            return Vec::new();
+        };
+        NSApplication::sharedApplication(main_thread)
+            .windows()
+            .iter()
+            .filter(|window| window.isVisible() && window.level() >= NSPopUpMenuWindowLevel)
+            .map(|window| Weak::from_retained(&window))
+            .collect()
+    }
+
+    pub(super) fn close() {
+        if let Some(main_thread) = MainThreadMarker::new()
+            && let Some(menu) = NSApplication::sharedApplication(main_thread).mainMenu()
+        {
+            menu.cancelTrackingWithoutAnimation();
+        }
+    }
+}
+
 /// A slow decode for tests: reading a file that is stuck.
 #[cfg(all(test, unix))]
 pub mod stuck {

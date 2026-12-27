@@ -2323,7 +2323,7 @@ fn quit(app: &AppWindow) {
     if crate::test_support::enabled() {
         return;
     }
-    if let Err(error) = slint::quit_event_loop() {
+    if let Err(error) = crate::quit::exit_event_loop() {
         eprintln!("quit: {error}");
     }
 }

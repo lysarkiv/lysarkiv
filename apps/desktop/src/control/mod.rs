@@ -640,7 +640,7 @@ impl Host {
                 self.library.borrow().trash_idle()?;
                 // Answer first, then quit.
                 slint::Timer::single_shot(Duration::from_millis(100), || {
-                    let _ = slint::quit_event_loop();
+                    let _ = crate::quit::exit_event_loop();
                 });
                 Ok(Answer::Now(json!({})))
             }
