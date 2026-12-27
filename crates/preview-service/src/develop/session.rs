@@ -702,12 +702,14 @@ impl DevelopView {
     /// Steps away from this view without closing it: keeps the decoded
     /// source, the binned planes and the tiles the Fit view needs, drops
     /// every other tile, stage output and the CPU tile cache, and stops
-    /// requesting tiles. A parked neighbour costs its mosaic, its draft
-    /// and at most its Fit tiles.
+    /// requesting tiles. Its last film output stays only while the film
+    /// cache's cap has room for it (#526). A parked neighbour costs its
+    /// mosaic, its draft and at most its Fit tiles.
     pub fn park(&mut self) {
-        // The last film output stays, so stepping back with the same edits
-        // does not run the film again (#526).
-        self.compositor.keep_last_film_only(self.film_scope.id);
+        // The last film output stays while the film cache has room for it,
+        // so stepping back with the same edits does not run the film again
+        // (#526).
+        self.compositor.park_film(self.film_scope.id);
         self.service.park();
         let keep: HashSet<SourceKey> = self.fit_tiles().unwrap_or_default().into_iter().collect();
         self.gpu.retain(|key| match key {

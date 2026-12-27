@@ -48,12 +48,14 @@ complete at Fit and then fades into it (#196).
   shown last: switching back and forth between two photos never reads
   either RAW again, wherever they are in the grid (#526). The photo just
   left always stays; the one before only while parked mosaics fit in
-  640 MiB, which also bounds prefetch. Views of one file share its
+  640 MiB, and it makes room when a neighbour is prefetched, so with large
+  RAWs the next photo is still prefetched. Views of one file share its
   decoded RAW, so two versions of a photo read the file once and
   switching between them only renders the other edits. A neighbour that
   is an open stack's cell is prefetched as that exact version. A parked
-  view keeps its last Film output, so stepping back to a photo with a
-  Film look at Fit does not run the film again.
+  view keeps its last Film output while the film cache's cap has room for
+  it, so stepping back to a photo with a Film look at Fit does not run the
+  film again.
 - **Decode policy.** RAW decode is whole-mosaic and cannot be cancelled,
   so the pool decides on the UI thread (on the 16 ms Develop timer, never
   blocking it) when decodes start. The open photo's decode starts first and

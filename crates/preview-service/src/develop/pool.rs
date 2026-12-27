@@ -65,7 +65,8 @@ pub struct PoolConfig {
     pub neighbours: usize,
     /// Photos shown last that stay parked even when they are not
     /// neighbours (#526). The one just left always stays; older ones only
-    /// while the parked mosaics fit [`Self::mosaic_budget_bytes`].
+    /// while the parked mosaics fit [`Self::mosaic_budget_bytes`], and
+    /// they make room for prefetching a neighbour.
     pub recent: usize,
     /// Retained mosaics of parked views. Prefetch does not start a decode
     /// that would take them past this.
@@ -567,22 +568,6 @@ impl DevelopPool {
         for entry in dropped {
             self.evict(entry);
         }
-        // Older recent photos go first while the parked mosaics are over
-        // budget; the one just left always stays.
-        for left in recent.into_iter().skip(1).rev() {
-            let parked = self.parked.iter().filter_map(|entry| entry.view.as_ref());
-            if mosaic_bytes(parked) <= self.config.mosaic_budget_bytes {
-                break;
-            }
-            if let Some(index) = self
-                .parked
-                .iter()
-                .position(|entry| entry.left == Some(left) && !is_neighbour(entry))
-            {
-                let entry = self.parked.remove(index);
-                self.evict(entry);
-            }
-        }
         // Keep edits current (exposure and the like) for when they show.
         for entry in &mut self.parked {
             if let Some(request) = neighbours.iter().find(|request| entry.matches(request)) {
@@ -590,6 +575,34 @@ impl DevelopPool {
             }
         }
         self.neighbours = neighbours;
+        self.fit_recent(0);
+    }
+
+    /// Drops recent photos that are not neighbours, oldest first, until the
+    /// parked mosaics and `extra` bytes more fit
+    /// [`PoolConfig::mosaic_budget_bytes`]. The photo just left always
+    /// stays. Returns whether they fit.
+    fn fit_recent(&mut self, extra: u64) -> bool {
+        loop {
+            let parked = self.parked.iter().filter_map(|entry| entry.view.as_ref());
+            if mosaic_bytes(parked) + extra <= self.config.mosaic_budget_bytes {
+                return true;
+            }
+            let just_left = self.steps_left;
+            let oldest = self
+                .parked
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.left.is_some_and(|left| left != just_left))
+                .filter(|(_, entry)| !self.neighbours.iter().any(|request| entry.matches(request)))
+                .min_by_key(|(_, entry)| entry.left)
+                .map(|(index, _)| index);
+            let Some(index) = oldest else {
+                return false;
+            };
+            let entry = self.parked.remove(index);
+            self.evict(entry);
+        }
     }
 
     fn evict(&mut self, entry: Entry) {
@@ -931,7 +944,6 @@ impl DevelopPool {
     }
 
     fn start_prefetch(&mut self, request: PhotoRequest) {
-        let retained = mosaic_bytes(self.parked.iter().filter_map(|entry| entry.view.as_ref()));
         // The next mosaic is assumed to be as large as the largest known,
         // unless it shares one already decoded.
         let estimate = if self.decoded(&request.path, &request.edits).is_some() {
@@ -945,7 +957,8 @@ impl DevelopPool {
                 .max()
                 .unwrap_or(0)
         };
-        if retained + estimate > self.config.mosaic_budget_bytes {
+        // Recent photos make room for a neighbour, except the one just left.
+        if !self.fit_recent(estimate) {
             return;
         }
         // A view that cannot even start is not the visible photo's

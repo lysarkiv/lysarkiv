@@ -3459,6 +3459,13 @@ fn a_parked_view_shows_its_film_again_without_running_it() {
     let brighter = harness.settle();
     assert!(runs() > before, "other edits run the film");
     assert_ne!(harness.pixels(&brighter), expected);
+
+    // A parked view's output counts under the cap: on a full cache it goes
+    // (the visible view's last output stays whatever the cap).
+    compositor.set_film_cache_cap(1 << 20);
+    assert!(compositor.film_cache_bytes() > 1 << 20);
+    harness.view.park();
+    assert_eq!(compositor.film_cache_bytes(), 0);
     install_film_renderer(None);
     harness.view.shutdown();
 }

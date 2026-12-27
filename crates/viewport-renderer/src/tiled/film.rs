@@ -905,13 +905,13 @@ impl TiledCompositor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Keeps only one view's last output (a view stepped away from, #526):
-    /// drops its other outputs and stops its film job.
-    pub fn keep_last_film_only(&self, scope: u64) {
+    /// Keeps only one view's last output for a view stepped away from
+    /// (#526), under the film cache cap, and stops its film job.
+    pub fn park_film(&self, scope: u64) {
         self.film_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keep_last(scope);
+            .park(scope);
         self.cancel_film_job(scope);
     }
 

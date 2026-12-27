@@ -207,6 +207,91 @@ fn versions_of_one_file_share_one_raw_read() {
     }
 }
 
+/// Pumps until no decode has run for a while: prefetch has done all the
+/// budget allows.
+fn pump_quiet(pool: &mut DevelopPool) {
+    let deadline = Instant::now() + DEADLINE;
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_millis(300) {
+        assert!(Instant::now() < deadline, "timed out: {:?}", pool.stats());
+        let pumped = pool.pump(Instant::now());
+        assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+        if pool.stats().decoding > 0 {
+            since = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Recent photos make room for the next photo's prefetch (#526): with
+/// mosaics so large that only about two and a half fit the budget,
+/// stepping forward still prefetches the next photo at every step, and
+/// shows it at once.
+#[test]
+fn recent_photos_make_room_for_the_next_prefetch() {
+    let Some(compositor) = compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    // Five files with the same mosaic: copies of one RAW.
+    let dir = std::env::temp_dir().join(format!("pwl526-pool-steps-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).expect("folder");
+    let photos: Vec<PathBuf> = (0..5)
+        .map(|index| {
+            let path = dir.join(format!("photo-{index}.pef"));
+            std::fs::copy(fixture(PHOTOS[0]), &path).expect("copy");
+            path
+        })
+        .collect();
+    let at = |index: usize| PhotoRequest::new(photos[index].clone(), edits(ProcessVersion::LATEST));
+
+    let mut measure = DevelopPool::new(Arc::clone(&compositor), PoolConfig::default());
+    measure.set_viewport(VIEWPORT.0, VIEWPORT.1);
+    measure.show(at(0), Vec::new(), Instant::now());
+    pump_until(&mut measure, has_draft);
+    let mosaic = measure.stats().mosaic_bytes;
+    measure.shutdown();
+
+    let mut pool = DevelopPool::new(
+        compositor,
+        PoolConfig {
+            mosaic_budget_bytes: mosaic * 5 / 2,
+            ..PoolConfig::default()
+        },
+    );
+    pool.set_viewport(VIEWPORT.0, VIEWPORT.1);
+    let mut now = Instant::now();
+    for index in 0..4_usize {
+        now += Duration::from_secs(5);
+        let neighbours = [Some(index + 1), index.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .map(at)
+            .collect();
+        let shown = pool.show(at(index), neighbours, now);
+        if index > 0 {
+            assert_eq!(shown, Shown::Prefetched { draft: true }, "{index}");
+        }
+        pump_until(&mut pool, has_draft);
+        pump_quiet(&mut pool);
+        let process = ProcessVersion::LATEST;
+        assert!(
+            pool.is_prefetched(&photos[index + 1], &edits(process)),
+            "photo {} after {index}: {:?}",
+            index + 1,
+            pool.stats()
+        );
+        assert!(
+            pool.stats().mosaic_bytes <= mosaic * 7 / 2,
+            "{:?}",
+            pool.stats()
+        );
+    }
+    pool.shutdown();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_view_under_another_process_version_is_never_reused() {
     let Some(mut pool) = pool(PoolConfig::default()) else {
