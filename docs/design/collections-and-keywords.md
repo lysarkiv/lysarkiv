@@ -270,7 +270,7 @@ the whole list. With a tree, keywords become archive data:
 
 | Where | How |
 |---|---|
-| **Edit Metadata ▸ Keywords** (Info panel) | As today, comma-separated with completion. Each keyword shows as its own name; hovering shows its path. Typing `Places > Denmark > Copenhagen` assigns that path, creating the missing levels. A bare name that exists once is that keyword; one that exists at several places offers them in the completion ("Georgia — Places", "Georgia — People") and asks if Return is pressed without choosing; a new bare name is created at the top level. Pasted `\|`-separated paths are accepted too |
+| **Edit Metadata ▸ Keywords** (Info panel) | As today, comma-separated with completion. Each keyword shows as its own name; hovering shows its path. Typing `Places > Denmark > Copenhagen` assigns that path, creating the missing levels. A bare name that exists once is that keyword; one that exists at several places offers them in the completion ("Georgia (Places)", "Georgia (People)") and asks if Return is pressed without choosing; a new bare name is created at the top level. Pasted `\|`-separated paths are accepted too |
 | **Add Keywords…** (**Cmd-K**, in the grid, the Loupe and Develop) | A small popup with the same field and completion, empty, adding to the selection (or the current photo) without showing the rest of Edit Metadata. Return adds and closes |
 | **Sidebar KEYWORDS rows** | A checkbox per row shows the selection's assignment: ✓ all, – some, empty none. Clicking it assigns to all, or removes from all |
 | **Context menu** on a keyword row | Assign to Selected Photos, Remove from Selected Photos |

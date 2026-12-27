@@ -29,8 +29,8 @@ side panels.
   process 10"). Beneath it the rows are named for themselves (Amount,
   Midpoint, …); their accessible labels stay full ("Vignetting Correction
   Midpoint"). Lens now starts collapsed, like Transform and Effects, and a
-  collapsed Lens heading names what is changed ("Profile off · Distortion
-  -12 · Vignetting +60"). The crop panel shows Profile corrections on its
+  collapsed Lens heading names what is changed ("Profile off, Distortion
+  -12, Vignetting +60"). The crop panel shows Profile corrections on its
   own row above Distortion too.
 - **Two vignettes, two names.** The lens correction is **Vignetting
   Correction** (under Lens: it fixes the lens, over the whole uncropped

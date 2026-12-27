@@ -61,8 +61,8 @@ removed meanwhile) is shown but not written under the key.
 **Never on the UI thread.** The index is read in the background from
 launch, and a profile's file is read, hashed and parsed in the background
 too: `camera_profiles::try_resolve` (and `try_stage_for`, which the
-Develop view binds with) answers only what is known — resolved, missing
-or pending — and resolves the rest on a worker thread. The view renders
+Develop view binds with) answers only what is known (resolved, missing
+or pending) and resolves the rest on a worker thread. The view renders
 without the profile while it is pending; when the background settles
 (`camera_profiles::settled` moves) the app binds the visible views again
 (the open photo and the compare companion, #57; a parked view binds when

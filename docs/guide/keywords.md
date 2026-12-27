@@ -89,7 +89,7 @@ An **unsupported** file (see
 [Supported cameras and files](../../README.md#supported-cameras-and-files))
 shows the picture it carries, if any, marked **UNSUPPORTED** in the grid.
 It opens read-only in the Loupe and Develop like an offline photo, with
-the chip **Not supported · embedded preview** (or **Not supported · no
+the chip **Not supported, embedded preview** (or **Not supported, no
 preview**); Develop's notice says why it cannot be developed. Culling,
 ratings, labels, keywords and metadata still work; Export leaves it out.
 
@@ -125,7 +125,7 @@ Photos on an external disk or a share stay visible while it is away:
 
 - its policy, one click to change, each choice with what it would cost:
   the disk it takes and, while the volume is connected, about how long
-  making the previews takes (*All: 49 GB · about 3 h*);
+  making the previews takes (*All: 49 GB, about 3 h*);
 - how many of its photos have an offline preview and the disk they take,
   how many are still to make or to update, and how many have only a
   thumbnail;
@@ -167,13 +167,13 @@ in the Loupe, Compare, Survey and Develop, read-only and at Fit, from the
 best that is kept, with a chip saying what shows:
 
 - **Original offline**: the offline preview, with its edits;
-  **Original offline · earlier settings** when the settings changed
+  **Original offline, earlier settings** when the settings changed
   while away (the grid shows ↻ until it is made again);
-- **Lightroom preview · original offline**: the photo's preview from a
+- **Lightroom preview, original offline**: the photo's preview from a
   referenced Lightroom catalog's *Previews.lrdata*;
-- **Thumbnail only · original offline**: only the thumbnail (the grid
+- **Thumbnail only, original offline**: only the thumbnail (the grid
   shows ◌);
-- **No preview · original offline**: nothing is kept.
+- **No preview, original offline**: nothing is kept.
 
 Culling, ratings, labels, keywords and metadata still work. Develop
 shows its controls disabled with a notice, e.g. *The original is on

@@ -69,10 +69,10 @@ and **Develop** buttons switch views; so do the keys.
 
 | Step | What you do | Keys |
 |---|---|---|
-| **Grid** | Open a folder and select photos in the grid. Narrow it with the filter bar. | Arrows, Shift to extend, Cmd-A · Esc keeps one photo |
-| **Cull** (any view) | Pick, reject, rate and label. With **Photo ▸ Auto Advance** the next photo follows. Put photos in the target collection. | **P** pick · **X** reject · **U** unflag · **0**–**5** stars · **6**–**9** labels · **B** collection |
-| **Loupe** | Look at one photo large, with its metadata. Compare two or survey several. | **E**, Space or Enter · **I** info · **C** compare · **N** survey · ← → step |
-| **Develop** | Adjust white balance, light, colour, detail, lens and effects. Crop, straighten and remove dust. | **D** · **R** crop · **Q** spots · **W** white balance · **J** clipping · **Y** before/after |
+| **Grid** | Open a folder and select photos in the grid. Narrow it with the filter bar. | Arrows, Shift to extend, Cmd-A; Esc keeps one photo |
+| **Cull** (any view) | Pick, reject, rate and label. With **Photo ▸ Auto Advance** the next photo follows. Put photos in the target collection. | **P** pick, **X** reject, **U** unflag, **0**–**5** stars, **6**–**9** labels, **B** collection |
+| **Loupe** | Look at one photo large, with its metadata. Compare two or survey several. | **E**, Space or Enter, **I** info, **C** compare, **N** survey, ← → step |
+| **Develop** | Adjust white balance, light, colour, detail, lens and effects. Crop, straighten and remove dust. | **D**, **R** crop, **Q** spots, **W** white balance, **J** clipping, **Y** before/after |
 | **Export** | Write the selection, or the photo in Develop, as JPEGs in the background. | **Shift-Cmd-E** |
 
 **G** or **Esc** returns to the grid. **Z** (and **Space** in the Loupe)

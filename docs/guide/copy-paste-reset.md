@@ -18,7 +18,7 @@ The **Photo** menu contains per-photo and selection edits:
 - **Reset Geometry** returns the crop, aspect, angle, ruler line, guides,
   Transform and Lens to as shot, keeping the quarter turns, flip and every
   other setting.
-- **Update to Current Process** — see
+- **Update to Current Process**: see
   [Process versions](the-develop-panel.md#the-develop-panel).
 - **Black & White** and **Lens Profile Corrections** toggle the photo's
   conversion and profile corrections. **View ▸ Before / After** (**Y**)
