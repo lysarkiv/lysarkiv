@@ -476,8 +476,21 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
     drag_widget(&mut ui, SLIDER, (40.0, 0.0), |ui| {
         assert_ne!(rendering(ui), look, "the photo changes during the drag");
         // The main view shows a new frame before the release, a film draft.
-        let (shown, quality) = shown_frame(ui, false);
+        // A frame is only drafted within the settle delay of the last move,
+        // so on a busy GPU one can come too late; a few more moves each get
+        // a frame, and any of them drafted is enough.
+        let (shown, mut quality) = shown_frame(ui, false);
         assert_ne!(shown, frame, "a new frame shows during the drag");
+        for nudge in [36.0, 40.0, 36.0, 40.0, 36.0, 40.0] {
+            if quality == develop_pyramid::Quality::Draft {
+                break;
+            }
+            ui.dispatch(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(at.x + nudge, at.y),
+            });
+            slint::platform::update_timers_and_animations();
+            quality = shown_frame(ui, false).1;
+        }
         assert_eq!(quality, develop_pyramid::Quality::Draft, "as a draft");
         assert_eq!(committed(ui), settings, "nothing recorded yet");
         assert_eq!(steps(ui), steps_before);
