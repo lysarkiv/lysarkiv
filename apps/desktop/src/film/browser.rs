@@ -123,20 +123,18 @@ fn preview(app: &AppWindow, editor: &Editor, index: i32) {
         end_preview(editor);
         return;
     };
-    let look = super::stock_look(
-        &editor.films.borrow(),
-        editor
-            .edits
-            .borrow()
-            .document()
-            .committed()
-            .adjustments
-            .film
-            .as_ref(),
-        &row.hash,
-    );
+    let current = editor
+        .edits
+        .borrow()
+        .document()
+        .committed()
+        .adjustments
+        .film
+        .clone();
+    let look = super::stock_look(&editor.films.borrow(), current.as_ref(), &row.hash);
     match look {
         Ok(look) => {
+            let look = super::chosen(editor, current.as_ref(), look);
             let change = editor.edits.borrow_mut().preview_film_stock(look);
             editor.apply(Ok(change));
         }

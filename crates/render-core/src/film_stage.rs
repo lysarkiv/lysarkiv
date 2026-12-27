@@ -228,7 +228,12 @@ impl FilmAdapter {
 
     /// The plan for `key`, with preview grain matched to `full_pitch_um`
     /// when `pitch_um` is coarser, from the cache or built.
-    fn plan(&self, key: u64, pitch_um: f64, full_pitch_um: f64) -> Result<Arc<Plan>, String> {
+    pub(crate) fn plan(
+        &self,
+        key: u64,
+        pitch_um: f64,
+        full_pitch_um: f64,
+    ) -> Result<Arc<Plan>, String> {
         let preview_of = (pitch_um > full_pitch_um * 1.0001).then_some(full_pitch_um.to_bits());
         let plan_key = PlanKey {
             look: key,
@@ -361,7 +366,7 @@ fn refused(error: GpuError) -> FilmError {
     }
 }
 
-fn options(pitch_um: f64, seed: u32) -> RenderOptions {
+pub(crate) fn options(pitch_um: f64, seed: u32) -> RenderOptions {
     RenderOptions {
         pixel_pitch_um: pitch_um,
         seed: u64::from(seed),
@@ -525,9 +530,20 @@ impl FilmAdapter {
     }
 }
 
+static INSTALLED: std::sync::RwLock<Option<Arc<FilmAdapter>>> = std::sync::RwLock::new(None);
+
+/// The film stage [`install`] installed, if any.
+pub(crate) fn installed() -> Option<Arc<FilmAdapter>> {
+    INSTALLED
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Makes `adapter` this process's film stage, for the settings' status and
 /// for every render.
 pub fn install(adapter: Arc<FilmAdapter>) {
+    *INSTALLED.write().unwrap_or_else(PoisonError::into_inner) = Some(adapter.clone());
     install_stage(Some(adapter.clone()));
     install_film_renderer(Some(adapter));
 }

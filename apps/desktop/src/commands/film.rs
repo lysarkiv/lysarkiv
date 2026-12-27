@@ -144,13 +144,14 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         }),
     );
     registry.register(
-        CommandSpec::new("develop.film.stock", "Choose Film Stock", "Chooses a stock at its usual paper if installed (positive slide film starts in Scan), keeping the current film settings and table, as its preview in the Film panel shows.")
+        CommandSpec::new("develop.film.stock", "Choose Film Stock", "Chooses a stock at its usual paper if installed (positive slide film starts in Scan), keeping the current film settings and table, as its preview in the Film panel shows. Its Film exposure is matched to the photo's brightness: Camera exposure for a scan, Print exposure for a print.")
             .param(ParamSpec::required("sha256", ParamKind::Text, "Stock SHA-256 from ui.inspect film.stocks.")),
         when(app, editing),
         on_editor(editor, |editor, params| {
             let hash = params.text("sha256").ok_or("Choose a film stock.")?;
             let old = current(editor);
             let look = film::stock_look(&editor.films.borrow(), old.as_ref(), hash)?;
+            let look = film::chosen(editor, old.as_ref(), look);
             change(editor, Some(look), "Choose film stock")
         }),
     );
@@ -158,7 +159,7 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         CommandSpec::new(
             "develop.film.paper",
             "Choose Film Output",
-            "Chooses Print on an installed paper, or Scan.",
+            "Chooses Print on an installed paper, or Scan, and matches the Film exposure to the photo's brightness.",
         )
         .param(ParamSpec::required(
             "sha256",
@@ -169,11 +170,16 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         on_editor(editor, |editor, params| {
             let mut look = current(editor).ok_or("Choose a film stock first.")?;
             let id = params.text("sha256").ok_or("Choose a paper or Scan.")?;
+            let before = look.paper.clone();
             editor
                 .films
                 .borrow()
                 .set_paper(&mut look, (id != "scan").then_some(id))
                 .map_err(|error| error.to_string())?;
+            // Scan and print take their brightness from different controls.
+            if look.paper != before {
+                look = film::matched(editor, look);
+            }
             change(editor, Some(look), "Choose film output")
         }),
     );
@@ -204,7 +210,7 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         CommandSpec::new(
             "develop.film.enable",
             "Toggle Film",
-            "Turns the current film look on or off, keeping its settings.",
+            "Turns the current film look on or off, keeping its settings. Turning it on matches its Film exposure to the photo's brightness.",
         )
         .param(ParamSpec::required(
             "enabled",
@@ -214,9 +220,13 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         when(app, editing),
         on_editor(editor, |editor, params| {
             let mut look = current(editor).ok_or("Choose a film stock first.")?;
+            let was_enabled = look.enabled;
             look.enabled = params
                 .bool("enabled")
                 .ok_or("Choose whether to turn Film on or off.")?;
+            if look.enabled && !was_enabled {
+                look = film::matched(editor, look);
+            }
             let label = if look.enabled {
                 "Turn on Film"
             } else {

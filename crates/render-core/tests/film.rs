@@ -16,8 +16,9 @@ use image_domain::{
     ColourGrading, FilmField, GradeRange, LookLut, Lut3d, LutInput, PointCurve, ToneAdjustments,
     ToneCurves, Vignettes,
 };
+use render_core::film_match::MatchFrame;
 use render_core::film_stage::{FilmAdapter, folder_resolver, install, presets_pin};
-use render_core::{RenderControl, RenderError, RenderRequest, render_with};
+use render_core::{RenderControl, RenderError, RenderRequest, develop_source, render_with};
 use sha2::{Digest, Sha256};
 use viewport_renderer::film::{
     FilmCachePolicy, FilmError, FilmPath, FilmRenderer, FilmRequest, install_film_renderer,
@@ -1483,4 +1484,105 @@ fn film_output_precision() {
     }
     install_film_renderer(None);
     develop_settings::film::install_stage(None);
+}
+
+/// The look `stock` scanned through Arctic 2026, with the pack's presets.
+fn scanned(pack: &Path, stock: &str) -> FilmLook {
+    FilmLook {
+        paper: None,
+        ..look(pack, stock)
+    }
+}
+
+/// The brightness match on the GFX 50R fixture at `exposure_ev`: the
+/// frame, and `look` matched on it.
+fn matched(pack: &Path, look: &FilmLook, exposure_ev: f32) -> (MatchFrame, FilmLook) {
+    installed(FilmAdapter::new(folder_resolver(pack)));
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.light.exposure_ev = exposure_ev;
+    let edits = settings.to_edit_parameters().expect("settings");
+    let control = RenderControl::default();
+    let source = develop_source(&raw(RAWS[2]), edits, &control).expect("source");
+    let frame = MatchFrame::develop(&source, &settings, look, &control).expect("match frame");
+    let matched = frame.matched(look).expect("matched");
+    (frame, matched)
+}
+
+fn stops(a: f64, b: f64) -> f64 {
+    (a / b).log2().abs()
+}
+
+/// A day shot: a slide scan needs about two stops more than the film's
+/// own 0 EV (the photo sits under mid grey, and the film replaces the base
+/// curve's lift), and then reads as bright as the photo. A print matches
+/// with its Print exposure and keeps the Camera exposure.
+#[test]
+fn the_film_matches_the_brightness_of_a_day_shot() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let provia = scanned(&pack, "fujifilm_provia_100f");
+    let (frame, scan) = matched(&pack, &provia, 0.0);
+    assert!((1.7..2.5).contains(&scan.exposure_ev), "{scan:?}");
+    let shown = frame.brightness(&scan, scan.exposure_ev).unwrap();
+    assert!(
+        stops(shown, frame.target()) < 0.05,
+        "{shown} vs {}",
+        frame.target()
+    );
+    assert!(frame.brightness(&provia, 0.0).unwrap() < frame.target() / 4.0);
+
+    let portra = FilmLook {
+        exposure_ev: 0.7,
+        ..look(&pack, "kodak_portra_400")
+    };
+    let (frame, printed) = matched(&pack, &portra, 0.0);
+    assert_eq!(printed.exposure_ev, 0.7);
+    assert!(
+        (-1.0..-0.2).contains(&printed.print_exposure_ev),
+        "{printed:?}"
+    );
+    let shown = frame
+        .brightness(&printed, printed.print_exposure_ev)
+        .unwrap();
+    assert!(stops(shown, frame.target()) < 0.05);
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+}
+
+/// A night shot (the day shot four stops down) stays as dark as it was
+/// shot: the match brings the film to the photo's brightness, not to mid
+/// grey.
+#[test]
+fn a_night_shot_stays_dark() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let (frame, look) = matched(&pack, &scanned(&pack, "fujifilm_provia_100f"), -4.0);
+    assert!(frame.target() < 0.02, "{}", frame.target());
+    let shown = frame.brightness(&look, look.exposure_ev).unwrap();
+    assert!(
+        shown < 0.02 && stops(shown, frame.target()) < 0.1,
+        "{shown}"
+    );
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+}
+
+/// Matching only measures: a look renders exactly as before after a match
+/// on it, with the exposure it holds.
+#[test]
+fn a_match_leaves_renders_of_a_look_unchanged() {
+    let _serial = serial();
+    let Some(pack) = starter() else { return };
+    let look = FilmLook {
+        exposure_ev: 0.5,
+        ..scanned(&pack, "fujifilm_provia_100f")
+    };
+    installed(FilmAdapter::new(folder_resolver(&pack)));
+    let before = export(&raw(RAWS[2]), &look, Some(300));
+    let (_, matched_look) = matched(&pack, &look, 0.0);
+    assert_ne!(matched_look.exposure_ev, look.exposure_ev);
+    let after = export(&raw(RAWS[2]), &look, Some(300));
+    install_film_renderer(None);
+    develop_settings::film::install_stage(None);
+    assert!(before == after);
 }

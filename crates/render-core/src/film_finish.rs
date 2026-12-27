@@ -20,6 +20,37 @@ use viewport_renderer::film::{
 
 use crate::RenderError;
 
+/// The film's input as a render would hand it to the film: scene-linear
+/// pixels after the Light controls, and where they sit on the film.
+#[cfg_attr(not(feature = "film"), allow(dead_code))]
+pub(crate) struct FilmInput {
+    pub input: Vec<f32>,
+    pub width: usize,
+    pub height: usize,
+    pub origin: (usize, usize),
+    pub seed: u32,
+    pub pitch_um: f64,
+    pub full_pitch_um: f64,
+}
+
+thread_local! {
+    /// While set, a render on this thread keeps its film input here and
+    /// skips the film ([`tap_film_input`]).
+    static TAP: std::cell::RefCell<Option<Option<FilmInput>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `render` (on this thread) and returns the input its film stage
+/// was handed, without rendering the film: the film match measures the
+/// film on it itself. `None` when the render had no film.
+#[cfg_attr(not(feature = "film"), allow(dead_code))]
+pub(crate) fn tap_film_input<T>(render: impl FnOnce() -> T) -> (T, Option<FilmInput>) {
+    TAP.with(|tap| *tap.borrow_mut() = Some(None));
+    let result = render();
+    let input = TAP.with(|tap| tap.borrow_mut().take().flatten());
+    (result, input)
+}
+
 /// An export's film: its geometry and the pixels gathered for it.
 pub(crate) struct FilmFinish {
     geometry: FilmGeometry,
@@ -160,13 +191,31 @@ impl FilmFinish {
             .map(Mutex::into_inner)
             .transpose()
             .map_err(|_| RenderError::WorkerPanicked)?;
+        let (width, height) = (self.output.width() as usize, self.output.height() as usize);
+        let tapped = TAP.with(|tap| {
+            let mut tap = tap.borrow_mut();
+            let slot = tap.as_mut()?;
+            let request = self.geometry.request(&input);
+            *slot = Some(FilmInput {
+                input: input.clone(),
+                width: request.width,
+                height: request.height,
+                origin: request.origin,
+                seed: request.seed,
+                pitch_um: request.pitch_um,
+                full_pitch_um: request.full_pitch_um,
+            });
+            Some(())
+        });
+        if tapped.is_some() {
+            return Ok((vec![0; width * height * 3], started.elapsed()));
+        }
         let (film, _) = render_film(self.renderer.as_ref(), None, &self.geometry.request(&input))
             .map_err(|error| RenderError::Film(error.to_string()))?;
         drop(input);
         let lut = lut_after_film(final_pass.lut).and_then(|lut| lut.prepare(final_pass.tone_curve));
         let curves = final_pass.curves.map(|curves| curves.table());
         let grading = final_pass.grading.map(|grading| grading.prepare());
-        let (width, height) = (self.output.width() as usize, self.output.height() as usize);
         let rows = |range: std::ops::Range<usize>| -> Vec<u8> {
             let mut out = Vec::with_capacity(range.len() * width * 3);
             for v in range {

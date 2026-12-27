@@ -270,6 +270,90 @@ pub(crate) fn inspect(editor: &Editor, in_develop: bool) -> Value {
     })
 }
 
+/// `look` with the Film exposure that makes it about as bright as the
+/// photo without film (render-core's `film_match`): Camera exposure for a
+/// scan, Print exposure for a print. Called when Film is turned on, a stock
+/// is chosen or previewed, or the output changes; nothing else matches, so
+/// saved looks, presets and pasted settings keep their exposure. `look`
+/// comes back as it is when the photo or the look cannot be measured.
+pub(crate) fn matched(editor: &Editor, look: FilmLook) -> FilmLook {
+    #[cfg(feature = "film")]
+    {
+        if look.enabled && matches!(editor.films.borrow().status(&look), FilmStatus::Ready) {
+            match matching::matched(editor, &look) {
+                Ok(Some(matched)) => return matched,
+                Ok(None) => {}
+                Err(error) => eprintln!("lysarkiv warning: Film exposure match: {error}"),
+            }
+        }
+    }
+    #[cfg(not(feature = "film"))]
+    let _ = editor;
+    look
+}
+
+#[cfg(feature = "film")]
+mod matching {
+    use std::cell::RefCell;
+    use std::hash::{Hash, Hasher};
+    use std::rc::Rc;
+
+    use develop_settings::film::FilmLook;
+    use render_core::RenderControl;
+    use render_core::film_match::MatchFrame;
+
+    use crate::Editor;
+
+    thread_local! {
+        /// The last photo and settings measured, so previews of one stock
+        /// after another only render the film.
+        static FRAME: RefCell<Option<(u64, Rc<MatchFrame>)>> = const { RefCell::new(None) };
+    }
+
+    /// `look` matched on the open photo at its committed settings; `None`
+    /// before the photo is decoded.
+    pub(super) fn matched(editor: &Editor, look: &FilmLook) -> Result<Option<FilmLook>, String> {
+        let Some(source) = editor.develop.mosaic() else {
+            return Ok(None);
+        };
+        let mut settings = editor.edits.borrow().document().committed().clone();
+        settings.adjustments.film = None;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (std::sync::Arc::as_ptr(&source) as usize).hash(&mut hasher);
+        format!("{settings:?}").hash(&mut hasher);
+        let key = hasher.finish();
+        let cached = FRAME.with(|frame| {
+            frame
+                .borrow()
+                .as_ref()
+                .filter(|(at, _)| *at == key)
+                .map(|(_, frame)| frame.clone())
+        });
+        let frame = match cached {
+            Some(frame) => frame,
+            None => {
+                let frame = Rc::new(
+                    MatchFrame::develop(&source, &settings, look, &RenderControl::default())
+                        .map_err(|error| error.to_string())?,
+                );
+                FRAME.with(|slot| *slot.borrow_mut() = Some((key, frame.clone())));
+                frame
+            }
+        };
+        frame.matched(look).map(Some)
+    }
+}
+
+/// A stock chosen or previewed: `look` ([`stock_look`]) matched
+/// ([`matched`]), unless it is the current look and already on.
+pub(crate) fn chosen(editor: &Editor, current: Option<&FilmLook>, look: FilmLook) -> FilmLook {
+    if current.is_some_and(|current| current.enabled && current.stock.sha256 == look.stock.sha256) {
+        look
+    } else {
+        matched(editor, look)
+    }
+}
+
 pub(crate) fn stock_look(
     store: &FilmStore,
     current: Option<&FilmLook>,

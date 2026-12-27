@@ -444,7 +444,81 @@ fn film_previews_in_the_main_view(starter: &Path) {
     assert_eq!(committed(&ui), settings);
     assert_eq!(rendering(&ui), look);
 
+    film_exposure_matches_the_photo(&mut ui, &pump);
+
     develop_settings::film::install_stage(None);
     viewport_renderer::film::install_film_renderer(None);
     ui.editor.develop.shutdown();
+}
+
+/// Choosing a stock or turning Film on matches the Film exposure to the
+/// photo (the GFX 50R day shot: a slide scan needs about two stops), as
+/// part of the same step; other Film edits keep the exposure they hold.
+/// Pumps the harness until a condition holds.
+type Pump<'a> = &'a dyn Fn(&mut Harness, &str, &dyn Fn(&Harness) -> bool);
+
+fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf");
+    ui.editor
+        .open_photo(&source, develop::Surroundings::default());
+    pump(ui, "the GFX photo to open", &|ui| {
+        ui.editor.develop.render_report().opened
+            && ui.app.get_controls_enabled()
+            && ui.editor.develop.mosaic().is_some()
+    });
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    let film = || {
+        ui.editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .film
+            .clone()
+    };
+    let steps = || ui.editor.edits.borrow().document().history().len();
+    let provia = ui
+        .app
+        .global::<FilmBrowserState>()
+        .get_rows()
+        .iter()
+        .find(|row| row.name == "Fujifilm Provia 100F" && !row.hash.is_empty())
+        .expect("Provia")
+        .hash
+        .to_string();
+    let before = (film(), steps());
+    run("develop.film.stock", json!({"sha256": provia}));
+    let look = film().expect("a film look");
+    assert!(look.paper.is_none(), "Provia is scanned");
+    assert!(
+        (1.5..2.6).contains(&look.exposure_ev),
+        "the matched camera exposure: {}",
+        look.exposure_ev
+    );
+    assert_eq!(steps(), before.1 + 1, "one step with the stock");
+    assert_eq!(
+        ui.editor.edits.borrow().undo_label(),
+        Some("Choose film stock")
+    );
+    run("edit.undo", json!({}));
+    assert_eq!(film(), before.0, "one undo takes back stock and exposure");
+    run("edit.redo", json!({}));
+    assert_eq!(film(), Some(look.clone()));
+
+    // A value the user sets stays through other Film edits.
+    run("develop.film.set", json!({"exposure_ev": 0.5}));
+    let table = look.table.sha256.clone();
+    run("develop.film.table", json!({"sha256": table}));
+    assert_eq!(film().unwrap().exposure_ev, 0.5);
+    // Turning Film off and on again matches again.
+    run("develop.film.enable", json!({"enabled": false}));
+    assert_eq!(film().unwrap().exposure_ev, 0.5);
+    let steps_before = steps();
+    run("develop.film.enable", json!({"enabled": true}));
+    let on = film().unwrap();
+    assert_eq!(on.exposure_ev, look.exposure_ev);
+    assert_eq!(steps(), steps_before + 1);
 }

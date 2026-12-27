@@ -40,6 +40,8 @@
 
 mod film_finish;
 #[cfg(feature = "film")]
+pub mod film_match;
+#[cfg(feature = "film")]
 pub mod film_stage;
 mod geometry;
 mod render;
