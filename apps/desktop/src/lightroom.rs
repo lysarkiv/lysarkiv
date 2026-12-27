@@ -2323,7 +2323,7 @@ fn quit(app: &AppWindow) {
     if crate::test_support::enabled() {
         return;
     }
-    if let Err(error) = slint::quit_event_loop() {
+    if let Err(error) = crate::quit::exit_event_loop(crate::quit::Ending::Quit) {
         eprintln!("quit: {error}");
     }
 }
@@ -2369,6 +2369,9 @@ fn register_quit(
         } else {
             if let Err(error) = crate::about::close() {
                 eprintln!("close About: {error}");
+            }
+            if !crate::test_support::enabled() {
+                crate::quit::quitting();
             }
             slint::CloseRequestResponse::HideWindow
         }

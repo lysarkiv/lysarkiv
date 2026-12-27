@@ -247,7 +247,11 @@ impl Switching {
     /// and the app quits normally.
     pub fn exec_target(&self) -> Option<CatalogLock> {
         let pending = self.take();
-        if self.exec.get() { pending } else { None }
+        if self.exec.get() && !crate::quit::quit_requested() {
+            pending
+        } else {
+            None
+        }
     }
 
     /// Settling finished and the switch has asked the event loop to end.
@@ -398,7 +402,9 @@ pub fn install(
                                     // Only this exit restarts; any other quit just quits.
                                     exec.set(true);
                                     if !crate::test_support::enabled()
-                                        && let Err(error) = slint::quit_event_loop()
+                                        && let Err(error) = crate::quit::exit_event_loop(
+                                            crate::quit::Ending::Switch,
+                                        )
                                     {
                                         exec.set(false);
                                         eprintln!("archive switch: {error}");

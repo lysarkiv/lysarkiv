@@ -83,6 +83,19 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         recent_shot(demo)?;
     }
     switch(demo, "catalog.open", &original)?;
+    // The Escape above doesn't always close a menu opened through System
+    // Events, so this switch often quits with the menu on screen (#516).
+    #[cfg(target_os = "macos")]
+    if native {
+        let log = fs::read_to_string(&demo.app.log)?;
+        if log.contains("quit: closing the open menu first") {
+            eprintln!("catalogs: the switch closed the open menu first");
+            check(
+                log.contains("quit: menu freed"),
+                "the archive switch waits until the open menu is freed",
+            )?;
+        }
+    }
     // Only this step's own temporary catalog is removed, to simulate an
     // unplugged disk. The demo's catalog and the user's files stay intact.
     fs::remove_dir_all(&trip)?;
