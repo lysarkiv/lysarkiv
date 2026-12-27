@@ -339,7 +339,7 @@ impl LibraryController {
             if !refreshed.is_empty()
                 && let Err(error) = self.refresh_sidecar_rows(&refreshed)
             {
-                self.sidecars.status.push_str(&format!(" · {error}"));
+                self.sidecars.status.push_str(&format!("; {error}"));
             }
             self.notice = Some(self.sidecar_status());
             self.info_details = None;
@@ -401,7 +401,7 @@ impl LibraryController {
                 first.name
             ));
         }
-        parts.join(" · ")
+        parts.join("; ")
     }
 
     pub(super) fn publish_sidecars(&self) {

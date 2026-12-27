@@ -385,7 +385,7 @@ export component LightroomDialog inherits Rectangle {
                         text: LightroomState.catalog-name == ""
                             ? (LightroomState.backfill ? "Photos imported from Lightroom before collections and keywords" : "No catalog chosen")
                             : LightroomState.catalog-path == "" ? LightroomState.catalog-name
-                            : (LightroomState.catalog-name + " — " + LightroomState.catalog-path);
+                            : (LightroomState.catalog-name + " (" + LightroomState.catalog-path + ")");
                         color: Palette.muted;
                         font-size: Metrics.font-body;
                         overflow: elide;

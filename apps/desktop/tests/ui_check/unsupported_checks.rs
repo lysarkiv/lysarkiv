@@ -129,7 +129,7 @@ fn unsupported_photos_show_their_preview_read_only() {
     assert!(ui.editor.develop.is_offline(), "read-only, never decoded");
     assert!(view.get_active());
     assert_eq!(view.get_kind(), "preview");
-    assert_eq!(view.get_chip(), "Not supported · embedded preview");
+    assert_eq!(view.get_chip(), "Not supported, embedded preview");
     assert!(widgets::find(&app, "loupe.offline_chip").is_ok());
     // Its thumbnail stands in until the loader reads the picture.
     assert!(app.get_standin_visible());
@@ -167,7 +167,7 @@ fn unsupported_photos_show_their_preview_read_only() {
     ui.render();
     assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&blank));
     assert_eq!(view.get_kind(), "none");
-    assert_eq!(view.get_chip(), "Not supported · no preview");
+    assert_eq!(view.get_chip(), "Not supported, no preview");
 
     // From the grid, only the supported photo is exported.
     run("view.grid", Value::Null).expect("the grid");

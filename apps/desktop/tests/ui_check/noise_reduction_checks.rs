@@ -127,7 +127,7 @@ fn noise_reduction_rows_preview_set_and_undo() {
     assert!(crate::layout::COLLAPSED_BY_DEFAULT.contains(&"noise_reduction"));
     let summary = ui.app.global::<NoiseReductionState>().get_summary();
     assert!(
-        summary.starts_with("Luminance ") && summary.contains(" · Colour "),
+        summary.starts_with("Luminance ") && summary.contains(", Colour "),
         "{summary}"
     );
 

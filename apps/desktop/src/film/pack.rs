@@ -86,7 +86,7 @@ impl Source {
         let mut credit = vec![self.path.clone()];
         credit.push(self.short_credit());
         credit.extend(self.details().map(str::to_owned));
-        credit.join(" — ")
+        credit.join("; ")
     }
 
     pub(super) fn details(&self) -> impl Iterator<Item = &str> {

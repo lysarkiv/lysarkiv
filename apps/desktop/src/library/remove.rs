@@ -850,7 +850,7 @@ impl LibraryController {
                 result: run
                     .skipped
                     .into_iter()
-                    .map(|(path, reason)| format!("Kept {} — {reason}", path.display()))
+                    .map(|(path, reason)| format!("Kept {}: {reason}", path.display()))
                     .chain(
                         run.deleted
                             .into_iter()
@@ -1696,11 +1696,11 @@ impl LibraryController {
                             match (row.has_trash, row.share) {
                                 (Some(true), _) => "Mac Trash available",
                                 (Some(false), true) => {
-                                    "No Mac Trash — Lysarkiv holding folder on this share"
+                                    "No Mac Trash, Lysarkiv holding folder on this share"
                                 }
                                 (Some(false), false) => "No Trash on this volume",
                                 (None, true) => {
-                                    "Mac Trash unconfirmed — Lysarkiv holding folder if unavailable"
+                                    "Mac Trash unconfirmed, Lysarkiv holding folder if unavailable"
                                 }
                                 (None, false) => "Mac Trash availability unconfirmed",
                             }

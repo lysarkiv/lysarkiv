@@ -355,7 +355,7 @@ impl ReferenceView {
 
 fn chip(reference: &Reference) -> String {
     match &reference.provenance.quality {
-        Some(quality) => format!("Lightroom · {quality} preview"),
+        Some(quality) => format!("Lightroom, {quality} preview"),
         None => "Lightroom preview".to_owned(),
     }
 }
@@ -454,7 +454,7 @@ mod tests {
             extract_time: None,
         };
         reference.provenance.quality = Some("standard".to_owned());
-        assert_eq!(chip(&reference), "Lightroom · standard preview");
+        assert_eq!(chip(&reference), "Lightroom, standard preview");
         reference.provenance.quality = None;
         assert_eq!(chip(&reference), "Lightroom preview");
     }

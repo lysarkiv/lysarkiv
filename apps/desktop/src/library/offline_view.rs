@@ -120,7 +120,7 @@ impl OfflineShows {
     pub const fn short(self) -> &'static str {
         match self {
             Self::Preview { stale: false } | Self::Lightroom => "Offline",
-            Self::Preview { stale: true } => "Offline · earlier settings",
+            Self::Preview { stale: true } => "Offline, earlier settings",
             Self::Thumbnail => "Thumbnail only",
             Self::Nothing => "No preview",
         }
@@ -130,10 +130,10 @@ impl OfflineShows {
     pub const fn chip(self) -> &'static str {
         match self {
             Self::Preview { stale: false } => "Original offline",
-            Self::Preview { stale: true } => "Original offline · earlier settings",
-            Self::Lightroom => "Lightroom preview · original offline",
-            Self::Thumbnail => "Thumbnail only · original offline",
-            Self::Nothing => "No preview · original offline",
+            Self::Preview { stale: true } => "Original offline, earlier settings",
+            Self::Lightroom => "Lightroom preview, original offline",
+            Self::Thumbnail => "Thumbnail only, original offline",
+            Self::Nothing => "No preview, original offline",
         }
     }
 }
@@ -143,9 +143,9 @@ impl OfflineShows {
 /// one, and the chip over it.
 fn unsupported_view(photo: &LibraryPhoto) -> (&'static str, &'static str) {
     if photo.thumbnail.is_some() {
-        ("preview", "Not supported · embedded preview")
+        ("preview", "Not supported, embedded preview")
     } else {
-        ("none", "Not supported · no preview")
+        ("none", "Not supported, no preview")
     }
 }
 
@@ -689,7 +689,7 @@ fn volume_kind(volume: &Volume) -> String {
     } else {
         "not connected"
     };
-    format!("{kind} · {state}")
+    format!("{kind}, {state}")
 }
 
 /// "61,200 of 100,412 photos with an offline preview (49 GB)".
@@ -728,7 +728,7 @@ fn detail_line(volume: &VolumePreviewStatus) -> String {
     if parts.is_empty() {
         parts.push("Up to date".to_owned());
     }
-    parts.join(" · ")
+    parts.join(", ")
 }
 
 /// A policy segment's cost: the disk its previews take, and how long the
@@ -743,7 +743,7 @@ fn cost_line(cost: &PolicyCost, budget: u64) -> String {
         PreviewPolicy::Selected | PreviewPolicy::All => {
             let disk = format_bytes(cost.disk_bytes);
             match making_time(cost) {
-                Some(time) => format!("{disk} · {time}"),
+                Some(time) => format!("{disk}, {time}"),
                 None => disk,
             }
         }
@@ -825,7 +825,7 @@ mod tests {
             read_bytes: 25_000_000_000,
         };
         // 900 × 0.3 s + 100 × 2.75 s = 545 s; reading 25 GB takes 250 s.
-        assert_eq!(cost_line(&all, 20_000_000_000), "55 GB · about 10 min");
+        assert_eq!(cost_line(&all, 20_000_000_000), "55 GB, about 10 min");
         let viewed = PolicyCost {
             policy: PreviewPolicy::Viewed,
             ..all
@@ -850,12 +850,9 @@ mod tests {
         );
         assert_eq!(
             OfflineShows::Thumbnail.chip(),
-            "Thumbnail only · original offline"
+            "Thumbnail only, original offline"
         );
-        assert_eq!(
-            OfflineShows::Nothing.chip(),
-            "No preview · original offline"
-        );
+        assert_eq!(OfflineShows::Nothing.chip(), "No preview, original offline");
         assert_eq!(OfflineShows::Lightroom.kind(), "lightroom");
     }
 

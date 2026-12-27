@@ -3656,10 +3656,10 @@ impl LibraryController {
             None => count_label(self.grid.len(), "photo"),
         };
         if !matches!(self.source, Some(Source::Folder(_)) | None) {
-            label = format!("{} · {label}", self.source_name());
+            label = format!("{}, {label}", self.source_name());
         }
         if !self.unfiltered() {
-            label.push_str(" · filtered");
+            label.push_str(", filtered");
         }
         label
     }
@@ -3794,7 +3794,7 @@ impl LibraryController {
             1 => parts.push("1 move to review".to_owned()),
             moves => parts.push(format!("{moves} moves to review")),
         }
-        parts.join(" · ")
+        parts.join(", ")
     }
 
     fn empty_label(&self) -> String {

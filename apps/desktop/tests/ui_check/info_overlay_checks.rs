@@ -292,7 +292,7 @@ fn templates_render_each_formats_values_and_missing_ones_collapse() {
                 info1[1],
                 "Provia/Standard · Fujifilm X-Pro2 — XF50mmF2 R WR"
             );
-            assert_eq!(info2[0], "1/58 s · f/2 · ISO 500 · 50 mm");
+            assert_eq!(info2[0], "1/58 s, f/2, ISO 500, 50 mm");
         } else {
             assert!(facts["film_sim"].is_null(), "{name}: only a RAF has one");
             assert!(!info1[1].starts_with(" ·"));
@@ -380,7 +380,7 @@ fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
     );
     assert_eq!(
         settings["info_overlay"]["info2"],
-        json!(["{camera} · {lens}", "{exposure}", "{rating} {flag}"])
+        json!(["{camera}, {lens}", "{exposure}", "{rating} {flag}"])
     );
 
     // Typing in a field previews at once; Return saves it.

@@ -1736,7 +1736,7 @@ fn develop_details(section: &DevelopSection) -> Vec<String> {
     let mut details: Vec<String> = section
         .not_carried
         .iter()
-        .map(|(line, count)| format!("Not carried: {line} — {}", photos(*count)))
+        .map(|(line, count)| format!("Not carried: {line}: {}", photos(*count)))
         .collect();
     details.extend(section.fields.iter().map(|field| {
         let outcomes: Vec<String> = [

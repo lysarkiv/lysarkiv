@@ -1023,7 +1023,7 @@ impl EditController {
         if !defringe.is_empty() {
             parts.push(format!("Defringe {defringe}"));
         }
-        parts.join(" · ")
+        parts.join(", ")
     }
 
     /// What a collapsed Noise Reduction heading says (#321): the controls
@@ -1036,7 +1036,7 @@ impl EditController {
             .filter(|spec| spec.is_noise_reduction() && !spec.is_default(adjustments))
             .map(|spec| format!("{} {}", spec.label, spec.format(spec.get(adjustments))))
             .collect::<Vec<_>>()
-            .join(" · ")
+            .join(", ")
     }
 
     /// What a collapsed Effects heading says (#189, #265): what is changed
@@ -1065,7 +1065,7 @@ impl EditController {
                 parts.push(part);
             }
         }
-        parts.join(" · ")
+        parts.join(", ")
     }
 
     /// A short description of the live settings that differ from a
@@ -2317,7 +2317,7 @@ mod tests {
         assert_eq!(
             controller.lens_summary(),
             format!(
-                "Distortion {} · Vignetting {}",
+                "Distortion {}, Vignetting {}",
                 view(&controller.controls(), ControlId::DISTORTION.as_str()).display,
                 correction.display
             )
@@ -2414,7 +2414,7 @@ mod tests {
         assert_eq!(group.group_summary, "35");
         assert_eq!(
             controller.effects_summary(),
-            "Post-Crop Vignette -30 · Grain 35"
+            "Post-Crop Vignette -30, Grain 35"
         );
         // The vignette's Detail stays the vignette's.
         let vignette = view(&controller.controls(), ControlId::VIGNETTE.as_str()).clone();

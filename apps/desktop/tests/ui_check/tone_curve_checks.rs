@@ -201,7 +201,7 @@ fn tone_curve_editor_drags_points_regions_and_splits_one_step_each() {
     assert_eq!(state.get_channel(), 1, "a command leaves the shown channel");
     assert_eq!(
         state.get_summary().as_str(),
-        "Parametric · RGB · Red",
+        "Parametric, RGB, Red",
         "{}",
         state.get_summary()
     );

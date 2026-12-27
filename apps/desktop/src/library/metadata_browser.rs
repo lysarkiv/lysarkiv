@@ -651,7 +651,7 @@ impl Browser {
                     |key| {
                         let count = counts.map_or(0, |counts| counts.total);
                         format!(
-                            "{} · All: {} ({})",
+                            "{} (All: {}, {})",
                             field.label(),
                             label(field, key),
                             worker::thousands(count)

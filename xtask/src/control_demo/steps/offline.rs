@@ -488,7 +488,7 @@ fn offline_viewing(client: &mut Client, year: &str, expected: u64) -> Result<(),
     step(client, delta)?;
     let view = settle(client)?["library"]["offline_view"].clone();
     check(
-        view["chip"] == "Thumbnail only · original offline",
+        view["chip"] == "Thumbnail only, original offline",
         &format!("the Loupe says when only the thumbnail is kept ({view})"),
     )?;
 

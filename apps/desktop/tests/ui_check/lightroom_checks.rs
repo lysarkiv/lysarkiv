@@ -425,7 +425,7 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
             .collect()
     };
     assert!(
-        details().contains(&"Not carried: AI masks (never carried: no AI) — 1 photo".to_owned()),
+        details().contains(&"Not carried: AI masks (never carried: no AI): 1 photo".to_owned()),
         "{:#?}",
         details()
     );
@@ -751,7 +751,7 @@ fn lightroom_reference_shows_beside_develop(
     );
     assert_eq!(shown["color_profile"], "AdobeRGB", "{shown}");
     assert_eq!(shown["catalog"], "Synthetic.lrcat");
-    assert_eq!(shown["chip"], "Lightroom · standard preview");
+    assert_eq!(shown["chip"], "Lightroom, standard preview");
     assert!(app.global::<ReferenceState>().get_has_image());
     ui.render();
     let pane = widgets::find(&ui.app, "reference.pane")

@@ -651,7 +651,7 @@ export component MasksPanel inherits VerticalLayout {
             if MaskState.brush.length > 0: VerticalLayout {
                 spacing: 0px;
                 MaskHeading {
-                    text: MaskState.erase ? "BRUSH · ERASE" : "BRUSH";
+                    text: MaskState.erase ? "BRUSH: ERASE" : "BRUSH";
                     accessible-id: "mask.section.brush";
                 }
                 for row in MaskState.brush: ControlLine {
@@ -913,7 +913,7 @@ export component MasksPanel inherits VerticalLayout {
             }
             Rectangle { height: Metrics.space-xs; }
             Text {
-                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nK paints · X erases · - and + size the brush\nI inverts · H hides · O or Option shows the mask · Backspace deletes\nComponents: + adds a range (intersects) or a shape (adds); click a mode to turn it\nPresets: + saves the edits · a click applies one · × twice deletes it · double-click renames";
+                text: "Drag a pin to move, a line or handle to shape, just outside a radial mask to turn it. Shift constrains.\nK paints, X erases, - and + size the brush\nI inverts, H hides, O or Option shows the mask, Backspace deletes\nComponents: + adds a range (intersects) or a shape (adds); click a mode to turn it\nPresets: + saves the edits, a click applies one, × twice deletes it, double-click renames";
                 color: Palette.faint;
                 font-size: Metrics.font-sm;
                 wrap: word-wrap;

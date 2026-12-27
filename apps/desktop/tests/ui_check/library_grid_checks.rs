@@ -480,7 +480,7 @@ pub(super) fn filter_bar_filmstrip_and_filtered_sequence() {
     assert!(tiles[0].current && !tiles[1].current);
     assert_eq!((tiles[0].flag, tiles[0].rating), (-1, 0));
     assert!(tiles[0].dimmed, "rejected photos are dimmed");
-    assert_eq!(strip.get_label(), "1 of 2 · filtered");
+    assert_eq!(strip.get_label(), "1 of 2, filtered");
     assert!(strip.get_content_width() > 2.0 * 56.0);
     ui.snapshot("filter-3-filmstrip");
     // A click on a strip tile opens that photo, as Enter would.
@@ -492,7 +492,7 @@ pub(super) fn filter_bar_filmstrip_and_filtered_sequence() {
     ui.render();
     assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
     assert_eq!(library.borrow().selected_id(), Some(&ids[2]));
-    assert_eq!(strip.get_label(), "2 of 2 · filtered");
+    assert_eq!(strip.get_label(), "2 of 2, filtered");
     assert!(strip_tiles(&ui.app)[1].current);
     // Picking the open photo takes it out of the sequence but keeps it
     // open; Right steps on from where it would sit.
@@ -503,7 +503,7 @@ pub(super) fn filter_bar_filmstrip_and_filtered_sequence() {
     let tiles = strip_tiles(&ui.app);
     assert_eq!(tiles.len(), 1);
     assert!(!tiles[0].current);
-    assert_eq!(strip.get_label(), "1 photo · filtered");
+    assert_eq!(strip.get_label(), "1 photo, filtered");
     ui.press_key(Key::RightArrow);
     assert_eq!(ui.editor.edits.borrow().photo_id(), Some(&ids[2]));
     ui.shortcut(&[Key::Control, Key::Alt], 'z');

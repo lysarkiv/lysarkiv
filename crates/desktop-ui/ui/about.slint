@@ -125,7 +125,7 @@ export component AboutWindow inherits Window {
     property <image> stack: @image-url("../../../docs/img/lysarkiv-stack.svg");
     out property <bool> logo-visible: page == AboutPage.overview && stack.width > 0;
     out property <string> build-label: "Version " + version
-        + (build == "development" ? "  ·  Development build" : "  ·  Commit " + build);
+        + (build == "development" ? " (Development build)" : " (" + build + ")");
     callback dismiss();
     callback app-action(string);
     callback copy-page();

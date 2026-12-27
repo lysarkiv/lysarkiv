@@ -191,7 +191,7 @@ fn publish(app: &AppWindow) -> Result<(), String> {
             let available = bundle::is_available(path);
             CatalogRecent {
                 label: format!(
-                    "{} — {}{}",
+                    "{} ({}){}",
                     path.file_name()
                         .unwrap_or(path.as_os_str())
                         .to_string_lossy(),
@@ -199,7 +199,7 @@ fn publish(app: &AppWindow) -> Result<(), String> {
                     if available {
                         ""
                     } else {
-                        " (missing — disk disconnected?)"
+                        " (missing, disk disconnected?)"
                     }
                 )
                 .into(),

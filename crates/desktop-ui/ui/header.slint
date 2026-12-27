@@ -96,8 +96,8 @@ export component AppHeader inherits Rectangle {
             horizontal-stretch: root.library-grid ? 0 : 1;
             text: root.surveying ? SurveyState.label
                 : LibraryState.active ? ""
-                : root.comparing ? "Compare  ·  " + CompareState.select-name + "  ·  " + CompareState.candidate-name
-                : root.file-name + (!root.in-loupe && root.version-name != "" ? "  ·  " + root.version-name : "");
+                : root.comparing ? "Compare: " + CompareState.select-name + " and " + CompareState.candidate-name
+                : root.file-name + (!root.in-loupe && root.version-name != "" ? " (" + root.version-name + ")" : "");
             accessible-description: LibraryState.active || root.comparing ? "" : root.file-path;
             color: Palette.text;
             font-size: Metrics.font-body;

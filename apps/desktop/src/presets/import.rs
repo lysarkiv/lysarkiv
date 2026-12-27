@@ -427,7 +427,7 @@ fn counted(count: usize, one: &str, many: &str) -> String {
 fn preset_row(item: &Planned, open: bool) -> PresetImportRow {
     let (status, mut detail) = match &item.action {
         Action::Import => ("import", String::new()),
-        Action::Rename { from } => ("import", format!("as “{}”, not “{from}” · ", item.name)),
+        Action::Rename { from } => ("import", format!("as “{}”, not “{from}”; ", item.name)),
         Action::AlreadyImported => ("already imported", String::new()),
         Action::Empty => ("nothing to import", String::new()),
         Action::ProfileSkipped => ("skipped by profile choice", String::new()),
@@ -445,7 +445,7 @@ fn preset_row(item: &Planned, open: bool) -> PresetImportRow {
         .filter(|(count, _)| *count > 0)
         .map(|(count, kind)| format!("{count} {kind}"))
         .collect();
-        detail.push_str(&parts.join(" · "));
+        detail.push_str(&parts.join(", "));
     }
     PresetImportRow {
         kind: "preset".into(),

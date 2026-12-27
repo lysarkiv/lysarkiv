@@ -1058,7 +1058,7 @@ export component AppWindow inherits Window {
                                         accessible-id: CompareState.active ? "compare.select" : "develop.viewport";
                                         highlighted: CompareState.active && CompareState.active-pane == 0;
                                         info-overlay: !CompareState.active && !SurveyState.active;
-                                        caption: (SettingsSync.showing-before ? (CompareState.active ? "Before · " : "Before") : "")
+                                        caption: (SettingsSync.showing-before ? (CompareState.active ? "Before: " : "Before") : "")
                                             + (CompareState.active ? CompareState.select-name : "");
                                         texture <=> root.viewport-texture;
                                         frame-width: root.viewport-frame-width;
