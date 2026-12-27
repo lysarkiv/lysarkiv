@@ -105,21 +105,23 @@ fn main() {
         // `--size WxH` (default 4476x2984), `--pitch UM` (default: the
         // frame's own on 35 mm, else a window of a bigger frame) and
         // `--strength G` (camera diffusion grade; default the look's).
+        // `--photo WxH --view WxH` renders a view at 1:1 instead, as the
+        // Develop view does: the view in the middle of the photo, in a
+        // window that adds the plan's margin, cut to the photo.
         let arg = |name: &str| {
             let args: Vec<String> = std::env::args().collect();
             args.iter()
                 .position(|a| a == name)
                 .and_then(|i| args.get(i + 1).cloned())
         };
-        let (w, h) = arg("--size").map_or((4476, 2984), |s| {
-            let (w, h) = s.split_once('x').expect("--size WxH");
-            (w.parse().expect("width"), h.parse().expect("height"))
-        });
-        let img = image(w, h);
-        let opts = RenderOptions {
-            pixel_pitch_um: arg("--pitch")
-                .map_or(pixel_pitch_um(w, h, 35.0), |p| p.parse().expect("pitch")),
-            seed: 1,
+        let size = |name: &str| {
+            arg(name).map(|s| {
+                let (w, h) = s.split_once('x').expect("WxH");
+                (
+                    w.parse::<usize>().expect("width"),
+                    h.parse::<usize>().expect("height"),
+                )
+            })
         };
         let (name, plan) = plans.last().unwrap();
         let (name, plan) = match arg("--strength") {
@@ -133,22 +135,58 @@ fn main() {
             }
             None => (name.to_string(), plan.clone()),
         };
+        let (w, h, region, opts) = match (size("--photo"), size("--view")) {
+            (Some((pw, ph)), Some((vw, vh))) => {
+                let pitch = pixel_pitch_um(pw, ph, 35.0);
+                let m = plan.margin(pitch);
+                let (w, h) = ((vw + 2 * m).min(pw), (vh + 2 * m).min(ph));
+                let region = Region {
+                    x: (w - vw) / 2,
+                    y: (h - vh) / 2,
+                    width: vw,
+                    height: vh,
+                };
+                println!("{pw}x{ph} photo at 1:1, {vw}x{vh} view, margin {m} px");
+                let opts = RenderOptions {
+                    pixel_pitch_um: pitch,
+                    seed: 1,
+                };
+                (w, h, region, opts)
+            }
+            _ => {
+                let (w, h) = size("--size").unwrap_or((4476, 2984));
+                let opts = RenderOptions {
+                    pixel_pitch_um: arg("--pitch")
+                        .map_or(pixel_pitch_um(w, h, 35.0), |p| p.parse().expect("pitch")),
+                    seed: 1,
+                };
+                let region = Region {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                };
+                (w, h, region, opts)
+            }
+        };
+        let img = image(w, h);
         gpu.set_plan(&plan).expect("look");
-        gpu.render(&img, w, h, &opts).unwrap();
+        gpu.render_region(&img, w, h, region, &opts).unwrap();
         let mut whole = Vec::new();
         for _ in 0..3 {
-            gpu.render(&img, w, h, &opts).unwrap();
+            gpu.render_region(&img, w, h, region, &opts).unwrap();
             whole.push(gpu.stats().gpu);
         }
         println!(
-            "{w}x{h} {name}, pitch {:.2} µm: GPU {:.1} ms (best of 3, not profiled)",
+            "{w}x{h} {name}, pitch {:.2} µm: GPU {:.1} ms (best of 3, not profiled, {} tile(s))",
             opts.pixel_pitch_um,
-            ms(*whole.iter().min().unwrap())
+            ms(*whole.iter().min().unwrap()),
+            gpu.stats().tiles
         );
         gpu.profiling = true;
         let mut runs = Vec::new();
         for _ in 0..3 {
-            gpu.render(&img, w, h, &opts).unwrap();
+            gpu.render_region(&img, w, h, region, &opts).unwrap();
             runs.push(gpu.profile().to_vec());
         }
         gpu.profiling = false;
