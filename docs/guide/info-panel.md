@@ -44,7 +44,7 @@ aperture, ISO and focal length), `{dimensions}`, `{rating}` (stars),
 simulation) and `{process}` (the photo's process version); **Tokens…**
 lists them all. The values are
 the Info panel's. A token the photo has no value for drops out with the
-separator before it (`{camera} · {lens}` is just the camera without a
+separator before it (`{camera}, {lens}` is just the camera without a
 lens), text before a line's first token goes with that token, and a line
 with nothing to show leaves no gap. Press Return or leave the field to save.
 An empty field says **No line** when you aren't editing it. The defaults are:
@@ -52,7 +52,7 @@ An empty field says **No line** when you aren't editing it. The defaults are:
 | Set | Line 1 | Line 2 | Line 3 |
 |---|---|---|---|
 | **Info 1** | `{filename}` | `{date} {time}` | `{dimensions}` |
-| **Info 2** | `{camera} · {lens}` | `{exposure}` | `{rating} {flag}` |
+| **Info 2** | `{camera}, {lens}` | `{exposure}` | `{rating} {flag}` |
 
 ### Editing metadata
 

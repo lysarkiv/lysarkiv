@@ -218,7 +218,11 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
     }
     settle(&mut ui, &library);
     assert!(column(&ui, "size").collapsed);
-    assert!(column(&ui, "size").header.contains("(All: 6000 × 4000, 2)"));
+    assert!(
+        column(&ui, "size")
+            .header
+            .contains("(All: 6000 × 4000; 2 photos)")
+    );
     browser.invoke_expand_year("2025".into());
     assert!(counts(&ui, "date_taken").contains(&("January".into(), "1".into())));
     browser.invoke_pick("date_taken".into(), "2025".into(), false, false);
