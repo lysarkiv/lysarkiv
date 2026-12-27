@@ -9,6 +9,10 @@
 //!   render in flight, so only the last of a burst of edits is rendered;
 //! - jobs wait out a debounce (`not_before`), so a run of commits (nudging
 //!   a slider with the keyboard, mashing undo) renders once;
+//! - while embedded thumbnails are being made (a scan or an import
+//!   indexing, or missing ones made again), only the photos whose
+//!   settings just changed and the one open in Develop render: every tile
+//!   shows its embedded thumbnail first ([`DevelopedRenderer::set_held`]);
 //! - photos on screen go first, newest first, at the user-initiated QoS
 //!   class (the user is waiting for them); jobs only asked for because a
 //!   cell showed them are dropped once it scrolls away, while photos whose
@@ -45,6 +49,9 @@ use super::thumbnails::Notify;
 const RENDER_THREADS: usize = 2;
 /// Trims the developed cache to its budget after this many writes.
 const TRIM_EVERY: usize = 64;
+
+/// The longest developed looks wait for embedded thumbnails at a time.
+pub(super) const HOLD_LIMIT: Duration = Duration::from_secs(10);
 
 /// One photo's developed thumbnail to make.
 #[derive(Clone, Debug)]
@@ -107,6 +114,9 @@ struct Queue {
     visible: HashSet<PhotoId>,
     sequence: u64,
     writes: usize,
+    /// Until when jobs that are not eager and carry no mosaic are held
+    /// back.
+    held: Option<Instant>,
     closed: bool,
 }
 
@@ -188,11 +198,15 @@ impl Queue {
         if self.closed {
             return Next::Closed;
         }
+        let held = self.held.filter(|until| now < *until);
+        let ready = |pending: &&Pending| {
+            held.is_none() || pending.job.eager || pending.job.mosaic.is_some()
+        };
         let due = self
             .pending
             .iter()
             .enumerate()
-            .filter(|(_, pending)| pending.job.not_before <= now)
+            .filter(|(_, pending)| ready(pending) && pending.job.not_before <= now)
             .max_by_key(|(_, pending)| {
                 (self.visible.contains(&pending.job.photo), pending.sequence)
             })
@@ -212,9 +226,17 @@ impl Queue {
         let wait = self
             .pending
             .iter()
+            .filter(ready)
             .map(|pending| pending.job.not_before.saturating_duration_since(now))
             .min();
-        Next::Wait(wait)
+        // Held jobs wake the worker when the hold runs out.
+        let release = held
+            .filter(|_| self.pending.len() > self.pending.iter().filter(ready).count())
+            .map(|until| until.saturating_duration_since(now));
+        Next::Wait(match (wait, release) {
+            (Some(wait), Some(release)) => Some(wait.min(release)),
+            (wait, release) => wait.or(release),
+        })
     }
 
     fn finish(&mut self, key: &str, version: Option<&VersionId>) {
@@ -363,6 +385,35 @@ impl DevelopedRenderer {
         if changed {
             self.shared.ready.notify_all();
         }
+    }
+
+    /// Holds back the renders of photos whose settings did not just
+    /// change, other than the one open in Develop, while `held`: embedded
+    /// thumbnails are being made, and go first. A hold lasts at most
+    /// [`HOLD_LIMIT`], so a slow or stuck read never keeps the developed
+    /// looks back for long.
+    pub fn set_held(&self, held: bool) {
+        let released = {
+            let mut queue = self.queue();
+            let released = queue.held.is_some() && !held;
+            if !held {
+                queue.held = None;
+            } else if queue.held.is_none() {
+                queue.held = Some(Instant::now() + HOLD_LIMIT);
+            }
+            released
+        };
+        if released {
+            self.shared.ready.notify_all();
+        }
+    }
+
+    /// Whether renders are held back now ([`Self::set_held`]).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_held(&self) -> bool {
+        self.queue()
+            .held
+            .is_some_and(|until| Instant::now() < until)
     }
 
     pub fn try_result(&self) -> Option<Rendered> {
@@ -628,6 +679,27 @@ mod tests {
             Next::Job(job, ..) => job.key,
             _ => panic!("expected a job"),
         }
+    }
+
+    /// While embedded thumbnails are being made, only the photos whose
+    /// settings just changed render; the others wait to be released.
+    #[test]
+    fn held_renders_wait_for_the_embedded_thumbnails_but_edits_do_not() {
+        let now = Instant::now();
+        let mut queue = Queue::default();
+        queue.set_visible(["a"].map(PhotoId::from_catalog).into());
+        queue.submit(job("a", "a1", false, now));
+        queue.submit(job("b", "b1", true, now));
+        queue.held = Some(now + HOLD_LIMIT);
+        assert_eq!(key_of(queue.next(now)), "b1", "an edit is not held");
+        assert!(
+            matches!(queue.next(now), Next::Wait(Some(wait)) if wait == HOLD_LIMIT),
+            "held, until the hold runs out"
+        );
+        assert_eq!(key_of(queue.next(now + HOLD_LIMIT)), "a1", "a hold ends");
+        queue.submit(job("c", "c1", false, now));
+        queue.held = None;
+        assert_eq!(key_of(queue.next(now)), "c1");
     }
 
     #[test]

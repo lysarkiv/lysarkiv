@@ -5,11 +5,22 @@
 ![The grid](../img/library.jpg)
 
 Lysarkiv indexes the folder in the background and shows a thumbnail
-grid as thumbnails arrive: first the RAW files' embedded previews, then
-thumbnails developed with each photo's settings, cropped and rotated like
-the developed photo. A file with no embedded preview that the app can
+grid as thumbnails arrive: first the RAW files' embedded previews, for
+every photo being indexed or imported, then thumbnails developed with each
+photo's settings, cropped and rotated like the developed photo. (A photo
+you are editing does not wait, and no thumbnail waits more than ten
+seconds.) A file with no embedded preview that the app can
 develop, such as an iPhone ProRAW DNG or a film scanner's DNG, shows
 **Developing…** and then a thumbnail developed with the default settings.
+Thumbnails are kept in a cache that macOS may empty at any time. A
+thumbnail that has gone is read again from the photo's file, without a
+folder scan: the ones on screen first, then the rest of what the grid
+shows. This needs the photo's drive or share to be connected; if it is
+away, the thumbnail is read once it is back. A thumbnail taken from
+Lightroom's previews is replaced by the file's own embedded preview. It is
+not made again for a file with no embedded preview, or for a photo never
+yet read from its own file (imported from Lightroom while its drive was
+away): a folder scan reads that one once the drive is back.
 While its drive or share is away it keeps the last thumbnail it showed,
 even if its settings change meanwhile.
 A RAF shot at an in-camera aspect such as 1:1 shows that crop until it is

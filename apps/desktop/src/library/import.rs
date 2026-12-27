@@ -498,6 +498,13 @@ pub(super) struct Importing {
 }
 
 impl Importing {
+    /// Whether the running import has photos still to index.
+    pub(super) fn indexing(&self) -> bool {
+        self.run
+            .as_ref()
+            .is_some_and(|run| !run.stopped && run.progress.indexed < run.progress.queued)
+    }
+
     pub(super) fn new(app: &crate::AppWindow, mounts: &dyn MountSource) -> Self {
         let (sender, receiver) = mpsc::channel();
         let tiles = Rc::new(VecModel::default());
