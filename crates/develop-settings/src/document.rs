@@ -200,6 +200,12 @@ impl EditDocument {
         self.commit(label)
     }
 
+    /// Replaces the live film recipe (a Film slider drag) without recording
+    /// history; [`Self::commit`] or [`Self::set_film`] records it.
+    pub fn preview_film(&mut self, film: Option<crate::film::FilmLook>) {
+        self.live.adjustments.film = film;
+    }
+
     /// Chooses the camera profile (#254), or none, as one committed step
     /// labelled `label`. Returns `false` when nothing changed.
     pub fn set_profile(&mut self, profile: ProfileAdjustments, label: impl Into<String>) -> bool {

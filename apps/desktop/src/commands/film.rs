@@ -227,7 +227,12 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
             let (id, min, max) = FilmLook::RANGES[control.range];
             spec.param(ParamSpec::optional(id, ParamKind::Number { min: min.into(), max: max.into() }, control.label))
         },
-    );
+    )
+    .param(ParamSpec::optional(
+        "live",
+        ParamKind::Bool,
+        "Shows the values on the photo without an undo step, as while dragging a slider. The next call without it records the step.",
+    ));
     registry.register(
         spec,
         when(app, editing),
@@ -240,6 +245,13 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
                     }
                     *(control.value)(&mut look) = value as f32;
                 }
+            }
+            if params.bool("live").unwrap_or(false) {
+                let look = look.sanitized().map_err(|error| error.to_string())?;
+                editor.finish_crop();
+                let change = editor.edits.borrow_mut().preview_film(Some(look));
+                editor.apply(Ok(change));
+                return Ok(());
             }
             change(editor, Some(look), "Adjust Film")
         }),

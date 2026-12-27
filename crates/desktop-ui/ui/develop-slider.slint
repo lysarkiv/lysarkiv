@@ -77,6 +77,8 @@ export component DevelopSlider inherits Rectangle {
     property <float> pressed-value;
     property <length> drag-x;
     property <bool> fine-drag: false;
+    // A left-button drag is under way, so its end is released once.
+    property <bool> dragging: false;
     property <bool> previewing: false;
     property <bool> hint-due: false;
     // A band's hue track: its neighbour on the left, itself, its
@@ -284,6 +286,7 @@ export component DevelopSlider inherits Rectangle {
             mouse-cursor: ew-resize;
             pointer-event(event) => {
                 if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                    root.dragging = true;
                     root.keyboard-focus = false;
                     root.drag-x = self.pressed-x;
                     root.pressed-value = root.value;
@@ -295,13 +298,15 @@ export component DevelopSlider inherits Rectangle {
                     root.set-fine-drag(event.modifiers.shift);
                     root.hold-preview(event.modifiers.alt);
                 }
-                if event.button == PointerEventButton.left && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                // A cancel (the pointer grab lost, as on Cmd-Tab) comes with
+                // no button: it ends a drag like letting go, so what the drag
+                // shows is recorded.
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) || event.kind == PointerEventKind.cancel {
                     root.hold-preview(false);
-                    root.released();
-                }
-                // A cancel (the pointer grab lost) ends the preview too.
-                if event.kind == PointerEventKind.cancel {
-                    root.hold-preview(false);
+                    if root.dragging {
+                        root.dragging = false;
+                        root.released();
+                    }
                 }
             }
             moved => {

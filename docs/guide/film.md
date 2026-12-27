@@ -22,6 +22,9 @@ or scan it. Film files aren't bundled with the app.
    filters. More print exposure gives a darker print, as in a darkroom.
    The filters are measured from neutral in Kodak CC units.
    Diffusion softens detail and adds a glow around bright areas.
+   The photo updates as you drag a slider, first as a quick draft and then
+   in full once you stop. Each drag is one undo step. The previews wait until
+   you stop.
 
 Use the switch on the Film heading to turn the look off without clearing
 it. Like other Develop sections, you can move Film or hide it from the

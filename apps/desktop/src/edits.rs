@@ -1231,6 +1231,25 @@ impl EditController {
         self.record(|document| document.set_film(film, label))
     }
 
+    /// Live, unrecorded film recipe from a Film slider still being
+    /// dragged; [`Self::set_film`] records the value it ends on.
+    pub(crate) fn preview_film(
+        &mut self,
+        film: Option<develop_settings::film::FilmLook>,
+    ) -> Change {
+        if self.edits_paused() {
+            return self.refuse_import_edit();
+        }
+        let before = self.document.live().clone();
+        self.drop_preset_preview();
+        self.document.preview_film(film);
+        if *self.document.live() == before {
+            Change::None
+        } else {
+            Change::Preview
+        }
+    }
+
     /// The camera profile (#254); default for none.
     pub fn profile(&self) -> &develop_settings::ProfileAdjustments {
         &self.document.live().adjustments.profile

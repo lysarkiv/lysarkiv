@@ -948,6 +948,11 @@ impl DevelopController {
         }
     }
 
+    /// The edits last given to render, live input included.
+    pub fn edits(&self) -> EditParameters {
+        self.edits.get()
+    }
+
     pub fn set_edits(&self, edits: EditParameters, summary: String) {
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
