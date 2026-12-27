@@ -34,7 +34,7 @@ or scan it. Film files aren't bundled with the app.
    The photo updates as you drag a slider, first as a quick draft and then
    in full once you stop. Each drag is one undo step.
 
-Use the switch on the Film heading to turn the look off without clearing
+After you choose a stock, use the switch on the Film heading to turn the look off without clearing
 it. Like other Develop sections, you can move Film or hide it from the
 panel layout menu without changing the look. If a pack goes missing, the
 photo shows without the film look and keeps the recipe. Reinstalling the

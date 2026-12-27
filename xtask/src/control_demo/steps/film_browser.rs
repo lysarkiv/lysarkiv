@@ -36,6 +36,15 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     fs::copy(source, &zip)?;
     client.execute("film.pack.install", json!({"path": zip}))?;
     client.execute("develop.panel.move", json!({"section": "film", "to": 0}))?;
+    if demo.only {
+        client.execute("develop.panel.move", json!({"section": "light", "to": 1}))?;
+        client.execute("develop.section", json!({"section": "film", "expanded": false}))?;
+        client.execute("develop.section", json!({"section": "light", "expanded": false}))?;
+        client.execute("appearance.theme", json!({"name": "graphite"}))?;
+        show_panel_row(client, "develop.section.film")?;
+        let shot = client.screenshot("film-no-stock")?;
+        check(shot["inspect"]["film"]["look"].is_null(), "no film stock is picked")?;
+    }
     client.execute("develop.section", json!({"section": "film", "expanded": true}))?;
     let inspect = client.call("ui.inspect", json!({}))?;
     let film = &inspect["film"];

@@ -78,12 +78,9 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
     assert_eq!(app.get_sections().row_data(0).unwrap().heading_id, "film");
     let heading = scroll_panel_to(&mut ui, "develop.section.film");
     assert_eq!(heading.label.as_deref(), Some("FILM"));
-    assert!(!widget_checked(&ui, "develop.switch.film"));
-    assert_eq!(
-        crate::control::widgets::find(&app, "develop.switch.film")
-            .unwrap()
-            .to_json()["enabled"],
-        false
+    assert!(
+        crate::control::widgets::find(&app, "develop.switch.film").is_err(),
+        "Film has no switch before a stock is picked"
     );
     click_widget(&mut ui, "develop.section.film");
     click_widget(
@@ -159,6 +156,7 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
     let off = committed();
     assert!(!off.adjustments.film.unwrap().enabled);
     assert!(!film.get_enabled());
+    assert!(!widget_checked(&ui, "develop.switch.film"));
     run("edit.undo", json!({}));
     assert_eq!(committed(), settings);
 
