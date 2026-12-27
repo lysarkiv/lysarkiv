@@ -25,6 +25,7 @@ const PANEL_PRESETS_HEIGHT: &str = "develop.panel.presets_height";
 const FILM_HEIGHT: &str = "develop.panel.film_height";
 const FILM_SORT: &str = "develop.film.sort";
 const FILM_FAVOURITES: &str = "develop.film.favourites";
+const FILM_MATCH: &str = "develop.film.match";
 const AUTO_ADD_FOLDERS: &str = "folders.auto_add";
 const METADATA_BROWSER: &str = "library.metadata";
 const ADOBE_PROFILE_FOLDERS: &str = "profiles.adobe_folders";
@@ -81,6 +82,7 @@ fn known_key(key: &str) -> bool {
             | FILM_HEIGHT
             | FILM_SORT
             | FILM_FAVOURITES
+            | FILM_MATCH
             | AUTO_ADD_FOLDERS
             | METADATA_BROWSER
             | ADOBE_PROFILE_FOLDERS
@@ -116,6 +118,9 @@ struct Preferences {
     film_height: u16,
     film_sort_by_name: bool,
     film_favourites: BTreeSet<String>,
+    /// Choosing a film or turning Film on matches its exposure to the
+    /// photo; off, the exposure stays as it is.
+    film_match: bool,
     /// Opening an added folder in FOLDERS catalogues its new photos
     /// (#399); off, only Import and Sync Folder… do.
     auto_add_folders: bool,
@@ -142,6 +147,7 @@ impl Default for Preferences {
             film_height: 0,
             film_sort_by_name: false,
             film_favourites: BTreeSet::new(),
+            film_match: true,
             auto_add_folders: false,
             metadata_browser: metadata_browser::Options::default(),
             adobe_profile_folders: false,
@@ -267,6 +273,12 @@ impl Preferences {
                         prefs.preserved.push(line.to_owned());
                     }
                 },
+                (FILM_MATCH, "on") => prefs.film_match = true,
+                (FILM_MATCH, "off") => prefs.film_match = false,
+                (FILM_MATCH, _) => {
+                    prefs.film_match = true;
+                    prefs.preserved.push(line.to_owned());
+                }
                 (AUTO_ADD_FOLDERS, "on") => prefs.auto_add_folders = true,
                 (AUTO_ADD_FOLDERS, "off") => prefs.auto_add_folders = false,
                 (AUTO_ADD_FOLDERS, _) => {
@@ -396,6 +408,7 @@ impl Preferences {
                     "pack"
                 },
             ),
+            (FILM_MATCH, if self.film_match { "on" } else { "off" }),
             (METADATA_BROWSER, metadata_browser.as_str()),
             (
                 AUTO_ADD_FOLDERS,
@@ -489,6 +502,7 @@ impl Preferences {
         if changed_sort {
             film.set_sort_by_name(self.film_sort_by_name);
         }
+        film.set_match_brightness(self.film_match);
         if changed_favourites || changed_sort {
             film.invoke_refresh();
         }
@@ -805,6 +819,30 @@ fn register_film(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<C
             if let Some(app) = weak.upgrade() {
                 handler.borrow_mut().change(&app, FILM_SORT, |prefs| {
                     prefs.film_sort_by_name = params.text("order") == Some("name");
+                })?;
+            }
+            Ok(())
+        },
+    );
+    let (weak, handler) = (app.as_weak(), Rc::clone(controller));
+    registry.register(
+        CommandSpec::new(
+            FILM_MATCH,
+            "Match Film Brightness to the Photo",
+            "Whether choosing a film, changing its output or turning Film on sets its exposure \
+             so the film is about as bright as the photo, remembered app-wide; on by default. \
+             Off, the exposure stays as it is.",
+        )
+        .param(ParamSpec::optional(
+            "enabled",
+            ParamKind::Bool,
+            "On or off; toggles when omitted.",
+        )),
+        || true,
+        move |_, params| {
+            if let Some(app) = weak.upgrade() {
+                handler.borrow_mut().change(&app, FILM_MATCH, |prefs| {
+                    prefs.film_match = params.bool("enabled").unwrap_or(!prefs.film_match);
                 })?;
             }
             Ok(())
@@ -1218,6 +1256,7 @@ pub fn inspect() -> serde_json::Value {
         "larger_text": app.global::<Appearance>().get_larger_text(),
         "launch_import": state.get_launch_import(),
         "auto_add_folders": state.get_auto_add_folders(),
+        "film_match": app.global::<FilmBrowserState>().get_match_brightness(),
         "previews": previews,
         "info_overlay": {
             "show": if state.get_overlay_briefly() { "briefly" } else { "always" },
@@ -1431,6 +1470,28 @@ mod tests {
         let prefs = Preferences::parse("preferences=1\nfolders.auto_add=sometimes\n").unwrap();
         assert!(!prefs.auto_add_folders);
         assert_eq!(prefs.preserved, ["folders.auto_add=sometimes"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn film_match_is_on_by_default_round_trips_and_keeps_unknown_values() {
+        let dir = workspace("film-match");
+        let path = dir.join("preferences");
+        assert!(Preferences::default().film_match);
+        for on in [false, true] {
+            let prefs = Preferences {
+                film_match: on,
+                ..Preferences::default()
+            };
+            prefs.write(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let line = format!("{FILM_MATCH}={}\n", if on { "on" } else { "off" });
+            assert!(text.contains(&line), "{text}");
+            assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
+        }
+        let prefs = Preferences::parse("preferences=1\ndevelop.film.match=sometimes\n").unwrap();
+        assert!(prefs.film_match);
+        assert_eq!(prefs.preserved, ["develop.film.match=sometimes"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

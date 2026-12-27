@@ -529,8 +529,6 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     assert_eq!(on.exposure_ev, look.exposure_ev);
     assert_eq!(steps(), steps_before + 1);
 
-    // Holding an arrow key down the list previews each row as it passes
-    // and matches only the row it stops on.
     let live = || {
         ui.editor
             .edits
@@ -549,6 +547,73 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     state.invoke_filter_edited("".into());
     let rows = state.get_rows().row_count();
     assert!(rows > 5, "a list to move through: {rows} rows");
+
+    // Previews of films not yet matched on this photo. No print has been
+    // matched here, so the first print keeps the picture until its match;
+    // the next one shows at once at that print's EV, then its own match.
+    let hash = |index: usize| {
+        state
+            .get_rows()
+            .row_data(index)
+            .expect("row")
+            .hash
+            .to_string()
+    };
+    let prints: Vec<i32> = state
+        .get_rows()
+        .iter()
+        .enumerate()
+        .filter(|(index, row)| !row.hash.is_empty() && row.note != "Scanned" && *index + 1 < rows)
+        .map(|(index, _)| index as i32)
+        .collect();
+    assert!(prints.len() >= 3, "{prints:?}");
+    let settle = || {
+        ui.wait(500);
+        slint::platform::update_timers_and_animations();
+    };
+    let matches = film::match_count();
+    state.invoke_hovered(prints[0]);
+    assert_eq!(live(), Some(on.clone()), "the first print waits");
+    settle();
+    let print = live().expect("the print matched");
+    assert_eq!(print.stock.sha256, hash(prints[0] as usize));
+    assert!(print.paper.is_some());
+    assert_eq!(film::match_count(), matches + 1);
+    state.invoke_hovered(prints[1]);
+    let estimate = live().expect("a print estimate");
+    assert_eq!(estimate.stock.sha256, hash(prints[1] as usize));
+    assert_eq!(estimate.print_exposure_ev, print.print_exposure_ev);
+    settle();
+    let next = live().expect("matched");
+    assert_eq!(next.stock.sha256, hash(prints[1] as usize));
+    assert_eq!(film::match_count(), matches + 2);
+    eprintln!(
+        "print estimate {} EV, then matched {} EV",
+        estimate.print_exposure_ev, next.print_exposure_ev
+    );
+    let last_print = next.print_exposure_ev;
+    // An undo before the match is due: no preview lands, nothing matches.
+    state.invoke_left();
+    run("develop.film.set", json!({"grain_amount": 10.0}));
+    let grained = film();
+    state.invoke_hovered(prints[2]);
+    assert_eq!(
+        live().map(|look| look.print_exposure_ev),
+        Some(last_print),
+        "the estimate shows"
+    );
+    run("edit.undo", json!({}));
+    assert_eq!(film(), Some(on.clone()));
+    settle();
+    assert_eq!(film::match_count(), matches + 2, "no match after the undo");
+    assert_eq!(live(), Some(on.clone()), "no preview after the undo");
+    run("edit.redo", json!({}));
+    assert_eq!(film(), grained);
+    run("edit.undo", json!({}));
+    let steps_before = steps();
+
+    // Holding an arrow key down the list previews each row as it passes
+    // and matches only the row it stops on.
     // Up and down the list, ending on its last row, as a held key repeats.
     let sweeps = 100usize.div_ceil(2 * rows) * 2 + 1;
     let matches = film::match_count();
@@ -575,20 +640,106 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
         .get_rows()
         .row_data(state.get_highlighted() as usize)
         .expect("a highlighted row");
-    let unmatched = live().expect("the last row previews");
-    assert_eq!(unmatched.stock.sha256, last.hash.as_str());
+    // A film not yet matched on the photo shows at once at the exposure
+    // last matched there for its route: the last row is a print.
+    let shown = live().expect("the estimate");
+    assert_eq!(shown.stock.sha256, last.hash.as_str());
+    assert!(shown.paper.is_some(), "{shown:?}");
+    assert_eq!(
+        shown.print_exposure_ev, last_print,
+        "at the last print's EV"
+    );
     ui.wait(500);
     slint::platform::update_timers_and_animations();
     assert_eq!(film::match_count(), matches + 1, "the last row is matched");
-    let settled = live().expect("still previewing");
+    let settled = live().expect("previewing");
     assert_eq!(settled.stock.sha256, last.hash.as_str());
-    assert_eq!(steps(), steps_before + 1, "previews record nothing");
+    assert_eq!(steps(), steps_before, "previews record nothing");
     eprintln!(
         "{} presses over {rows} rows in {held:?}; matched {} EV, print {} EV",
         sweeps * rows,
         settled.exposure_ev,
         settled.print_exposure_ev
     );
+    // Choosing it reuses that match, and so does previewing it again.
+    ui.press_key(Key::Return);
+    assert_eq!(film(), Some(settled.clone()));
+    assert_eq!(
+        film::match_count(),
+        matches + 1,
+        "the choice reuses the match"
+    );
+    run("edit.undo", json!({}));
+    assert_eq!(film(), Some(on.clone()));
+    ui.click(filter.x, filter.y);
+    for _ in 0..rows {
+        ui.press_key(Key::DownArrow);
+    }
+    assert_eq!(
+        live(),
+        Some(settled.clone()),
+        "a film tried before shows at once"
+    );
+    assert_eq!(film::match_count(), matches + 1);
     ui.press_key(Key::Escape);
-    assert_eq!(film(), Some(on));
+    assert_eq!(film(), Some(on.clone()));
+
+    // With the match off in Settings, choosing a film or turning Film on
+    // keeps the exposure, and previews show at once.
+    run("develop.film.match", json!({"enabled": false}));
+    assert!(!state.get_match_brightness());
+    let ektar = state
+        .get_rows()
+        .iter()
+        .find(|row| row.name == "Kodak Ektar 100" && !row.hash.is_empty())
+        .expect("Ektar")
+        .hash
+        .to_string();
+    let matches = film::match_count();
+    run("develop.film.stock", json!({"sha256": ektar}));
+    let kept = film().expect("Ektar");
+    assert_eq!(
+        (kept.exposure_ev, kept.print_exposure_ev),
+        (on.exposure_ev, on.print_exposure_ev)
+    );
+    run("develop.film.enable", json!({"enabled": false}));
+    run("develop.film.enable", json!({"enabled": true}));
+    assert_eq!(film().unwrap().print_exposure_ev, on.print_exposure_ev);
+    ui.click(filter.x, filter.y);
+    ui.press_key(Key::DownArrow);
+    ui.press_key(Key::DownArrow);
+    assert!(live().is_some_and(|look| look.exposure_ev == on.exposure_ev));
+    ui.press_key(Key::Escape);
+    assert_eq!(film::match_count(), matches, "nothing matched");
+    run("develop.film.match", json!({"enabled": true}));
+    assert!(state.get_match_brightness());
+
+    // A photo with nothing to match (crushed to black): the exposure
+    // stays as the user has it, also after the user changes it and the
+    // film is chosen again or Film is turned off and on.
+    run(
+        "develop.set",
+        json!({"light.exposure": -5.0, "light.blacks": -100.0}),
+    );
+    let portra = state
+        .get_rows()
+        .iter()
+        .find(|row| row.name == "Kodak Portra 400" && !row.hash.is_empty())
+        .expect("Portra")
+        .hash
+        .to_string();
+    let matches = film::match_count();
+    let carried = film().expect("a look").print_exposure_ev;
+    run("develop.film.stock", json!({"sha256": portra}));
+    assert_eq!(film::match_count(), matches + 1, "measured");
+    assert_eq!(film().unwrap().print_exposure_ev, carried, "kept");
+    run("develop.film.set", json!({"print_exposure_ev": 0.4}));
+    run("develop.film.enable", json!({"enabled": false}));
+    run("develop.film.enable", json!({"enabled": true}));
+    assert_eq!(film().unwrap().print_exposure_ev, 0.4, "after off and on");
+    run("develop.film.stock", json!({"sha256": ektar}));
+    assert_eq!(film().unwrap().print_exposure_ev, 0.4, "another film");
+    run("develop.film.stock", json!({"sha256": portra}));
+    assert_eq!(film().unwrap().print_exposure_ev, 0.4, "picked again");
+    assert_eq!(film::match_count(), matches + 2, "only Ektar is measured");
 }

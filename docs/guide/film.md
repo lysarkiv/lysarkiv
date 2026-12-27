@@ -35,15 +35,19 @@ or scan it. Film files aren't bundled with the app.
    in full once you stop. Each drag is one undo step.
 
 When you choose a stock, change **Output**, or turn Film on, the app sets the
-exposure so the film is about as bright as the photo without it. For a scan
-it sets **Camera exposure**. For a print it sets **Print exposure** and keeps
-your camera exposure. A night shot stays dark. The app measures the whole
-uncropped frame and gives the middle more weight. A preview in the list
-shows the matched exposure once the row stays highlighted for a moment, so
-moving quickly through the list stays smooth. The new value is part of
-the same undo step, and you can change it like any other setting. Photos
-that already have a film look, presets and pasted settings keep the exposure
-they hold.
+exposure so the film's midtones are about as bright as the photo's without
+it. For a scan it sets **Camera exposure**. For a print it sets **Print
+exposure** and keeps your camera exposure. A night shot stays dark. The app
+measures the whole uncropped frame and gives the middle more weight. If
+the middle is mostly black, or darker than the film can be, the exposure
+stays as it is. A film you preview in the list shows right away, at the
+exposure last set on this photo, and then at its own once the row has
+stayed highlighted for a moment. A film you tried before on the same photo
+shows at its own exposure at once. The new value is part of the same undo step, and you can
+change it like any other setting. Photos that already have a film look,
+presets and pasted settings keep the exposure they hold. To keep your
+exposure when you choose a film, turn off **Match film brightness to the
+photo** in **Settings › Develop**.
 
 After you choose a stock, use the switch on the Film heading to turn the look off without clearing
 it. Like other Develop sections, you can move Film or hide it from the

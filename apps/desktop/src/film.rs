@@ -277,19 +277,34 @@ pub(crate) fn inspect(editor: &Editor, in_develop: bool) -> Value {
 /// saved looks, presets and pasted settings keep their exposure. `look`
 /// comes back as it is when the photo or the look cannot be measured.
 pub(crate) fn matched(editor: &Editor, look: FilmLook) -> FilmLook {
-    #[cfg(feature = "film")]
-    {
-        if look.enabled && matches!(editor.films.borrow().status(&look), FilmStatus::Ready) {
-            match matching::matched(editor, &look) {
-                Ok(Some(matched)) => return matched,
-                Ok(None) => {}
-                Err(error) => eprintln!("lysarkiv warning: Film exposure match: {error}"),
-            }
-        }
+    if !measurable(editor, &look) {
+        return look;
     }
-    #[cfg(not(feature = "film"))]
-    let _ = editor;
+    #[cfg(feature = "film")]
+    match matching::matched(editor, &look) {
+        Ok(Some(matched)) => return matched,
+        Ok(None) => {}
+        Err(error) => eprintln!("lysarkiv warning: Film exposure match: {error}"),
+    }
     look
+}
+
+/// Whether Settings has the match on ("Match film brightness to the
+/// photo", on by default).
+fn matching_on(editor: &Editor) -> bool {
+    editor.app.upgrade().is_none_or(|app| {
+        app.global::<crate::FilmBrowserState>()
+            .get_match_brightness()
+    })
+}
+
+/// Whether [`matched`] would measure `look`: the match is on, and the look
+/// is on and renders.
+fn measurable(editor: &Editor, look: &FilmLook) -> bool {
+    cfg!(feature = "film")
+        && matching_on(editor)
+        && look.enabled
+        && matches!(editor.films.borrow().status(look), FilmStatus::Ready)
 }
 
 /// The last frame measured, for one photo (by its decoded source) at one
@@ -323,11 +338,46 @@ impl<S, T> FrameCache<S, T> {
     }
 }
 
+/// The exposure set by the last match on one photo, for a scan (Camera
+/// exposure) and for a print (Print exposure). The two do not stand in for
+/// each other: a print matches with Print exposure and keeps the Camera
+/// exposure.
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(not(feature = "film"), allow(dead_code))]
+struct LastMatched {
+    scan: Option<f32>,
+    print: Option<f32>,
+}
+
+#[cfg_attr(not(feature = "film"), allow(dead_code))]
+impl LastMatched {
+    fn remember(&mut self, look: &FilmLook) {
+        if look.paper.is_some() {
+            self.print = Some(look.print_exposure_ev);
+        } else {
+            self.scan = Some(look.exposure_ev);
+        }
+    }
+
+    /// `look` at the exposure last matched for its route, if one was.
+    fn estimate(&self, look: &FilmLook) -> Option<FilmLook> {
+        let mut look = look.clone();
+        if look.paper.is_some() {
+            look.print_exposure_ev = self.print?;
+        } else {
+            look.exposure_ev = self.scan?;
+        }
+        Some(look)
+    }
+}
+
 #[cfg(feature = "film")]
 mod matching {
     use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use std::rc::Rc;
 
+    use develop_settings::DevelopSettings;
     use develop_settings::film::FilmLook;
     use raw_loader::MosaicSource;
     use render_core::RenderControl;
@@ -336,10 +386,53 @@ mod matching {
     use super::FrameCache;
     use crate::Editor;
 
+    /// One photo at one set of settings, measured, and the looks matched
+    /// on it so far, so a film tried before is matched at once.
+    struct Measured {
+        frame: MatchFrame,
+        /// Each look's match; `None` where there was nothing to match
+        /// ([`MatchFrame::matched`]), and the look keeps its exposure.
+        looks: RefCell<HashMap<String, Option<FilmLook>>>,
+        last: Cell<super::LastMatched>,
+    }
+
+    impl Measured {
+        fn remember(&self, look: &FilmLook) {
+            let mut last = self.last.get();
+            last.remember(look);
+            self.last.set(last);
+        }
+
+        fn estimate(&self, look: &FilmLook) -> Option<FilmLook> {
+            self.last.get().estimate(look)
+        }
+    }
+
+    /// What tells matches of `look` apart: everything but the exposure the
+    /// match sets.
+    fn key(look: &FilmLook) -> String {
+        let mut look = look.clone();
+        if look.paper.is_some() {
+            look.print_exposure_ev = 0.0;
+        } else {
+            look.exposure_ev = 0.0;
+        }
+        format!("{look:?}")
+    }
+
+    /// The open photo's decoded source and committed settings, without film.
+    fn photo(editor: &Editor) -> Option<(std::sync::Arc<MosaicSource>, DevelopSettings, String)> {
+        let source = editor.develop.mosaic()?;
+        let mut settings = editor.edits.borrow().document().committed().clone();
+        settings.adjustments.film = None;
+        let text = format!("{settings:?}");
+        Some((source, settings, text))
+    }
+
     thread_local! {
         /// The last photo and settings measured, so previews of one stock
         /// after another only render the film.
-        static FRAME: RefCell<FrameCache<MosaicSource, MatchFrame>> =
+        static FRAME: RefCell<FrameCache<MosaicSource, Measured>> =
             RefCell::new(FrameCache::default());
         /// Matches run on this thread (the UI checks count them).
         pub(super) static MATCHES: Cell<usize> = const { Cell::new(0) };
@@ -348,26 +441,58 @@ mod matching {
     /// `look` matched on the open photo at its committed settings; `None`
     /// before the photo is decoded.
     pub(super) fn matched(editor: &Editor, look: &FilmLook) -> Result<Option<FilmLook>, String> {
-        let Some(source) = editor.develop.mosaic() else {
+        let Some((source, settings, text)) = photo(editor) else {
             return Ok(None);
         };
-        let mut settings = editor.edits.borrow().document().committed().clone();
-        settings.adjustments.film = None;
-        let text = format!("{settings:?}");
         let cached = FRAME.with(|cache| cache.borrow().get(&source, &text));
-        let frame = match cached {
-            Some(frame) => frame,
+        let measured = match cached {
+            Some(measured) => measured,
             None => {
-                let frame = Rc::new(
-                    MatchFrame::develop(&source, &settings, look, &RenderControl::default())
+                let measured = Rc::new(Measured {
+                    frame: MatchFrame::develop(&source, &settings, look, &RenderControl::default())
                         .map_err(|error| error.to_string())?,
-                );
-                FRAME.with(|cache| cache.borrow_mut().put(&source, text, frame.clone()));
-                frame
+                    looks: RefCell::default(),
+                    last: Cell::default(),
+                });
+                FRAME.with(|cache| cache.borrow_mut().put(&source, text, measured.clone()));
+                measured
             }
         };
-        MATCHES.with(|count| count.set(count.get() + 1));
-        frame.matched(look).map(Some)
+        let known = measured.looks.borrow().get(&key(look)).cloned();
+        let matched = match known {
+            Some(matched) => matched,
+            None => {
+                MATCHES.with(|count| count.set(count.get() + 1));
+                let matched = measured.frame.matched(look)?;
+                measured
+                    .looks
+                    .borrow_mut()
+                    .insert(key(look), matched.clone());
+                matched
+            }
+        };
+        // A look with nothing to match keeps the exposure it comes with,
+        // and is no estimate for other films.
+        Ok(Some(match matched {
+            Some(matched) => {
+                measured.remember(&matched);
+                matched
+            }
+            None => look.clone(),
+        }))
+    }
+
+    /// `look` as matched before on the open photo at its committed
+    /// settings, or else at the exposure last matched there for its route.
+    pub(super) fn remembered(editor: &Editor, look: &FilmLook) -> Option<super::AtOnce> {
+        let (source, _, text) = photo(editor)?;
+        let measured = FRAME.with(|cache| cache.borrow().get(&source, &text))?;
+        if let Some(matched) = measured.looks.borrow().get(&key(look)) {
+            return Some(super::AtOnce::Matched(
+                matched.clone().unwrap_or_else(|| look.clone()),
+            ));
+        }
+        measured.estimate(look).map(super::AtOnce::Estimate)
     }
 }
 
@@ -382,11 +507,46 @@ pub fn match_count() -> usize {
 /// A stock chosen or previewed: `look` ([`stock_look`]) matched
 /// ([`matched`]), unless it is the current look and already on.
 pub(crate) fn chosen(editor: &Editor, current: Option<&FilmLook>, look: FilmLook) -> FilmLook {
-    if current.is_some_and(|current| current.enabled && current.stock.sha256 == look.stock.sha256) {
+    if kept(current, &look) {
         look
     } else {
         matched(editor, look)
     }
+}
+
+/// What a preview can show before [`chosen`] has measured the look.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum AtOnce {
+    /// [`chosen`]'s result: the look is kept or not matched, or it was
+    /// matched before on this photo at these settings.
+    Matched(FilmLook),
+    /// The look at the exposure last matched on this photo for its route
+    /// (scan or print), to show until its own match is ready.
+    Estimate(FilmLook),
+    /// Nothing matched on this photo yet for its route.
+    Wait,
+}
+
+pub(crate) fn chosen_at_once(
+    editor: &Editor,
+    current: Option<&FilmLook>,
+    look: &FilmLook,
+) -> AtOnce {
+    if kept(current, look) || !measurable(editor, look) {
+        return AtOnce::Matched(look.clone());
+    }
+    #[cfg(feature = "film")]
+    if editor.develop.mosaic().is_none() {
+        return AtOnce::Matched(look.clone());
+    }
+    #[cfg(feature = "film")]
+    return matching::remembered(editor, look).unwrap_or(AtOnce::Wait);
+    #[cfg(not(feature = "film"))]
+    AtOnce::Wait
+}
+
+fn kept(current: Option<&FilmLook>, look: &FilmLook) -> bool {
+    current.is_some_and(|current| current.enabled && current.stock.sha256 == look.stock.sha256)
 }
 
 pub(crate) fn stock_look(
@@ -419,7 +579,8 @@ pub(crate) fn stock_look(
 
 #[cfg(test)]
 mod tests {
-    use super::FrameCache;
+    use super::{FrameCache, LastMatched};
+    use develop_settings::film::{FilmData, FilmLook};
     use std::rc::Rc;
     use std::sync::Arc;
 
@@ -446,5 +607,46 @@ mod tests {
             cache.get(&third, "default").as_deref(),
             Some(&"third photo")
         );
+    }
+
+    #[test]
+    fn an_estimate_takes_the_last_match_of_its_own_route() {
+        let data = |name: &str| FilmData::new(name, name);
+        let scan = FilmLook {
+            exposure_ev: 0.3,
+            print_exposure_ev: 0.2,
+            ..FilmLook::new(data("slide"), None, data("table"))
+        };
+        let print = FilmLook {
+            paper: Some(data("paper")),
+            ..scan.clone()
+        };
+        let mut last = LastMatched::default();
+        assert_eq!(last.estimate(&scan), None, "nothing matched yet");
+        last.remember(&FilmLook {
+            exposure_ev: 1.8,
+            ..scan.clone()
+        });
+        let estimate = last.estimate(&scan).expect("a scan estimate");
+        assert_eq!(
+            (estimate.exposure_ev, estimate.print_exposure_ev),
+            (1.8, 0.2)
+        );
+        assert_eq!(
+            last.estimate(&print),
+            None,
+            "a scan says nothing of a print"
+        );
+        last.remember(&FilmLook {
+            print_exposure_ev: -0.5,
+            ..print.clone()
+        });
+        let estimate = last.estimate(&print).expect("a print estimate");
+        assert_eq!(
+            (estimate.exposure_ev, estimate.print_exposure_ev),
+            (0.3, -0.5),
+            "the print keeps its Camera exposure"
+        );
+        assert_eq!(last.estimate(&scan).unwrap().exposure_ev, 1.8);
     }
 }

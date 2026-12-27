@@ -20,6 +20,8 @@ export global FilmBrowserState {
     in property <[FilmBrowserRow]> rows;
     in property <[string]> favourites;
     in property <bool> sort-by-name;
+    // Settings › Develop: picking a film matches its exposure to the photo.
+    in property <bool> match-brightness: true;
     in-out property <length> list-height;
     in-out property <length> scroll-position;
     in property <string> filter;
