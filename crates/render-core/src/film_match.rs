@@ -139,12 +139,13 @@ impl MatchFrame {
 
     /// `look` with the Camera exposure (a scan) or Print exposure (a print)
     /// that makes it about as bright as the photo without film, within the
-    /// control's range. Other settings are kept, and so is the exposure
-    /// if the photo is black where it would be measured, or darker than
-    /// the film can be.
-    pub fn matched(&self, look: &FilmLook) -> Result<FilmLook, String> {
+    /// control's range. Other settings are kept. `None` when there is
+    /// nothing to match: the photo is black where it would be measured, or
+    /// darker than the film can be. The look's exposure then stays as the
+    /// user has it.
+    pub fn matched(&self, look: &FilmLook) -> Result<Option<FilmLook>, String> {
         if self.share.is_none() {
-            return Ok(look.clone());
+            return Ok(None);
         }
         let target = self.target();
         let print = look.paper.is_some();
@@ -158,7 +159,7 @@ impl MatchFrame {
         if target <= at(low)? {
             // The film cannot get as dark as the photo (a paper's black,
             // say): the end of the range would only look like a match.
-            return Ok(look.clone());
+            return Ok(None);
         }
         let x = if target >= at(high)? {
             high
@@ -180,7 +181,10 @@ impl MatchFrame {
         } else {
             matched.exposure_ev = ev;
         }
-        matched.sanitized().map_err(|error| error.to_string())
+        matched
+            .sanitized()
+            .map(Some)
+            .map_err(|error| error.to_string())
     }
 }
 

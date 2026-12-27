@@ -713,4 +713,33 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     assert_eq!(film::match_count(), matches, "nothing matched");
     run("develop.film.match", json!({"enabled": true}));
     assert!(state.get_match_brightness());
+
+    // A photo with nothing to match (crushed to black): the exposure
+    // stays as the user has it, also after the user changes it and the
+    // film is chosen again or Film is turned off and on.
+    run(
+        "develop.set",
+        json!({"light.exposure": -5.0, "light.blacks": -100.0}),
+    );
+    let portra = state
+        .get_rows()
+        .iter()
+        .find(|row| row.name == "Kodak Portra 400" && !row.hash.is_empty())
+        .expect("Portra")
+        .hash
+        .to_string();
+    let matches = film::match_count();
+    let carried = film().expect("a look").print_exposure_ev;
+    run("develop.film.stock", json!({"sha256": portra}));
+    assert_eq!(film::match_count(), matches + 1, "measured");
+    assert_eq!(film().unwrap().print_exposure_ev, carried, "kept");
+    run("develop.film.set", json!({"print_exposure_ev": 0.4}));
+    run("develop.film.enable", json!({"enabled": false}));
+    run("develop.film.enable", json!({"enabled": true}));
+    assert_eq!(film().unwrap().print_exposure_ev, 0.4, "after off and on");
+    run("develop.film.stock", json!({"sha256": ektar}));
+    assert_eq!(film().unwrap().print_exposure_ev, 0.4, "another film");
+    run("develop.film.stock", json!({"sha256": portra}));
+    assert_eq!(film().unwrap().print_exposure_ev, 0.4, "picked again");
+    assert_eq!(film::match_count(), matches + 2, "only Ektar is measured");
 }

@@ -1510,7 +1510,10 @@ fn matched_at(pack: &Path, look: &FilmLook, settings: &DevelopSettings) -> (Matc
     let control = RenderControl::default();
     let source = develop_source(&raw(RAWS[2]), edits, &control).expect("source");
     let frame = MatchFrame::develop(&source, &settings, look, &control).expect("match frame");
-    let matched = frame.matched(look).expect("matched");
+    let matched = frame
+        .matched(look)
+        .expect("matched")
+        .unwrap_or_else(|| look.clone());
     (frame, matched)
 }
 
@@ -1626,6 +1629,7 @@ fn a_black_centre_keeps_the_exposure_in_range() {
     for look in [&provia, &portra] {
         let (frame, matched) = matched_at(&pack, look, &black);
         assert_eq!(frame.share(), None);
+        assert_eq!(frame.matched(look).unwrap(), None, "nothing to match");
         assert_eq!(&matched, look, "the exposure is kept");
     }
     install_film_renderer(None);

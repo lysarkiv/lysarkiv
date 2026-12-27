@@ -390,7 +390,9 @@ mod matching {
     /// on it so far, so a film tried before is matched at once.
     struct Measured {
         frame: MatchFrame,
-        looks: RefCell<HashMap<String, FilmLook>>,
+        /// Each look's match; `None` where there was nothing to match
+        /// ([`MatchFrame::matched`]), and the look keeps its exposure.
+        looks: RefCell<HashMap<String, Option<FilmLook>>>,
         last: Cell<super::LastMatched>,
     }
 
@@ -456,18 +458,28 @@ mod matching {
                 measured
             }
         };
-        if let Some(matched) = measured.looks.borrow().get(&key(look)).cloned() {
-            measured.remember(&matched);
-            return Ok(Some(matched));
-        }
-        MATCHES.with(|count| count.set(count.get() + 1));
-        let matched = measured.frame.matched(look)?;
-        measured
-            .looks
-            .borrow_mut()
-            .insert(key(look), matched.clone());
-        measured.remember(&matched);
-        Ok(Some(matched))
+        let known = measured.looks.borrow().get(&key(look)).cloned();
+        let matched = match known {
+            Some(matched) => matched,
+            None => {
+                MATCHES.with(|count| count.set(count.get() + 1));
+                let matched = measured.frame.matched(look)?;
+                measured
+                    .looks
+                    .borrow_mut()
+                    .insert(key(look), matched.clone());
+                matched
+            }
+        };
+        // A look with nothing to match keeps the exposure it comes with,
+        // and is no estimate for other films.
+        Ok(Some(match matched {
+            Some(matched) => {
+                measured.remember(&matched);
+                matched
+            }
+            None => look.clone(),
+        }))
     }
 
     /// `look` as matched before on the open photo at its committed
@@ -476,7 +488,9 @@ mod matching {
         let (source, _, text) = photo(editor)?;
         let measured = FRAME.with(|cache| cache.borrow().get(&source, &text))?;
         if let Some(matched) = measured.looks.borrow().get(&key(look)) {
-            return Some(super::AtOnce::Matched(matched.clone()));
+            return Some(super::AtOnce::Matched(
+                matched.clone().unwrap_or_else(|| look.clone()),
+            ));
         }
         measured.estimate(look).map(super::AtOnce::Estimate)
     }
