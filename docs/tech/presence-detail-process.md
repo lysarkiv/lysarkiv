@@ -1,5 +1,7 @@
 ### Presence detail, process 9 (#172, #152)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 #172 found two defects in process 6's Texture and Clarity (the
 investigation, its crops and numbers are on the issue):
 

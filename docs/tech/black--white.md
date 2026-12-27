@@ -1,5 +1,7 @@
 ### Black & white (#130)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 A Black & White treatment converts the photo to grey, mixed per hue, in
 the final pass on exposed scene-linear RGB, **before** the tone controls
 and the base curve:

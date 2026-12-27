@@ -65,7 +65,7 @@ import { ImportHeading, ImportSheet, ImportSource, ImportState, ImportStatus, Im
 import { SmartDialog, SmartRuleRow, SmartState } from "smart.slint";
 import { CurvePoint, ToneCurveState } from "tone-curve.slint";
 import { HeadingIcons } from "icon.slint";
-import { CliHelpDialog, HelpState, ProblemBanner, ProblemState } from "help.slint";
+import { HelpState, ProblemBanner, ProblemState } from "help.slint";
 import { PhotoMenu, PhotoMenuState } from "photo-menu.slint";
 import { PanelLayoutState, PanelSection, SectionMenu } from "section-menu.slint";
 
@@ -74,7 +74,7 @@ export { HistogramPaths } from "histogram.slint";
 export { Appearance, BlackWhiteState, CollectionChip, ColourGradingState, ColourMixerState, CollectionState, Commands, CompareState, ControlRow, CropState, CullInfo, CullState, CurvePoint, DetailPreview, DevelopInput, DynamicRangeState, HeadingIcons, HistogramState, ExportState, ImportHeading, ImportSource, ImportState, ImportTile, FilmstripState, FilmstripTile, GuideLine, GuidesState, HelpState, InfoField, InfoOverlayState, InfoRow, InfoState, KeywordPick, KeywordState, LayoutState, LensState, LibraryFilter, LibraryMessage, LibraryState, LibraryTile, LightroomCount, LightroomField, LightroomRoot, LightroomState, LoupeState, LutPanelState, LutRow, LutState, MaskComponentItem, MaskItem, MaskPin, MaskState, MigrateRow, MigrateState, DevelopMetrics, LibraryMetrics, Metrics, NoiseReductionState, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, Palette, PanelLayoutState, PanelSection, PhotoMenuState, PickerRow, PresetImportCount, PresetImportRow, PresetImportState, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState, ProblemState, ProfileState, ReferenceState, RelinkRow, RelinkState, RemovePhotosState, RulerState, SectionSpan, SettingsGroup, SettingsSync, SidebarRow, SmartRuleRow, SmartState, SpotMark, SpotState, SurveyState, SurveyTile, Theme, TileState, ToneCurveState, VignetteState, VolumeQuestionState, WhiteBalanceState }
 
 export component AppWindow inherits Window {
-    in property <string> window-title: "Photo Workflow Lab";
+    in property <string> window-title: "Lysarkiv";
     in-out property <image> viewport-texture;
     // The viewport size `viewport-texture` was composed for (#461).
     in property <int> viewport-frame-width: 0;
@@ -184,7 +184,7 @@ export component AppWindow inherits Window {
         || MigrateState.open || CollectionState.dialog != "" || VersionsState.action != ""
         || KeywordState.dialog != "" || SmartState.open || OfflinePreviewsState.open
         || VolumeQuestionState.open || RemovePhotosState.open || LightroomState.confirm != ""
-        || ImportState.open || RelinkState.open || HelpState.cli-open || CatalogState.info-open;
+        || ImportState.open || RelinkState.open || CatalogState.info-open;
 
     public function focus-current() {
         // Settings shows over the view: a dialog closing over it gives the
@@ -297,7 +297,7 @@ export component AppWindow inherits Window {
                 activated => { Commands.run("migrate.open", ""); }
             }
             MenuSeparator { }
-            // The Library selection, or the photo open in Develop (#62).
+            // The grid selection, or the photo open in Develop (#62).
             MenuItem {
                 title: "Export…";
                 enabled: Commands.is-enabled("export.open");
@@ -532,7 +532,7 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             // Presets (#188): saved from the open (or current) photo, and
-            // applied to it or to the Library selection.
+            // applied to it or to the grid selection.
             MenuItem {
                 title: "Save Current Settings as Preset…";
                 enabled: Commands.is-enabled("develop.preset.new");
@@ -550,7 +550,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            // PWL, Lightroom and Camera Raw develop presets, each file's
+            // Lysarkiv, Lightroom and Camera Raw develop presets, each file's
             // format read from its content, reviewed before anything is
             // written (#175, #255).
             MenuItem {
@@ -605,7 +605,7 @@ export component AppWindow inherits Window {
         }
         // Sources and collections (#228; #227 adds folders and volumes).
         Menu {
-            title: "Library";
+            title: "Archive";
             Menu {
                 title: "Metadata";
                 MenuItem {
@@ -615,7 +615,7 @@ export component AppWindow inherits Window {
                 }
             }
             MenuItem {
-                title: "Show Library Sidebar  (Tab)";
+                title: "Show Archive Sidebar  (Tab)";
                 enabled: Commands.is-enabled("library.sidebar");
                 checkable: true;
                 checked: LibraryState.sidebar-shown;
@@ -753,7 +753,7 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             MenuItem {
-                title: "Library Grid  (G)";
+                title: "Grid  (G)";
                 enabled: Commands.is-enabled("view.grid");
                 activated => { Commands.run("view.grid", ""); }
             }
@@ -984,12 +984,12 @@ export component AppWindow inherits Window {
                 activated => { Commands.run("compare.link", self.checked ? "{\"linked\":true}" : "{\"linked\":false}"); }
             }
         }
-        // Help (#255): the bundled User Guide, offline, and pwl. No
+        // Help (#255): the bundled User Guide, offline. No
         // shortcuts: Cmd+? needs Shift and a Danish keyboard's ? key.
         Menu {
             title: "Help";
             MenuItem {
-                title: "Photo Workflow Lab User Guide";
+                title: "Lysarkiv User Guide";
                 enabled: Commands.is-enabled("help.user_guide");
                 activated => { Commands.run("help.user_guide", ""); }
             }
@@ -997,12 +997,6 @@ export component AppWindow inherits Window {
                 title: "Keyboard Shortcuts";
                 enabled: Commands.is-enabled("help.shortcuts");
                 activated => { Commands.run("help.shortcuts", ""); }
-            }
-            MenuSeparator { }
-            MenuItem {
-                title: "Command Line Tool…";
-                enabled: Commands.is-enabled("help.cli");
-                activated => { Commands.run("help.cli", ""); }
             }
         }
     }
@@ -1023,7 +1017,7 @@ export component AppWindow inherits Window {
         Rectangle {
             vertical-stretch: 1;
             // The stage: Develop, the Loupe (#190), or two photos compared
-            // in the Library (#57, #106).
+            // in the grid (#57, #106).
             develop-mode := Rectangle {
                 width: parent.width;
                 height: parent.height;
@@ -1367,10 +1361,6 @@ export component AppWindow inherits Window {
         height: root.height;
     }
 
-    if HelpState.cli-open: CliHelpDialog {
-        width: root.width;
-        height: root.height;
-    }
     if CatalogState.info-open: CatalogInfo {
         width: root.width;
         height: root.height;

@@ -5,7 +5,7 @@
 // policy. Rust (src/lightroom.rs) reads the catalog and plans the import on
 // a background thread; this file only draws the result.
 //
-// The same dialog runs Library > Apply Lightroom Collections and Keywords…
+// The same dialog runs Archive > Apply Lightroom Collections and Keywords…
 // (#228 step 4, `backfill`): the dry run of placing the keyword paths and
 // collections that earlier imports stored with their links.
 //
@@ -75,7 +75,7 @@ export global LightroomState {
     in property <bool> background: false;
     // The status bar shows: a background import, or what ended one.
     in property <bool> status-visible: false;
-    // "Lightroom Catalog-v13.lrcat: Writing photos to the Library".
+    // "Lightroom Catalog-v13.lrcat: Writing photos to the archive".
     in property <string> status-label: "";
     // A background import that ended without importing ("Import
     // cancelled; nothing was changed."), shown until dismissed.
@@ -844,7 +844,7 @@ export component LightroomConfirm inherits Rectangle {
                 Text {
                     text: (LightroomState.confirm == "quit" ? "Quitting" : "Switching archives")
                         + " cancels the import from " + LightroomState.catalog-name
-                        + ". Nothing in this Library changes; you can import the catalog again later.";
+                        + ". Nothing in this archive changes; you can import the catalog again later.";
                     color: Palette.text;
                     font-size: Metrics.font-body;
                     wrap: word-wrap;

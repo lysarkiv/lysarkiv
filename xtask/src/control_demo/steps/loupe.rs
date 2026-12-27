@@ -7,7 +7,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 
 /// The Loupe (#190): one photo large, the Info panel beside it, the
 /// filmstrip below and no develop controls. Culling and stepping work as
-/// in the Library. Ends in the grid in Graphite with the photo unrated.
+/// in the grid. Ends in the grid in Graphite with the photo unrated.
 fn loupe(client: &mut Client) -> Result<(), Box<dyn Error>> {
     // Compare's Done has ended in the grid, where `view.grid` is disabled.
     if client.call("ui.inspect", json!({}))?["mode"] != "library" {

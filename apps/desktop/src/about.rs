@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
-use photo_workflow_desktop_ui::about::{
+use lysarkiv_ui::about::{
     AboutPage, AboutWindow, Appearance as AboutAppearance, NoticeRow, NoticeSection,
 };
 use serde_json::{Value, json};
@@ -210,7 +210,8 @@ fn show(app: &AppWindow, editor: &Weak<Editor>, page: Option<AboutPage>) -> Resu
     let window = AboutWindow::new().map_err(|error| error.to_string())?;
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_build(
-        option_env!("PWL_BUILD_GIT_HASH")
+        option_env!("LYSARKIV_BUILD_GIT_HASH")
+            .or(option_env!("PWL_BUILD_GIT_HASH"))
             .filter(|hash| !hash.is_empty() && *hash != "unknown")
             .unwrap_or("development")
             .into(),
@@ -222,7 +223,7 @@ fn show(app: &AppWindow, editor: &Weak<Editor>, page: Option<AboutPage>) -> Resu
     let dialog_appearance = window.global::<AboutAppearance>();
     // About has its own compiled UI and theme enum, but uses the same palette.
     if appearance.get_theme() == crate::Theme::Warm {
-        dialog_appearance.set_theme(photo_workflow_desktop_ui::about::Theme::Warm);
+        dialog_appearance.set_theme(lysarkiv_ui::about::Theme::Warm);
     }
     dialog_appearance.set_larger_text(appearance.get_larger_text());
     window.on_dismiss(|| {

@@ -198,7 +198,7 @@ const LIBRARY_KEYS: &[KeyBinding] = &[
     key("library", "Return", "view.loupe", ""),
     with_shift("library", "Tab", "view.toggle_panels", ""),
     key("library", "Backtab", "view.toggle_panels", ""),
-    // The Library sidebar (#227, #228).
+    // The Archive sidebar (#227, #228).
     key("library", "Tab", "library.sidebar", ""),
     // B toggles the photos in the target collection (#228); Shift-B moves
     // on afterwards.
@@ -347,7 +347,7 @@ const MASK_KEYS: &[KeyBinding] = &[
     key("mask", "Tab", "view.side_panel", ""),
 ];
 
-/// Keys while comparing two photos in the Library (#57, #106), in
+/// Keys while comparing two photos in the grid (#57, #106), in
 /// priority order (the culling keys come last). Shift+Left/Right pick the
 /// active side; Left/Right bring in another candidate.
 const COMPARE_KEYS: &[KeyBinding] = &[
@@ -590,7 +590,7 @@ pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
             }),
         };
         if let Err(error) = result {
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
         }
     });
     let (handler, ui) = (Rc::clone(registry), app.as_weak());
@@ -615,7 +615,7 @@ pub fn install(app: &AppWindow, registry: &Rc<Registry>) {
         let handled = match handler.key(scope, &text, shift) {
             Some((_, Ok(()))) => true,
             Some((_, Err(error))) => {
-                eprintln!("photo-workflow warning: {error}");
+                eprintln!("lysarkiv warning: {error}");
                 true
             }
             None => false,

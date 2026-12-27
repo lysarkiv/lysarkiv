@@ -24,6 +24,8 @@ use render_core::{
 use viewport_renderer::render_reference;
 
 const PEF: &str = "pentax-k10d-iso100.pef";
+const XTRANS: &str = "fujifilm-x-pro2-iso500-compressed.raf";
+const GFX: &str = "fujifilm-gfx-50r-iso100-compressed.raf";
 
 /// The heaviest tests here each use 2.5–5 GB in a release build; together
 /// with eight test threads they reached 7 GB, enough to swap a 16 GB
@@ -3206,5 +3208,266 @@ fn process_fourteen_binds_the_profile_a_dng_embeds() {
         assert!(camera.metadata().embedded_profile.is_none());
         let source = MosaicSource::with_options(camera, source_options(&edits)).expect("source");
         assert_eq!(render_core::profile_stage(&source, &edits), None);
+    }
+}
+
+fn display_mean(rendered: &Rendered) -> f64 {
+    rendered
+        .rgb
+        .iter()
+        .map(|&value| f64::from(value))
+        .sum::<f64>()
+        / rendered.rgb.len() as f64
+}
+
+#[test]
+fn exposure_plus_one_is_brighter_and_never_darker_per_pixel() {
+    let _guard = one_heavy_test_at_a_time();
+    for name in [PEF, XTRANS] {
+        let Some(path) = fixture(name) else { continue };
+        let base = RenderRequest {
+            long_edge: Some(256),
+            ..RenderRequest::default()
+        };
+        let neutral = render_ok(&path, &base);
+        let brighter = render_ok(
+            &path,
+            &RenderRequest {
+                edits: edits(ProcessVersion::LATEST, 1.0),
+                ..base
+            },
+        );
+        let darker = render_ok(
+            &path,
+            &RenderRequest {
+                edits: edits(ProcessVersion::LATEST, -1.0),
+                ..base
+            },
+        );
+        assert_eq!(neutral.dimensions, brighter.dimensions);
+        assert!(
+            display_mean(&brighter) > display_mean(&neutral) + 10.0,
+            "{name}: +1 EV mean {} vs {}",
+            display_mean(&brighter),
+            display_mean(&neutral)
+        );
+        assert!(
+            display_mean(&darker) < display_mean(&neutral) - 5.0,
+            "{name}: -1 EV"
+        );
+        for ((low, mid), high) in darker.rgb.iter().zip(&neutral.rgb).zip(&brighter.rgb) {
+            assert!(low <= mid && mid <= high, "{name}: exposure is monotonic");
+        }
+    }
+}
+
+#[test]
+fn fit_and_crop_dimensions_are_exact() {
+    let _guard = one_heavy_test_at_a_time();
+    for (name, frame, fit) in [
+        (PEF, (3872, 2592), (512, 343)),
+        (XTRANS, (6000, 4000), (512, 341)),
+        (GFX, (8256, 6192), (512, 384)),
+    ] {
+        let Some(path) = fixture(name) else { continue };
+        let fitted = render_ok(
+            &path,
+            &RenderRequest {
+                long_edge: Some(512),
+                ..RenderRequest::default()
+            },
+        );
+        assert_eq!(fitted.frame, Dimensions::new(frame.0, frame.1).unwrap());
+        assert_eq!(fitted.dimensions, Dimensions::new(fit.0, fit.1).unwrap());
+        assert_eq!(fitted.rgb.len(), (fit.0 * fit.1 * 3) as usize);
+
+        let cropped = render_ok(
+            &path,
+            &RenderRequest {
+                crop: Some(PixelRect::new(frame.0 - 101, 7, 101, 63)),
+                long_edge: Some(512),
+                ..RenderRequest::default()
+            },
+        );
+        assert_eq!(cropped.dimensions, Dimensions::new(101, 63).unwrap());
+
+        let outside = render(
+            &path,
+            &RenderRequest {
+                crop: Some(PixelRect::new(frame.0 - 100, 0, 101, 10)),
+                ..RenderRequest::default()
+            },
+        );
+        assert!(outside.is_err(), "{name}: crop past the right edge");
+    }
+}
+
+#[test]
+fn one_to_one_crop_matches_the_same_pixels_of_the_full_render() {
+    let _guard = one_heavy_test_at_a_time();
+    let Some(path) = fixture(PEF) else { return };
+    let edits = edits(ProcessVersion::LATEST, 0.5);
+    let full = render_ok(
+        &path,
+        &RenderRequest {
+            edits,
+            ..RenderRequest::default()
+        },
+    );
+    let width = full.dimensions.width() as usize;
+    for crop in [
+        PixelRect::new(0, 0, 64, 48),
+        PixelRect::new(1001, 777, 257, 129),
+        PixelRect::new(3872 - 33, 2592 - 17, 33, 17),
+    ] {
+        let cropped = render_ok(
+            &path,
+            &RenderRequest {
+                edits,
+                crop: Some(crop),
+                ..RenderRequest::default()
+            },
+        );
+        for row in 0..crop.height as usize {
+            let start = ((crop.y as usize + row) * width + crop.x as usize) * 3;
+            let expected = &full.rgb[start..start + crop.width as usize * 3];
+            let actual = &cropped.rgb[row * crop.width as usize * 3..][..crop.width as usize * 3];
+            assert_eq!(actual, expected, "crop {crop:?} row {row}");
+        }
+    }
+}
+
+#[test]
+fn fit_render_preserves_the_full_render_brightness() {
+    let _guard = one_heavy_test_at_a_time();
+    let Some(path) = fixture(PEF) else { return };
+    let full = render_ok(&path, &RenderRequest::default());
+    let fitted = render_ok(
+        &path,
+        &RenderRequest {
+            long_edge: Some(400),
+            ..RenderRequest::default()
+        },
+    );
+    // Averaging happens in linear light, so the display-encoded mean can
+    // only rise slightly (sRGB is concave); it must not drift far.
+    let (full_mean, fit_mean) = (display_mean(&full), display_mean(&fitted));
+    assert!(
+        (fit_mean - full_mean).abs() < 3.0,
+        "fit mean {fit_mean} vs full mean {full_mean}"
+    );
+}
+
+#[test]
+fn a_pef_and_raf_render_with_tungsten_and_exposure_edits() {
+    let _guard = one_heavy_test_at_a_time();
+    for (name, height) in [(PEF, 134), (GFX, 150)] {
+        let Some(path) = fixture(name) else { continue };
+        let render = |mode: WhiteBalanceMode, exposure| {
+            let mut settings = DevelopSettings::default();
+            settings.adjustments.white_balance = WhiteBalanceAdjustments::default().with_mode(mode);
+            settings.adjustments.light.exposure_ev = exposure;
+            render_ok(
+                &path,
+                &RenderRequest {
+                    long_edge: Some(200),
+                    ..RenderRequest::for_settings(&settings).unwrap()
+                },
+            )
+        };
+        let tungsten = render(WhiteBalanceMode::Tungsten, 0.5);
+        let shade = render(WhiteBalanceMode::Shade, 0.5);
+        let as_shot = render(WhiteBalanceMode::AsShot, 0.0);
+        let neutral = render_ok(
+            &path,
+            &RenderRequest {
+                long_edge: Some(200),
+                ..RenderRequest::default()
+            },
+        );
+        assert_eq!(tungsten.dimensions, Dimensions::new(200, height).unwrap());
+        assert_eq!(as_shot.rgb, neutral.rgb, "{name}: explicit As Shot");
+        let blue_to_red = |rgb: &[u8]| {
+            let (red, blue) = rgb.chunks_exact(3).fold((0.0, 0.0), |(red, blue), p| {
+                (red + f64::from(p[0]), blue + f64::from(p[2]))
+            });
+            blue / red
+        };
+        assert!(
+            blue_to_red(&tungsten.rgb) > blue_to_red(&shade.rgb) * 1.5,
+            "{name}: balancing for a warmer light renders cooler"
+        );
+    }
+}
+
+#[test]
+fn a_linear_mask_darkens_or_warms_only_the_selected_area() {
+    use develop_settings::{Mask, MaskEdits, MaskMode, MaskPoint, MaskShape};
+
+    let _guard = one_heavy_test_at_a_time();
+    let Some(path) = fixture(PEF) else { return };
+    let render = |mask: Option<Mask>| {
+        let mut settings = DevelopSettings::default();
+        settings.adjustments.masks.extend(mask);
+        render_ok(
+            &path,
+            &RenderRequest {
+                long_edge: Some(240),
+                ..RenderRequest::for_settings(&settings).unwrap()
+            },
+        )
+    };
+    let linear = |edits| Mask {
+        edits,
+        ..Mask::new(
+            "Sky",
+            MaskShape::Linear {
+                start: MaskPoint::new(0.5, 0.0),
+                end: MaskPoint::new(0.5, 0.5),
+            },
+        )
+    };
+    let mut darkening = linear(MaskEdits {
+        exposure: -2.0,
+        ..MaskEdits::default()
+    });
+    let plain = render(None);
+    let dark = render(Some(darkening.clone()));
+    assert!(darkening.add_component(
+        MaskMode::Intersect,
+        MaskShape::Luminance {
+            low: 50.0,
+            high: 100.0,
+            feather: 20.0,
+        }
+    ));
+    let narrowed = render(Some(darkening));
+    let warm = render(Some(linear(MaskEdits {
+        temperature: 100.0,
+        ..MaskEdits::default()
+    })));
+    let width = plain.dimensions.width() as usize;
+    let bottom = plain.dimensions.height() as usize * 3 / 4 * width * 3;
+    let channels = |rendered: &Rendered| {
+        rendered.rgb[width * 3..width * 6]
+            .chunks_exact(3)
+            .fold([0.0; 3], |[r, g, b], p| {
+                [
+                    r + f64::from(p[0]),
+                    g + f64::from(p[1]),
+                    b + f64::from(p[2]),
+                ]
+            })
+            .map(|sum| sum / width as f64)
+    };
+    let mean = |rendered: &Rendered| channels(rendered).iter().sum::<f64>() / 3.0;
+    assert!(mean(&dark) + 10.0 < mean(&plain));
+    assert!(mean(&dark) < mean(&narrowed) && mean(&narrowed) <= mean(&plain));
+    let [r, g, b] = channels(&plain);
+    let [warm_r, warm_g, warm_b] = channels(&warm);
+    assert!(warm_r - warm_b > r - b + 8.0);
+    assert!((warm_g - g).abs() < 8.0);
+    for masked in [dark, narrowed, warm] {
+        assert_eq!(masked.rgb[bottom..], plain.rgb[bottom..]);
     }
 }

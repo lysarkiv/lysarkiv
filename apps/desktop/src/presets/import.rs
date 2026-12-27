@@ -1,16 +1,16 @@
-//! Import Presets… (#175, #255): PWL's own presets and Lightroom and Camera
+//! Import Presets… (#175, #255): Lysarkiv's own presets and Lightroom and Camera
 //! Raw develop presets, each file's format read from its content (a
-//! template saved as `.json` is a template), converted into PWL presets by
+//! template saved as `.json` is a template), converted into Lysarkiv presets by
 //! `preset-import` after a dry-run review.
 //!
 //! `preset_import.open` reads the file or folder (read only) and opens the
 //! review: per pack (folder) its presets, each with its format and what
 //! importing does with it, the fields of the one preset opened and what
-//! became of each, and the tools PWL does not have yet. A file or folder
+//! became of each, and the tools Lysarkiv does not have yet. A file or folder
 //! that cannot be read, or holds no presets, opens the review with why. `preset_import.group` imports every
 //! preset into one group instead of its pack's. `preset_import.import`
-//! writes the presets as one Library undo step (Photo ▸ Undo Library
-//! Step, or ⌘Z in the Library), like a Lightroom catalog import.
+//! writes the presets as one archive undo step (Photo ▸ Undo Library
+//! Step, or ⌘Z in the grid), like a Lightroom catalog import.
 //!
 //! Reading the presets and writing them run on a thread of their own
 //! ([`crate::worker`]), so the window stays responsive with thousands of
@@ -254,7 +254,7 @@ impl Review {
                         let (status, detail) = if changed_profile {
                             match self.profiles.decision(item) {
                                 Some((Problem::Adobe, Choice::Without)) => {
-                                    ("mapped", "Use PWL colour".to_owned())
+                                    ("mapped", "Use Lysarkiv colour".to_owned())
                                 }
                                 Some((_, Choice::Without)) => {
                                     ("skipped", "Import without the profile".to_owned())
@@ -332,7 +332,7 @@ impl Review {
             ),
             (
                 "Nothing to import",
-                "only tools PWL does not have yet, or nothing",
+                "only tools Lysarkiv does not have yet, or nothing",
                 |action| matches!(action, Action::Empty),
             ),
             ("Skipped", "by profile choice", |action| {
@@ -396,7 +396,7 @@ impl Review {
         {
             "Nothing to import with these profile choices.".to_owned()
         } else {
-            "Nothing to import: these presets are imported already, or hold nothing PWL has."
+            "Nothing to import: these presets are imported already, or hold nothing Lysarkiv has."
                 .to_owned()
         }
     }
@@ -409,7 +409,7 @@ impl Review {
     }
 }
 
-/// The Library step's label for the presets written.
+/// The archive step's label for the presets written.
 fn step_label(written: &[Written]) -> String {
     match written {
         [one] => format!("Import Preset “{}”", one.name),
@@ -627,11 +627,11 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
         CommandSpec::new(
             "preset_import.open",
             "Import Presets…",
-            "Reads develop presets (PWL's own, Lightroom templates and Lightroom or Camera \
+            "Reads develop presets (Lysarkiv's own, Lightroom templates and Lightroom or Camera \
              Raw XMP presets; a file, or a folder's .json, .lrtemplate and .xmp files read \
              recursively), each file's format by its content, without running or \
              changing them, and opens the review: each preset's format and what importing \
-             does with it, what became of each of its fields, and the tools PWL does not \
+             does with it, what became of each of its fields, and the tools Lysarkiv does not \
              have yet. A path that cannot be read or holds no presets opens the review \
              with why. The presets are read in the background (ui.settle waits for \
              it); nothing is written until preset_import.import.",
@@ -694,7 +694,7 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
             "preset_import.import",
             "Import the Reviewed Presets",
             "Writes the presets the review imports, in the background (ui.settle waits \
-             for it), as one Library undo step, and closes the review when it is done.",
+             for it), as one archive undo step, and closes the review when it is done.",
         ),
         reviewing,
         ui.run(Live::confirm_import),
@@ -704,7 +704,7 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
             "preset_import.close",
             "Close the Preset Import Review",
             "Closes the review without writing anything. During the import it stops \
-             before the next preset: the presets written stay, as one Library undo \
+             before the next preset: the presets written stay, as one archive undo \
              step, and ui.settle waits until the import has stopped.",
         ),
         ui.when(|app| app.global::<PresetImportState>().get_open()),

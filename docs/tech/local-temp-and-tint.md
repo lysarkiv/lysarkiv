@@ -1,5 +1,7 @@
 ### Local Temp and Tint (#198, step 3)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Step 3 of [the design](../design/local-adjustments.md): a mask's **Temp** and
 **Tint** (`mask.temperature`, `mask.tint`, −100…100, in the panel's Colour
 group before Saturation) shift its white locally, for warming a sunlit face

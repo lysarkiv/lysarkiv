@@ -79,7 +79,7 @@ impl Messages {
         for problem in problems.iter().rev() {
             let (title, hint) = if problem.no_access {
                 (
-                    "Photo Workflow Lab isn't allowed to read this folder".to_owned(),
+                    "Lysarkiv isn't allowed to read this folder".to_owned(),
                     format!("Give it access in {ACCESS_HINT}."),
                 )
             } else {
@@ -120,7 +120,7 @@ impl Messages {
             self.add(Message {
                 title: format!("This folder couldn't be indexed: {}", plain(reason)),
                 detail: shown(root, root),
-                hint: "Open the folder again to try once more. If it keeps failing, quit and reopen Photo Workflow Lab.".to_owned(),
+                hint: "Open the folder again to try once more. If it keeps failing, quit and reopen Lysarkiv.".to_owned(),
                 folder: Some(root.to_path_buf()),
             });
         }

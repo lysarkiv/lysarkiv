@@ -46,7 +46,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              `remove: true` removes them and the keywords below them. Without `keywords` it \
              opens Add Keywords… (Cmd-K). One undo step.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional(
             "keywords",
             ParamKind::Text,
@@ -80,7 +80,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              too) inside the keyword `parent` (none: the top level). Without `path` it opens \
              the dialog. One undo step.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional(
             "path",
             ParamKind::Text,
@@ -252,7 +252,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Deletes every keyword that no photo has, directly or through a keyword below \
              it. One undo step.",
         )
-        .menu("Library"),
+        .menu("Archive"),
         context.when(always),
         context.run(|app, library, _, _| {
             let purged = library.borrow_mut().purge_keywords();

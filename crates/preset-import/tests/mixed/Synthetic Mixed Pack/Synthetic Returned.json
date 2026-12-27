@@ -1,4 +1,4 @@
--- A synthetic preset for PWL's tests (#255): a template that returns its
+-- A synthetic preset for Lysarkiv's tests (#255): a template that returns its
 -- table, saved with a .json name.
 return {
 	title = "Synthetic Returned",

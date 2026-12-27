@@ -24,17 +24,17 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     check(photos >= 1, "the folder has photos")?;
     check(
         settled["inspect"]["mode"] == "library",
-        "the folder opens in the Library",
+        "the folder opens in the grid",
     )?;
     // The status is the Library's own, not Develop's before a photo opens.
     let status = settled["inspect"]["status"].as_str().unwrap_or_default();
     eprintln!("status: {status}");
     check(
         status == library["status"] && !status.is_empty() && status != "No photo open",
-        "the Library reports its own status",
+        "the grid reports its own status",
     )?;
     client.screenshot("01-library")?;
-    client.check_labelled("the Library")?;
+    client.check_labelled("the grid")?;
     demo.client = Some(client);
     demo.photos = photos;
     Ok(())

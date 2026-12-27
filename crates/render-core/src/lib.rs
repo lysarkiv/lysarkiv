@@ -1,5 +1,5 @@
-//! The one RAW + develop settings → output pixels path, shared by `pwl render`,
-//! `pwl export` and the desktop app's export (#62).
+//! Final rendering from RAW and develop settings, including the desktop
+//! app's JPEG export (#62).
 //!
 //! [`render`] turns a RAW file and its stored [`DevelopSettings`] into 8-bit
 //! sRGB pixels at a chosen size; [`export`] encodes those pixels as a JPEG

@@ -8,7 +8,7 @@
 //! case (`exposure2012` is `LocalExposure2012`, `exposure` the process 2010
 //! `LocalExposure`), with Lightroom's stored values (`−1..1`, exposure in
 //! quarters of the `±4` EV slider). They are mapped by the same table as a
-//! photo's masks ([`crate::mapping`]); an adjustment PWL's masks lack is
+//! photo's masks ([`crate::mapping`]); an adjustment Lysarkiv's masks lack is
 //! listed by name.
 
 use develop_settings::mask_presets::MaskPreset;
@@ -23,9 +23,9 @@ pub const LOCAL_TYPE: &str = "LocalizedAdjustmentPreset";
 #[derive(Clone, Debug, PartialEq)]
 pub struct LocalPreset {
     pub preset: MaskPreset,
-    /// Its adjustments PWL's masks lack ("Dehaze", "Sharpness"), sorted.
+    /// Its adjustments Lysarkiv's masks lack ("Dehaze", "Sharpness"), sorted.
     pub missing: Vec<String>,
-    /// A value was beyond PWL's range and is at its limit.
+    /// A value was beyond Lysarkiv's range and is at its limit.
     pub clamped: bool,
 }
 
@@ -37,7 +37,7 @@ impl LocalPreset {
             parts.push(format!("{} not carried", self.missing.join(", ")));
         }
         if self.clamped {
-            parts.push("an adjustment beyond PWL's range, at its limit".to_owned());
+            parts.push("an adjustment beyond Lysarkiv's range, at its limit".to_owned());
         }
         parts.join("; ")
     }

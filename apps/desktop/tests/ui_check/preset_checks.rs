@@ -285,7 +285,7 @@ fn presets_are_saved_applied_amended_and_managed_by_command() {
             "{id:?}"
         );
     }
-    run("edit.undo", Value::Null).expect("undo the Library step");
+    run("edit.undo", Value::Null).expect("undo the archive step");
     for id in &ids[1..] {
         let settings = library.borrow_mut().settings_of(id).expect("settings");
         assert_eq!(
@@ -874,9 +874,9 @@ fn favourites_are_added_from_the_row_menus_and_follow_their_presets() {
 
 /// Import Presets… (#175, #255): the dry-run review of synthetic
 /// Lightroom and Camera Raw presets (never a real pack), its rows and
-/// group, the import as one Library undo step, and the dialog on a 13"
+/// group, the import as one archive undo step, and the dialog on a 13"
 /// screen; then a folder of mixed formats, each read by its content
-/// (a template named .json, a PWL preset), and a failure the problem
+/// (a template named .json, a Lysarkiv preset), and a failure the problem
 /// banner shows.
 #[test]
 fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
@@ -1053,7 +1053,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
     run("preset_import.group", json!({ "group": "" })).expect("a group per pack");
     assert_eq!(review(&ui)["groups"].as_array().expect("groups").len(), 2);
 
-    // Import: the presets, as one Library step.
+    // Import: the presets, as one archive step.
     run("preset_import.import", Value::Null).expect("import");
     finish();
     assert!(!state.get_open());
@@ -1125,7 +1125,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
         ("Synthetic Returned.json", "lrtemplate"),
         ("Synthetic Classic.lrtemplate", "lrtemplate"),
         ("Synthetic Camera Raw.xmp", "XMP"),
-        ("Synthetic Look.json", "PWL"),
+        ("Synthetic Look.json", "Lysarkiv"),
         ("notes.json", "unknown"),
     ] {
         assert!(
@@ -1142,7 +1142,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
         .map(|row| row["value"].as_str().expect("value"))
         .collect();
     assert!(
-        shown.contains(&"PWL") && shown.contains(&"lrtemplate"),
+        shown.contains(&"Lysarkiv") && shown.contains(&"lrtemplate"),
         "{shown:?}"
     );
     ui.render();

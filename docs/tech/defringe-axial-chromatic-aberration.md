@@ -1,5 +1,7 @@
 ### Defringe: axial chromatic aberration (#173)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Lateral chromatic aberration is gone at the mosaic from process 12 (#167).
 What is left on fast lenses wide open is axial: out-of-focus red and blue
 (purple) or green rims a pixel or a few wide along high-contrast edges,

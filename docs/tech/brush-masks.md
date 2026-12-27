@@ -1,5 +1,7 @@
 ### Brush masks (#198, step 5)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Step 5 of [the design](../design/local-adjustments.md): a third mask kind,
 **Brush**, painted by hand (**K** in the Masks tool), with the same edits as
 the gradients.

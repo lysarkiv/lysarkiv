@@ -419,7 +419,7 @@ impl LibraryController {
     ) -> Result<BTreeMap<catalog_sqlite::VolumeId, catalog_sqlite::Volume>, String> {
         self.catalog
             .as_ref()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?
+            .map_err(|error| format!("The archive can't be opened: {error}"))?
             .volumes()
             .map(|volumes| {
                 volumes
@@ -560,7 +560,7 @@ impl LibraryController {
             }
             trash_note.push_str(" to the Trash. Nothing is deleted.");
             if dialog.review.iter().any(|row| row.share && row.trashable()) {
-                trash_note.push_str(" If a share has no Mac Trash, its files move to PWL’s holding folder on that share, not the Mac’s Trash.");
+                trash_note.push_str(" If a share has no Mac Trash, its files move to Lysarkiv’s holding folder on that share, not the Mac’s Trash.");
             }
         }
         match (blocked, blocked == count) {
@@ -667,7 +667,7 @@ impl LibraryController {
     fn removal_summary(&self, photos: &[PhotoId]) -> Result<RemovalSummary, String> {
         self.catalog
             .as_ref()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?
+            .map_err(|error| format!("The archive can't be opened: {error}"))?
             .removal_summary(photos)
             .map_err(|error| format!("could not read the photos: {error}"))
     }
@@ -790,7 +790,7 @@ impl LibraryController {
             let catalog = self
                 .catalog
                 .as_ref()
-                .map_err(|error| format!("the Library is unavailable: {error}"))?;
+                .map_err(|error| format!("The archive can't be opened: {error}"))?;
             let run = review::delete(photos, catalog, &mounts);
             return self.finish_permanent_delete(run);
         }
@@ -824,7 +824,7 @@ impl LibraryController {
         if !run.photos.is_empty() {
             self.catalog
                 .as_mut()
-                .map_err(|error| format!("the Library is unavailable: {error}"))?
+                .map_err(|error| format!("The archive can't be opened: {error}"))?
                 .remove_photos_permanently(&run.photos)
                 .map_err(|error| {
                     format!("{status}, but the archive could not be updated: {error}")
@@ -1246,7 +1246,7 @@ impl LibraryController {
             (0, _) => "Moved no photo to the Trash".to_owned(),
             (moved, false) => format!("Moved {} to the Trash", count_label(moved, "photo")),
             (moved, true) => format!(
-                "Moved {} to PWL’s holding folder on the share, not the Mac’s Trash",
+                "Moved {} to Lysarkiv’s holding folder on the share, not the Mac’s Trash",
                 count_label(moved, "photo")
             ),
         };
@@ -1258,7 +1258,7 @@ impl LibraryController {
         }
         if held > 0 && !all_held {
             status.push_str(&format!(
-                "; {} moved to PWL’s holding folder on the share, not the Mac’s Trash",
+                "; {} moved to Lysarkiv’s holding folder on the share, not the Mac’s Trash",
                 count_label(held, "file")
             ));
         }
@@ -1346,7 +1346,7 @@ impl LibraryController {
         let removed = held.and_then(|held| {
             self.catalog
                 .as_mut()
-                .map_err(|error| format!("the Library is unavailable: {error}"))
+                .map_err(|error| format!("The archive can't be opened: {error}"))
                 .and_then(|catalog| {
                     catalog
                         .remove_photos_into_holding(&ids, &held, &attempted)
@@ -1427,7 +1427,7 @@ impl LibraryController {
         {
             self.catalog
                 .as_mut()
-                .map_err(|error| format!("the Library is unavailable: {error}"))
+                .map_err(|error| format!("The archive can't be opened: {error}"))
                 .and_then(|catalog| {
                     catalog
                         .restore_trashed(&removed.only(&ids))
@@ -1480,7 +1480,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_ref()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let mut valid = Vec::new();
         for target in targets {
             let mount = mount_of(&mounts, &target.path);
@@ -1631,7 +1631,7 @@ impl LibraryController {
                 note.push_str(&format!(" This includes {companions}."));
             }
             if plan.iter().any(|photo| photo.share) {
-                note.push_str(" Some shares have their own recycle bin, but PWL cannot detect it or count on it.");
+                note.push_str(" Some shares have their own recycle bin, but Lysarkiv cannot detect it or count on it.");
             }
             state.set_mode("confirm".into());
             state.set_title("Delete Permanently?".into());
@@ -1696,11 +1696,11 @@ impl LibraryController {
                             match (row.has_trash, row.share) {
                                 (Some(true), _) => "Mac Trash available",
                                 (Some(false), true) => {
-                                    "No Mac Trash — PWL holding folder on this share"
+                                    "No Mac Trash — Lysarkiv holding folder on this share"
                                 }
                                 (Some(false), false) => "No Trash on this volume",
                                 (None, true) => {
-                                    "Mac Trash unconfirmed — PWL holding folder if unavailable"
+                                    "Mac Trash unconfirmed — Lysarkiv holding folder if unavailable"
                                 }
                                 (None, false) => "Mac Trash availability unconfirmed",
                             }

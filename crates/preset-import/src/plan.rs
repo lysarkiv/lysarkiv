@@ -1,4 +1,4 @@
-//! Reading a file or folder of presets (PWL's own, Lightroom's and Camera
+//! Reading a file or folder of presets (Lysarkiv's own, Lightroom's and Camera
 //! Raw's), planning their import into a [`PresetStore`] (the dry run) and
 //! writing them.
 //!
@@ -35,7 +35,7 @@ const XMP_SNIFF_BYTES: usize = 4096;
 /// A preset file's format, as its content shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
-    /// PWL's own preset (JSON).
+    /// Lysarkiv's own preset (JSON).
     Pwl,
     /// Lightroom Classic's template (Lua: `s = { … }`), whatever its
     /// extension.
@@ -46,7 +46,7 @@ pub enum Format {
 
 impl Format {
     /// The format `bytes` (a file's start, or all of it) are in: after an
-    /// optional byte order mark and white space, a JSON object is PWL's,
+    /// optional byte order mark and white space, a JSON object is Lysarkiv's,
     /// an XMP packet Camera Raw's preset, and `name = {` or `return {`
     /// (after any Lua comments) Lightroom's template.
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
@@ -77,7 +77,7 @@ impl Format {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Pwl => "PWL",
+            Self::Pwl => "Lysarkiv",
             Self::Lrtemplate => "lrtemplate",
             Self::Xmp => "XMP",
         }
@@ -181,18 +181,18 @@ pub fn read_file(path: &Path) -> Result<LightroomSettings, String> {
     match Format::sniff(&bytes) {
         Some(Format::Lrtemplate) => read_template(bytes),
         Some(Format::Xmp) => read_xmp_preset(&bytes),
-        Some(Format::Pwl) => return Err("a PWL preset, not a Lightroom one".to_owned()),
+        Some(Format::Pwl) => return Err("a Lysarkiv preset, not a Lightroom one".to_owned()),
         None => return Err(UNKNOWN.to_owned()),
     }
     .map_err(|error: ReadError| error.to_string())
 }
 
 /// Why a file of no known format is not read.
-const UNKNOWN: &str = "not a PWL, Lightroom or Camera Raw preset";
+const UNKNOWN: &str = "not a Lysarkiv, Lightroom or Camera Raw preset";
 
-/// Reads one preset file of any format, by its content: a PWL preset as
+/// Reads one preset file of any format, by its content: a Lysarkiv preset as
 /// it is, a Lightroom or Camera Raw one converted (named `fallback` when
-/// it has no title). A PWL preset's conversion lists no fields.
+/// it has no title). A Lysarkiv preset's conversion lists no fields.
 pub fn read_preset(path: &Path, fallback: &str) -> Result<(Format, Conversion), String> {
     read_any(path, fallback)
         .map(|read| (read.format, read.conversion))
@@ -254,7 +254,7 @@ pub enum Action {
     Rename { from: String },
     /// Not imported: the group already has the same preset by that name.
     AlreadyImported,
-    /// Not imported: it carries nothing PWL has.
+    /// Not imported: it carries nothing Lysarkiv has.
     Empty,
     /// Not imported: the profile choice in the review excludes it.
     ProfileSkipped,
@@ -287,11 +287,11 @@ pub struct Planned {
     pub format: Option<Format>,
     /// The group of its own: a Camera Raw preset's, else its folder's name.
     pub pack: String,
-    /// The PWL group it goes into: the one asked for, else its pack.
+    /// The Lysarkiv group it goes into: the one asked for, else its pack.
     pub group: String,
     /// The preset's own name: its title, else its file's.
     pub title: String,
-    /// The PWL preset's name as stored: its title, or "Title 2" when that
+    /// The Lysarkiv preset's name as stored: its title, or "Title 2" when that
     /// is taken in the group.
     pub name: String,
     pub action: Action,
@@ -350,7 +350,7 @@ impl Plan {
         groups
     }
 
-    /// The tools PWL lacks that the readable presets use, most used first.
+    /// The tools Lysarkiv lacks that the readable presets use, most used first.
     pub fn missing_tools(&self) -> Vec<ToolUse> {
         let mut uses: Vec<ToolUse> = Vec::new();
         for tool in self
@@ -463,7 +463,7 @@ fn walk(
 }
 
 /// A preset file's own group: a Camera Raw preset's, else its folder's
-/// name; a PWL preset chosen on its own goes into [`DEFAULT_GROUP`], as
+/// name; a Lysarkiv preset chosen on its own goes into [`DEFAULT_GROUP`], as
 /// it did before it was exported.
 fn pack_of(path: &Path, format: Option<Format>, group: Option<&str>, alone: bool) -> String {
     if alone && format == Some(Format::Pwl) {
@@ -934,7 +934,7 @@ pub fn report(plan: &Plan, verbose: bool) -> String {
     }
     let tools = plan.missing_tools();
     if !tools.is_empty() {
-        text.push_str("not imported, PWL has no tool for them yet:\n");
+        text.push_str("not imported, Lysarkiv has no tool for them yet:\n");
         for usage in tools {
             text.push_str(&format!(
                 "  {}: {} preset{}\n",

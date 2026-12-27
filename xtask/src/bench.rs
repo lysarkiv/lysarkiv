@@ -214,7 +214,7 @@ fn measure(
             "--locked",
             "-q",
             "-p",
-            "photo-workflow-desktop",
+            "lysarkiv",
             "--test",
             "checks",
             "ui_check::stage_bench_ui_tick",

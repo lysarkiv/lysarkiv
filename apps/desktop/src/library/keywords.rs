@@ -1,4 +1,4 @@
-//! The keyword tree in the Library (#228 step 2): the sidebar's KEYWORDS
+//! The keyword tree in the grid (#228 step 2): the sidebar's KEYWORDS
 //! section, with counts and the selection's checkboxes; the keyword
 //! dialogs (New Keyword…, Rename…, Edit Keyword…, Move to…, Merge Into…,
 //! Delete… and Add Keywords…, Cmd-K); the Info panel's Keywords field and

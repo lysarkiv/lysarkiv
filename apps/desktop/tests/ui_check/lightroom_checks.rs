@@ -835,7 +835,7 @@ fn lightroom_reference_shows_beside_develop(
 /// File > Import Lightroom Catalog… (#185) on the synthetic catalog: the
 /// dry run reports before anything is written, a moved root folder is
 /// pointed at its new place, the policy changes the counts, and the import
-/// is one Library undo step that links each photo to its Lightroom image.
+/// is one archive undo step that links each photo to its Lightroom image.
 /// It brings Lightroom's keyword tree and collections (#228 step 4): the
 /// dry run's COLLECTIONS AND KEYWORDS section, "Also import unused
 /// keywords" and the details' disclosure; undo takes them out again. The
@@ -1282,11 +1282,11 @@ pub(super) fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() 
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// Library > Apply Lightroom Collections and Keywords… (#228 step 4) on
+/// Archive > Apply Lightroom Collections and Keywords… (#228 step 4) on
 /// photos imported before: links in the first form and flat keywords. The
 /// dry run reads the links and the `.lrcat` (read only) and writes nothing;
 /// Apply nests the flat keywords under their Lightroom paths and adds the
-/// photos to Lightroom's collections as one Library undo step; a second
+/// photos to Lightroom's collections as one archive undo step; a second
 /// run finds nothing to do. The dialog fits a 13" screen.
 pub(super) fn lightroom_backfill_dry_runs_applies_and_undoes_as_one_step() {
     use crate::control::widgets;

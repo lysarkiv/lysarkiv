@@ -1,15 +1,15 @@
 ## Panels, layout and appearance
 
 The layout fits a 13" laptop (the window's minimum is 900 × 560): a slim
-header with the **Library**, **Loupe** and **Develop** buttons, the side
+header with the **Grid**, **Loupe** and **Develop** buttons, the side
 panel and the filmstrip.
 
-- **Tab** hides or shows the side panel (the grid's Library sidebar,
+- **Tab** hides or shows the side panel (the grid's Archive sidebar,
   Develop's panel, the Loupe's Info panel, the crop tool's panel) and
   **Shift-Tab** every panel (header, side panel and filmstrip). **View ▸ Show Header**, **Show Side Panel**,
   **Show Info Panel** and **Show Filmstrip** pick them one by one.
 - Drag the edge of the side panel or the filmstrip to resize it.
-- The Library, Compare, the Loupe and Develop each remember their own
+- The grid, Compare, the Loupe and Develop each remember their own
   panels and sizes, next to the archive.
 - **Lysarkiv ▸ Settings…** (**Cmd-,**) shows Settings in the
   main window, over the view you were in. **Esc**, **Done** or **Cmd-,**
@@ -48,7 +48,7 @@ panel and the filmstrip.
   and Develop's [info overlay](info-panel.md#info-overlay), whether it shows briefly
   when changing photos or always, and its size: Small, Medium or Large.
 - These preferences live in
-  `~/Library/Application Support/Photo Workflow Lab/preferences`, a small
+  `~/Library/Application Support/Lysarkiv/preferences`, a small
   versioned `key=value` file (`appearance.accent` is `theme`, a swatch's
   name or `#rrggbb`; `overlay.info1.line1` to
   `overlay.info2.line3` keep changed overlay lines, `overlay.show` is

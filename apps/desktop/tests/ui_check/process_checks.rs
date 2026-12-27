@@ -6,7 +6,7 @@ use super::*;
 /// current process as one step, enabling Sharpening and keeping every
 /// adjustment byte for byte; undo restores process 2 and redo the update.
 /// The thumbnail is developed anew. In the Library, Photo ▸ Update to
-/// Current Process updates the rest of the selection as one Library step,
+/// Current Process updates the rest of the selection as one archive step,
 /// undone and redone photo by photo.
 pub(super) fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
     use crate::control::widgets;

@@ -1,10 +1,10 @@
 // Import Presets… (#175, #255): the dry-run review of develop presets
-// (PWL's own, Lightroom templates, Lightroom and Camera Raw XMP presets;
+// (Lysarkiv's own, Lightroom templates, Lightroom and Camera Raw XMP presets;
 // each file's format read from its content), read only, before anything is
 // written. Rust (src/presets/import.rs) reads and converts them and builds
 // the rows: a heading per pack (folder), its presets when open, each with
 // its format, and the fields of the one preset opened, each with what
-// became of it. Importing writes PWL presets, one Library undo step. A path
+// became of it. Importing writes Lysarkiv presets, one archive undo step. A path
 // that cannot be read or holds no presets shows why as the problem. Reading
 // and writing run in the background; meanwhile the problem line shows how
 // far they are and Cancel stops them.
@@ -31,13 +31,13 @@ export struct PresetImportRow {
     // A group's or preset's name, or a field's (Lightroom's, e.g.
     // "Highlights2012").
     label: string,
-    // A field's value as Lightroom shows it, or a preset's format ("PWL",
+    // A field's value as Lightroom shows it, or a preset's format ("Lysarkiv",
     // "lrtemplate", "XMP", "unknown").
     value: string,
     // A preset's action ("Import", "Already imported", …) or a field's
     // outcome ("mapped", "approximated", "skipped", "neutral", "ignored").
     status: string,
-    // A group's counts, a preset's ("54 mapped · 1 skipped"), or the PWL
+    // A group's counts, a preset's ("54 mapped · 1 skipped"), or the Lysarkiv
     // control a field became, or why not.
     detail: string,
     expanded: bool,
@@ -54,7 +54,7 @@ export global PresetImportState {
     in property <[PresetImportCount]> counts: [];
     in property <[ImportProfileRow]> profiles: [];
     in property <[PresetImportRow]> rows: [];
-    // The tools PWL does not have yet that the presets use, with how
+    // The tools Lysarkiv does not have yet that the presets use, with how
     // many presets use each.
     in property <[PresetImportCount]> missing: [];
     // The group to import into; "" imports each pack into its own.
@@ -245,7 +245,7 @@ export component PresetImportDialog inherits Rectangle {
                         overflow: elide;
                     }
                     Text {
-                        text: "Read only: the preset files are never run or changed. PWL, Lightroom and Camera Raw presets are told apart by their content, whatever their extension. Each preset becomes a PWL preset holding just the values it sets. Nothing is written until you import.";
+                        text: "Read only: the preset files are never run or changed. Lysarkiv, Lightroom and Camera Raw presets are told apart by their content, whatever their extension. Each preset becomes a Lysarkiv preset holding just the values it sets. Nothing is written until you import.";
                         color: Palette.muted;
                         font-size: Metrics.font-sm;
                         wrap: word-wrap;
@@ -290,7 +290,7 @@ export component PresetImportDialog inherits Rectangle {
 
                         if PresetImportState.missing.length > 0: VerticalLayout {
                             spacing: Metrics.space-xs;
-                            Heading { text: "NOT IMPORTED: TOOLS PWL DOES NOT HAVE YET"; }
+                            Heading { text: "NOT IMPORTED: TOOLS Lysarkiv DOES NOT HAVE YET"; }
                             for count in PresetImportState.missing: CountRow { count: count; }
                         }
                     }

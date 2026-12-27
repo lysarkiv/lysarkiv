@@ -1,6 +1,6 @@
 ## Export
 
-**File ▸ Export…** (Shift-Cmd-E) writes the Library selection, or the
+**File ▸ Export…** (Shift-Cmd-E) writes the grid selection, or the
 photo in Develop, as JPEGs with their develop settings:
 
 - **Destination**: a folder (**Choose…**).
@@ -42,11 +42,7 @@ photo in Develop, as JPEGs with their develop settings:
 
 The export runs in the background; the strip at the bottom shows progress
 and cancels it. The choices, and the profile last exported with, are
-remembered for the archive. The same render is available from the command
-line as `pwl export` (`--name` takes the same templates,
-`--keywords hierarchy|leaves` and `--output-sharpen` the same sharpening;
-see
-[`apps/render-cli`](../../apps/render-cli/README.md)).
+remembered for the archive.
 
 ### Metadata privacy
 
@@ -82,7 +78,7 @@ On the command line, use `--metadata all`, `all-except-location`,
 | `{version}` | The photo version's name; nothing for the Original, and a `-` just before it goes too, so `{original}-{version}` gives `DSCF1234` or `DSCF1234-B&W` |
 
 Export in Develop uses the open version's edits and name, even if it is
-not current. Export from the Library grid uses each photo's current
+not current. Export from the grid uses each photo's current
 version.
 
 The capture time is the camera's own clock as the archive read it from
@@ -146,14 +142,14 @@ Screen (Standard)". In the dialog's **Profile** row:
 - **Rename…** and **Delete** rename and delete the chosen profile (its
   choices stay in the dialog).
 
-**File ▸ Export with ▸ *profile*** exports the Library selection, or the
+**File ▸ Export with ▸ *profile*** exports the grid selection, or the
 photo in Develop, with that profile at once, without the dialog and
 without changing the dialog's remembered choices. If the profile's folder
 is missing or cannot be written to, the dialog opens with the profile
 chosen and says so; a missing folder is created when you click **Export**.
 
 Profiles are yours, shared by every archive, in
-`~/Library/Application Support/Photo Workflow Lab/Export Profiles.json`,
+`~/Library/Application Support/Lysarkiv/Export Profiles.json`,
 next to the [presets](presets.md#presets) folder. A profiles file written by a newer
 version of the app is used but never changed (the dialog says it is
 read-only), and an entry this version cannot read is kept as it is.

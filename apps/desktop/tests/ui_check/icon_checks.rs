@@ -146,7 +146,7 @@ fn the_build_embeds_only_the_icons_the_ui_names() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let phosphor = manifest.join("../../assets/icons/phosphor");
     let used = build_icons::names_used(&manifest.join("../../crates/desktop-ui/ui"));
-    let embedded: BTreeSet<String> = photo_workflow_desktop_ui::ICONS_SOURCE
+    let embedded: BTreeSet<String> = lysarkiv_ui::ICONS_SOURCE
         .lines()
         .filter_map(|line| line.trim().strip_prefix("out property <string> "))
         .map(|line| line.split(':').next().unwrap().to_owned())

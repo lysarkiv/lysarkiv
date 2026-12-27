@@ -1,4 +1,4 @@
-//! FOLDERS (#227 step 2): the Library sidebar's section of volumes and
+//! FOLDERS (#227 step 2): the Archive sidebar's section of volumes and
 //! their catalogued folders, the volume and folder sources, Include
 //! Subfolders, adding a folder to the catalog and background synchronisation.
 //!
@@ -343,7 +343,7 @@ pub enum Place {
     Folder(VolumeId, String),
 }
 
-/// FOLDERS' state in the Library.
+/// FOLDERS' state in the grid.
 #[derive(Debug)]
 pub(super) struct Folders {
     pub tree: FolderTree,
@@ -354,7 +354,7 @@ pub(super) struct Folders {
     pub syncing: HashSet<VolumeId>,
     /// The folder each volume's synchronisation is walking.
     pub walking: HashMap<VolumeId, PathBuf>,
-    /// Library ▸ Include Subfolders, for the session.
+    /// Archive ▸ Include Subfolders, for the session.
     pub subfolders: bool,
     /// How long the last tree took to read and build.
     pub built_in: Duration,
@@ -821,7 +821,7 @@ impl LibraryController {
         }
     }
 
-    /// Library ▸ Include Subfolders.
+    /// Archive ▸ Include Subfolders.
     pub fn include_subfolders(&self) -> bool {
         self.folders.subfolders
     }
@@ -851,7 +851,7 @@ impl LibraryController {
     /// (changed, missing, back) and adds none.
     pub fn synchronize(&mut self, place: Place, check: bool) -> Result<String, String> {
         if self.index.is_none() {
-            return Err("the Library is unavailable".to_owned());
+            return Err("The archive can't be opened".to_owned());
         }
         let (volume, folder, name) = match &place {
             Place::Volume(volume) => {
@@ -899,7 +899,7 @@ impl LibraryController {
     /// volume that is not online, or one that cannot be read, is refused.
     pub fn sync_folder(&mut self, folder: &Path) -> Result<String, String> {
         if self.index.is_none() {
-            return Err("the Library is unavailable".to_owned());
+            return Err("The archive can't be opened".to_owned());
         }
         if let Some((volume, _)) = self.place_of(folder)
             && let Some(node) = self.folders.tree.volume(volume)
@@ -975,7 +975,7 @@ impl LibraryController {
     pub fn add_folder(&mut self, folder: &Path) -> Result<(), String> {
         let index = self.index.as_ref().ok_or_else(|| {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
-            format!("the Library is unavailable: {reason}")
+            format!("The archive can't be opened: {reason}")
         })?;
         eprintln!("library: adding {} to the archive", folder.display());
         index.add_folder(folder);
@@ -1437,7 +1437,7 @@ mod tests {
     /// The tree's cost on a large catalog (#227): 100,000 photos in 5,000
     /// folders under one catalogued folder, as `reload_folders` reads and
     /// builds it, and a folder's and the volume's photos as sources read
-    /// them. Run with `cargo test --release -p photo-workflow-desktop --
+    /// them. Run with `cargo test --release -p lysarkiv --
     /// --ignored --nocapture measures_the_folder_tree`.
     #[test]
     #[ignore = "a measurement: about a minute to set up"]

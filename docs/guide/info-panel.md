@@ -2,7 +2,7 @@
 
 **I** in the grid and **Shift-I** in the Loupe (**View ▸ Show Info
 Panel**) show or hide the current photo's read-only metadata: beside the
-grid in the Library (hidden at first), and as the Loupe's side panel. Its sections are **Camera & Lens**, **Exposure**,
+grid (hidden at first), and as the Loupe's side panel. Its sections are **Camera & Lens**, **Exposure**,
 **Capture**, the **Fujifilm Recipe** for a RAF (film simulation, grain,
 colour chrome, white balance and shift, tone, sharpness, noise reduction
 and dynamic range) or the **Nikon Picture Control** for a NEF (its name,
@@ -68,7 +68,7 @@ default; the original photo is never changed. Exports embed those edits
   each stored field is one step that **Edit ▸ Undo** takes back. **Return**
   also gives the keys back to the grid, so culling keys work again; **Esc**
   drops what you typed. While you type, letters never cull, and **Cmd-Z**
-  undoes the typing, not the Library.
+  undoes the typing, not the archive.
 - **Keywords** are comma-separated names or `>` paths in the
   [keyword tree](keywords.md#keywords). As you type one, keywords already in the
   archive are suggested below the field: click one, or press **Tab** for
@@ -90,11 +90,11 @@ archive until you turn it on. Descriptive and keyword edits, including undo
 and redo, save the latest archive values. Keyword paths, parents and
 synonyms follow the same export settings as exported JPEGs.
 
-**Library ▸ Metadata ▸ Save to Sidecars** saves the whole archive now,
+**Archive ▸ Metadata ▸ Save to Sidecars** saves the whole archive now,
 even with automatic saving off. Use it for photos you edited before
 turning the switch on or photos that were offline at the time. Files
 that are missing, offline, read-only or unreadable are skipped and
-reported. The library indexes RAW formats, including DNG, but not JPEGs.
+reported. Lysarkiv indexes RAW formats, including DNG, but not JPEGs.
 A DNG beside another photo of the same name saves to `NAME.dng.xmp`,
 leaving that other photo's `NAME.xmp` alone. Until the DNG has its own
 file, it shows the shared `NAME.xmp`. Saving the other photo doesn't

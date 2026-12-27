@@ -1,5 +1,7 @@
 # Design proposal: presets and camera recipes (#188)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 **Status:** approved after Thomas's review on 2026-11-21. Step 1 (the
 model, the per-user storage with its LUT shelf, and the `develop.preset.*`
 commands) and step 2 (the Presets section in Develop, the Save dialog and
@@ -212,7 +214,7 @@ not to an archive:
 
 | Option | For | Against |
 |---|---|---|
-| **A per-user folder of JSON files**, `~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json` | Shared by every archive; a preset file *is* the export format; easy to back up, share and inspect; survives an archive rebuild | A preset can refer to a LUT that the open archive lacks (solved below); writes must be atomic; names must be made filename-safe |
+| **A per-user folder of JSON files**, `~/Library/Application Support/Lysarkiv/Presets/<group>/<name>.json` | Shared by every archive; a preset file *is* the export format; easy to back up, share and inspect; survives an archive rebuild | A preset can refer to a LUT that the open archive lacks (solved below); writes must be atomic; names must be made filename-safe |
 | A folder beside each archive, `<archive>.presets/` (the first draft) | Next to the LUT library it refers to, like the crop presets (#100) | Each archive has its own presets |
 | A table in an archive | Transactions | Per archive; needs separate import and export |
 
@@ -225,7 +227,7 @@ reason, and are never rewritten. Writes go to a temporary file and are renamed
 into place, as export does.
 
 **LUTs across archives.** Since #368 LUTs live in one app-wide store,
-`Photo Workflow Lab/LUTs/<folder>/<name>.cube` beside the `Presets` folder,
+`Lysarkiv/LUTs/<folder>/<name>.cube` beside the `Presets` folder,
 and every archive and preset uses it, by fingerprint (SHA-256). The earlier
 per-archive `<archive>.luts/` libraries and the presets' `Preset LUTs` shelf
 are moved into it, a file at a time once its copy is verified. The store is
@@ -594,7 +596,7 @@ questions 10 to 12 are new, raised by the redirections.
 
 1. **Storage.** *Thomas:* central to the app, so presets are available in
    every archive. *Now:* a per-user folder of JSON files,
-   `~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json`,
+   `~/Library/Application Support/Lysarkiv/Presets/<group>/<name>.json`,
    with a LUT shelf so presets that use a LUT work in any archive. The file
    is also the export format.
 2. **Partial presets.** *Decided:* registry ids as the unit, saved by

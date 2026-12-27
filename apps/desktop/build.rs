@@ -38,7 +38,7 @@ fn main() {
             "--color",
             "never",
             "--package",
-            "photo-workflow-desktop",
+            "lysarkiv",
             "--edges",
             "normal,no-proc-macro",
             "--prefix",

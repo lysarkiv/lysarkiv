@@ -43,7 +43,8 @@ pub fn path() -> Option<PathBuf> {
     if crate::test_support::enabled() {
         return TEST_PATH.with(|slot| slot.borrow().clone());
     }
-    std::env::var_os("PHOTO_WORKFLOW_PREFERENCES")
+    std::env::var_os("LYSARKIV_PREFERENCES")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_PREFERENCES"))
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .or_else(|| develop_settings::presets::user_data_dir().map(|dir| dir.join("preferences")))
@@ -282,7 +283,7 @@ impl Preferences {
     fn write(&self, path: &Path) -> io::Result<()> {
         if self.version > 1 {
             return Err(io::Error::other(
-                "Preferences were written by a newer app; update Photo Workflow Lab before changing them",
+                "Preferences were written by a newer app; update Lysarkiv before changing them",
             ));
         }
         if let Some(parent) = path
@@ -1015,7 +1016,7 @@ pub fn install(
             "Read Adobe's Profile Folders",
             "Whether Adobe's camera profile folders (Camera Raw's and Lightroom Classic's) are \
              also read in place (#368), remembered app-wide; off by default, so only profiles \
-             imported into the app's profile store are used. PWL_CAMERA_PROFILE_DIRS, when \
+             imported into the app's profile store are used. LYSARKIV_CAMERA_PROFILE_DIRS, when \
              set, still replaces them.",
         )
         .param(ParamSpec::optional(

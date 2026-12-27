@@ -17,7 +17,7 @@ fn fixtures() -> PathBuf {
 }
 
 /// The mixed pack (#255): a template named `.json`, one that returns its
-/// table, a classic template, a Camera Raw preset, a PWL preset, JSON that
+/// table, a classic template, a Camera Raw preset, a Lysarkiv preset, JSON that
 /// is no preset, and a text file the folder walk leaves out.
 fn mixed() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mixed/Synthetic Mixed Pack")
@@ -221,6 +221,27 @@ fn the_dry_run_names_groups_and_writes_nothing() {
         "{text}"
     );
     assert!(!store.presets_dir().exists(), "a dry run writes nothing");
+}
+
+#[test]
+fn a_single_pack_plans_without_writing_and_imports_only_once() {
+    let workspace = Workspace::new("single-pack");
+    let store = workspace.store();
+    let source = fixtures().join("Synthetic Pack");
+    let dry_run = plan(&source, &store, None).unwrap();
+    assert_eq!(dry_run.items.len(), 3);
+    assert_eq!(dry_run.to_import(), 2);
+    assert_eq!(dry_run.groups(), ["Synthetic Pack"]);
+    assert_eq!(dry_run.missing_tools()[0].tool, Tool::Dehaze);
+    assert!(!store.presets_dir().exists(), "planning writes nothing");
+
+    let (written, failed) = apply(&dry_run, &store);
+    assert_eq!(failed, None);
+    assert_eq!(written.len(), 2);
+    let group = store.presets_dir().join("Synthetic Pack");
+    assert!(group.join("Synthetic Film.json").is_file());
+    assert!(group.join("Synthetic Fade.json").is_file());
+    assert_eq!(plan(&source, &store, None).unwrap().to_import(), 0);
 }
 
 #[test]
@@ -580,7 +601,7 @@ fn a_mixed_folder_imports_each_file_by_its_content() {
         ("Synthetic Camera Raw.xmp", "XMP", "import"),
         ("Synthetic Classic.lrtemplate", "lrtemplate", "import"),
         ("Synthetic Json Template.json", "lrtemplate", "import"),
-        ("Synthetic Look.json", "PWL", "import"),
+        ("Synthetic Look.json", "Lysarkiv", "import"),
         ("Synthetic Returned.json", "lrtemplate", "import"),
         (
             "notes.json",
@@ -600,10 +621,10 @@ fn a_mixed_folder_imports_each_file_by_its_content() {
             .as_ref()
             .map(|conversion| conversion.fields.len()),
         Some(0),
-        "a PWL preset has no Lightroom fields"
+        "a Lysarkiv preset has no Lightroom fields"
     );
     let text = report(&plan, false);
-    assert!(text.contains("Synthetic Look [PWL] import"), "{text}");
+    assert!(text.contains("Synthetic Look [Lysarkiv] import"), "{text}");
     assert!(
         text.contains("Synthetic Json Template [lrtemplate] import"),
         "{text}"
@@ -614,7 +635,7 @@ fn a_mixed_folder_imports_each_file_by_its_content() {
     let group = store.presets_dir().join("Synthetic Mixed Pack");
     let (look, _) =
         Preset::decode(&fs::read_to_string(group.join("Synthetic Look.json")).expect("written"))
-            .expect("a PWL preset");
+            .expect("a Lysarkiv preset");
     assert_eq!(look.controls().len(), 2);
     let again = preset_import::plan(&mixed(), &store, None).expect("again");
     assert_eq!(again.to_import(), 0, "{}", report(&again, false));
@@ -689,4 +710,121 @@ fn reading_and_writing_report_progress_and_stop_when_asked() {
         "stops before the third preset"
     );
     assert_eq!(store.list()[0].presets.len(), 2);
+}
+
+fn set_control(adjustments: &mut Adjustments, assignment: &str) {
+    let (id, value) = assignment.split_once('=').unwrap();
+    develop_settings::control(id)
+        .unwrap()
+        .set(adjustments, value.parse().unwrap())
+        .unwrap();
+}
+
+fn set_curve(adjustments: &mut Adjustments, curve: &str) {
+    let (channel, points) = curve.split_once('=').unwrap();
+    adjustments
+        .tone_curve
+        .set_points(
+            develop_settings::CurveChannel::from_id(channel).unwrap(),
+            &develop_settings::parse_curve_points(points).unwrap(),
+        )
+        .unwrap();
+}
+
+/// A photo's own edits, as in #248: Basic values and a custom white
+/// balance, which a look preset leaves alone.
+fn edited_photo() -> Adjustments {
+    let mut settings = Adjustments::default();
+    for assignment in [
+        "light.exposure=0.75",
+        "light.whites=15",
+        "detail.texture=4",
+        "white_balance.temperature=5050",
+        "white_balance.tint=19",
+    ] {
+        set_control(&mut settings, assignment);
+    }
+    settings
+}
+
+#[test]
+fn an_imported_preset_equals_the_equivalent_registry_edits() {
+    let mut typed = edited_photo();
+    for assignment in [
+        "light.contrast=10",
+        "light.highlights=-30",
+        "light.shadows=20",
+        "light.blacks=15",
+        "color.vibrance=-5",
+        "color.saturation=8",
+        "detail.clarity=5",
+        "detail.sharpen_amount=35",
+        "detail.sharpen_radius=1.1",
+        "detail.sharpen_detail=20",
+        "detail.sharpen_masking=10",
+        "tone_curve.shadows=-10",
+        "tone_curve.darks=5",
+        "tone_curve.lights=-5",
+        "tone_curve.highlights=10",
+        "color_mixer.red_hue=6",
+        "color_mixer.orange_hue=-4",
+        "color_mixer.yellow_hue=-12",
+        "color_mixer.green_hue=18",
+        "color_mixer.blue_hue=-8",
+        "color_mixer.red_saturation=-6",
+        "color_mixer.orange_saturation=4",
+        "color_mixer.yellow_saturation=-15",
+        "color_mixer.green_saturation=-22",
+        "color_mixer.aqua_saturation=-10",
+        "color_mixer.blue_saturation=12",
+        "color_mixer.red_luminance=-12",
+        "color_mixer.orange_luminance=6",
+        "color_mixer.yellow_luminance=3",
+        "color_mixer.green_luminance=-8",
+        "color_mixer.blue_luminance=-14",
+        "calibration.red_hue=7",
+        "calibration.red_saturation=9",
+        "calibration.green_hue=-6",
+        "calibration.green_saturation=4",
+        "calibration.blue_hue=-3",
+        "calibration.blue_saturation=11",
+        "calibration.shadows_tint=-4",
+    ] {
+        set_control(&mut typed, assignment);
+    }
+    for curve in [
+        "rgb=0:20,64:60,128:132,192:200,255:245",
+        "red=0:0,128:134,255:255",
+        "green=0:5,255:255",
+        "blue=0:0,100:92,255:250",
+    ] {
+        set_curve(&mut typed, curve);
+    }
+    typed.tone_curve.set_splits([20.0, 45.0, 80.0]);
+    typed.profile = ProfileAdjustments::named("Adobe Standard");
+
+    for file in [
+        "Synthetic Pack/Synthetic Film.lrtemplate",
+        "xmp/Synthetic Film.xmp",
+    ] {
+        let (_, conversion) = read_preset(&fixtures().join(file), "Film").expect(file);
+        let imported = conversion.preset.apply_to(&edited_photo());
+        assert_eq!(imported, typed, "{file}");
+    }
+}
+
+#[test]
+fn a_partial_preset_changes_only_what_it_holds() {
+    let mut before = edited_photo();
+    set_curve(&mut before, "blue=0:0,128:120,255:255");
+    let (_, conversion) = read_preset(
+        &fixtures().join("Synthetic Pack/Synthetic Fade.lrtemplate"),
+        "Fade",
+    )
+    .unwrap();
+    let imported = conversion.preset.apply_to(&before);
+    let mut expected = before;
+    set_curve(&mut expected, "rgb=0:24,255:236");
+    assert_eq!(imported, expected);
+    assert!(read_preset(&fixtures().join("missing.lrtemplate"), "Missing").is_err());
 }

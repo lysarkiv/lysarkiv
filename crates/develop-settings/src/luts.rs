@@ -329,8 +329,7 @@ fn load_verified(path: &Path, id: &str) -> Option<Lut3d> {
     Lut3d::parse_cube(&bytes).ok()
 }
 
-/// Reads and parses a `.cube` file without importing it (as `pwl render
-/// --lut` does), interning its table: its id and table.
+/// Reads a `.cube` file without importing it, returning its id and interned table.
 pub fn load_file(path: &Path) -> Result<(String, &'static Lut3d), LutLibraryError> {
     let bytes = read_bounded(path)?;
     let lut = Lut3d::parse_cube(&bytes)?;

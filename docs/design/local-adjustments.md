@@ -1,5 +1,7 @@
 # Design proposal: masked local adjustments (#198)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 **Status:** reviewed. Thomas agreed with every recommended answer on
 2026-11-21; they are recorded under [Decisions](#decisions). **Step 1 (engine
 and schema) is implemented**; see [Masked local adjustments

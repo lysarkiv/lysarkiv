@@ -27,7 +27,7 @@ impl DiskImage {
             .args([
                 "create", "-quiet", "-size", "200m", "-fs", "APFS", "-type", "SPARSE",
             ])
-            .args(["-volname", "PWL Demo Share"])
+            .args(["-volname", "Lysarkiv Demo Share"])
             .arg(&image)
             .status();
         if !created.is_ok_and(|status| status.success()) {

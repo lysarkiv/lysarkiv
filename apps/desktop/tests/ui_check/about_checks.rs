@@ -4,7 +4,7 @@ use slint::{ComponentHandle, Model};
 
 use super::{Harness, menu_item};
 use crate::about;
-use photo_workflow_desktop_ui::about::AboutPage;
+use lysarkiv_ui::about::AboutPage;
 
 #[test]
 fn about_opens_from_the_menu_with_ordered_credits_and_licence() {
@@ -12,7 +12,9 @@ fn about_opens_from_the_menu_with_ordered_credits_and_licence() {
     let workspace = workspace.path();
     let catalog = workspace.join("catalog.sqlite3");
     let mut ui = Harness::start(&catalog);
-    let starter = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK").filter(|path| !path.is_empty());
+    let starter = std::env::var_os("LYSARKIV_FILM_PACK")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
+        .filter(|path| !path.is_empty());
     if let Some(starter) = &starter {
         let zip = workspace.join("starter-1.0.0.zip");
         std::fs::copy(starter, &zip).expect("copy starter pack");

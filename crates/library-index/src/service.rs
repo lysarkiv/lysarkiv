@@ -684,7 +684,7 @@ impl IndexService {
                     Ok(filed) => {
                         let message = filed.undecided.unwrap_or_else(|| match reach {
                             Reach::NoAccess => format!(
-                                "Photo Workflow Lab needs access to {}: {ACCESS_HINT}",
+                                "Lysarkiv needs access to {}: {ACCESS_HINT}",
                                 path.display()
                             ),
                             Reach::Unresponsive => format!("{} is not responding", path.display()),
@@ -1643,7 +1643,7 @@ impl ScanContext {
             (None, Reach::NoAccess) => Some((
                 ScanOutcome::NoAccess,
                 format!(
-                    "Photo Workflow Lab needs access to {}: {ACCESS_HINT}",
+                    "Lysarkiv needs access to {}: {ACCESS_HINT}",
                     folder.display()
                 ),
             )),
@@ -1946,7 +1946,7 @@ impl ScanContext {
                 Reach::NoAccess => (
                     ScanOutcome::NoAccess,
                     Some(format!(
-                        "Photo Workflow Lab needs access to {}: {ACCESS_HINT}",
+                        "Lysarkiv needs access to {}: {ACCESS_HINT}",
                         folder.display()
                     )),
                     Vec::new(),
@@ -2258,7 +2258,7 @@ pub fn offline_message(volume: &Volume) -> String {
         VolumeState::Offline => format!("{name} is not connected"),
         VolumeState::Unresponsive => format!("{name} is not responding"),
         VolumeState::NoAccess => {
-            format!("Photo Workflow Lab needs access to {name}: {ACCESS_HINT}")
+            format!("Lysarkiv needs access to {name}: {ACCESS_HINT}")
         }
     }
 }

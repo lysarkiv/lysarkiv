@@ -6,7 +6,7 @@ use super::*;
 /// 27" (2560x1440), both at 2x as on a Retina screen. Drawn by the software
 /// renderer, so Develop's viewport is empty (no GPU). Run with
 /// `PHOTO_WORKFLOW_UI_SNAPSHOT=/path/prefix cargo test --release -p
-/// photo-workflow-desktop -- --ignored ui_rollout_screenshots`.
+/// lysarkiv -- --ignored ui_rollout_screenshots`.
 pub(super) fn ui_rollout_screenshots() {
     use i_slint_core::window::WindowInner;
     use serde_json::{Value, json};

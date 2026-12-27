@@ -28,7 +28,7 @@ export global LayoutState {
     // them (`view.pane_size`).
     in-out property <length> side-width: Metrics.panel-width;
     in-out property <length> filmstrip-height: LibraryMetrics.filmstrip-height;
-    // The Library sidebar's width (#228), the grid's side width kept while
+    // The Archive sidebar's width (#228), the grid's side width kept while
     // another view shows, so the grid behind it never reflows.
     in-out property <length> library-side-width: Metrics.panel-width;
     // Rust applies the current view's panels after a view change.
@@ -47,7 +47,7 @@ export global LayoutState {
 export component Splitter inherits Rectangle {
     // A vertical line between columns, or a horizontal one between rows.
     in property <bool> vertical: true;
-    // The pane is before it (left, as the Library sidebar is) rather than
+    // The pane is before it (left, as the Archive sidebar is) rather than
     // after it.
     in property <bool> leading: false;
     // The pane's size as shown, and its bounds.

@@ -75,17 +75,20 @@ const CROP_FIT_EASE: Duration = Duration::from_millis(160);
 /// frame reach the screen, timed from the step to the photo (or the
 /// renderer starting), and the native window properties (see
 /// [`crate::window_chrome`]).
-const TRACE_VARIABLE: &str = "PHOTO_WORKFLOW_DEVELOP_TRACE";
+fn trace_variable() -> Option<std::ffi::OsString> {
+    std::env::var_os("LYSARKIV_DEVELOP_TRACE")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_DEVELOP_TRACE"))
+}
 
 /// Whether `PHOTO_WORKFLOW_DEVELOP_TRACE` asks for stderr milestones.
 pub fn trace_enabled() -> bool {
-    std::env::var_os(TRACE_VARIABLE).is_some_and(|value| !value.is_empty())
+    trace_variable().is_some_and(|value| !value.is_empty())
 }
 
 /// Whether `PHOTO_WORKFLOW_DEVELOP_TRACE=frames` also asks for a line per
 /// frame composed and per stand-in shown (#196).
 fn trace_frames() -> bool {
-    std::env::var_os(TRACE_VARIABLE).is_some_and(|value| value == "frames")
+    trace_variable().is_some_and(|value| value == "frames")
 }
 
 /// Opt-in stderr milestones for measuring the real app by hand.

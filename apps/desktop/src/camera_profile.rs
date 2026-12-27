@@ -27,7 +27,7 @@ pub enum ProfileRequest<'a> {
     /// No choice: the profile a DNG embeds where its process renders with
     /// one (#284), else none.
     Clear,
-    /// *None* (#293): PWL's own colour, even for a DNG that embeds a
+    /// *None* (#293): Lysarkiv's own colour, even for a DNG that embeds a
     /// profile.
     None,
     /// *Embedded* (#293): the profile the DNG embeds.
@@ -177,13 +177,13 @@ pub fn note(profile: &ProfileAdjustments, camera: Option<&str>) -> Option<Note> 
         let name = camera_profiles::canonical_profile_name(name);
         (
             NoteKind::Adobe,
-            format!("Lightroom used {name}; shown with PWL colour."),
+            format!("Lightroom used {name}; shown with Lysarkiv colour."),
         )
     } else if camera_profiles::has_profile_named(name) {
         (
             NoteKind::OtherCamera,
             format!(
-                "{name} is not made for this camera ({}); shown with PWL colour.",
+                "{name} is not made for this camera ({}); shown with Lysarkiv colour.",
                 camera.unwrap_or_default()
             ),
         )
@@ -191,7 +191,7 @@ pub fn note(profile: &ProfileAdjustments, camera: Option<&str>) -> Option<Note> 
         (
             NoteKind::NotInstalled,
             format!(
-                "Profile not installed: {name}. Shown with PWL colour until it is imported \
+                "Profile not installed: {name}. Shown with Lysarkiv colour until it is imported \
                  (Settings › Profiles)."
             ),
         )
@@ -288,7 +288,7 @@ struct Menu {
 /// The menu for `profile` among the camera's `installed` profiles. With
 /// an `embedded` profile that the file's process renders with, the first
 /// entries are "Embedded (<name>)", selected without a choice (#284), and
-/// "None", PWL's own colour (#293); otherwise "None" clears the choice.
+/// "None", Lysarkiv's own colour (#293); otherwise "None" clears the choice.
 fn menu(profile: &ProfileAdjustments, installed: &[String], embedded: Option<&str>) -> Menu {
     let embedded = embedded.map(|name| format!("Embedded ({name})"));
     let mut entries = match &embedded {
@@ -471,7 +471,7 @@ mod tests {
             note(&typo, camera),
             Some(Note {
                 kind: NoteKind::Adobe,
-                text: "Lightroom used Adobe Standard; shown with PWL colour.".to_owned(),
+                text: "Lightroom used Adobe Standard; shown with Lysarkiv colour.".to_owned(),
             })
         );
         assert!(!settles(
@@ -519,7 +519,7 @@ mod tests {
         }
 
         // No choice and Embedded both select the embedded profile; None
-        // (#293) is PWL's own colour.
+        // (#293) is Lysarkiv's own colour.
         let apple = Some("Apple Embedded Color Profile");
         let both = [
             "Embedded (Apple Embedded Color Profile)",

@@ -106,7 +106,7 @@ Amount 0 removes it), and the label gains the Amount ("Apply Preset
 is fixed.
 
 **Storage.** Presets are per user, not per archive:
-`~/Library/Application Support/Photo Workflow Lab/Presets/<group>/<name>.json`
+`~/Library/Application Support/Lysarkiv/Presets/<group>/<name>.json`
 (the default archive's folder, also when `--catalog` names another), one
 level of group folders; files directly in `Presets` are the group "". New
 presets go to "My Looks". Names compare case-insensitively within a group;

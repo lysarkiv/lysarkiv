@@ -1,17 +1,17 @@
-//! Lightroom and Camera Raw develop presets into PWL presets (#175, step
+//! Lightroom and Camera Raw develop presets into Lysarkiv presets (#175, step
 //! 1): `.lrtemplate` files (Lua tables, read by a small bounded parser and
 //! never executed, [`lua`]) and `.xmp` presets (`crs:` fields, through
 //! `raw_loader`'s bounded XMP reader), mapped field by field
-//! ([`mapping`]) into normal, partial PWL presets with a report of what
-//! was mapped, approximated or skipped and which PWL tools are missing.
+//! ([`mapping`]) into normal, partial Lysarkiv presets with a report of what
+//! was mapped, approximated or skipped and which Lysarkiv tools are missing.
 //!
-//! The mapping is the one Lightroom-field → PWL mapping: the Lightroom
+//! The mapping is the one Lightroom-field → Lysarkiv mapping: the Lightroom
 //! catalog import reads a photo's develop settings through it too
 //! ([`read_develop_text`]).
 //!
-//! The desktop app's Import Presets… and the `pwl presets import` command
-//! both use [`plan`] (the dry run) then [`apply`]. A file's format is read
-//! from its content, not its extension (#255), and PWL's own presets are
+//! The desktop app's Import Presets… uses [`plan`] (the review) then
+//! [`apply`]. A file's format is read
+//! from its content, not its extension (#255), and Lysarkiv's own presets are
 //! planned alongside Lightroom's ([`read_preset`]).
 
 mod fields;

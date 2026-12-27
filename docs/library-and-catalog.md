@@ -1,4 +1,4 @@
-# Library and Archive Direction
+# Archive Direction
 
 ## Purpose
 
@@ -6,9 +6,11 @@ The application should make large, long-lived photo collections practical to bro
 
 A primary target is a photographer whose collection spans decades, terabytes of originals, multiple storage devices, and periods when some originals are offline. Archive operations should remain fast because browsing and filtering use indexed metadata and cached previews rather than repeatedly reading original RAW files.
 
-## Library model
+<a name="library-model"></a>
 
-A **library** is a logical archive containing:
+## Archive model
+
+An **archive** contains:
 
 - stable asset identities;
 - references to originals and sidecars;
@@ -766,7 +768,7 @@ is the window's starting point when there is no photo to open:
   `library_shutdown_during_indexing_joins_promptly_and_keeps_the_catalog_consistent`
   covers this.
 
-The thumbnail cache lives in `~/Library/Caches/Photo Workflow Lab` next to
+The thumbnail cache lives in `~/Library/Caches/Lysarkiv` next to
 the default archive. With `--catalog PATH` it lives in `PATH.cache`. It is
 never placed next to the originals. Edited photos' developed thumbnails
 (#108) live in its `thumbnails/developed/` directory, keyed by their
@@ -783,8 +785,8 @@ software renderer (a pessimistic stand-in for the GPU window), and keeps the
 archive and cache in a temp dir. To run it:
 
 ```sh
-PHOTO_WORKFLOW_LIBRARY_BENCH=/path/to/folder cargo test --release \
-  -p photo-workflow-desktop library_bench -- --ignored --nocapture
+LYSARKIV_LIBRARY_BENCH=/path/to/folder cargo test --release \
+  -p lysarkiv library_bench -- --ignored --nocapture
 ```
 
 Measured on an Apple-silicon Mac (8 cores, shared with other work):
@@ -794,7 +796,7 @@ Measured on an Apple-silicon Mac (8 cores, shared with other work):
 | 1,002 APFS clones of the fixtures | 101–140 ms / 31–39 ms | 36.5 s (bare indexer on the same machine: 35.0 s) | 3.8 / 6.8 / 51 ms (one run: 4.1 / 14.3 / 248 ms) |
 | 10 private RAFs (GFX 50R, X-Pro2, XF10) | 188 ms / 29 ms | 0.35 s | 3.5 / 3.8 / 4.0 ms |
 
-The release app (`photo-workflow-desktop --catalog <tmp> <folder>`, woken
+The release app (`lysarkiv --catalog <tmp> <folder>`, woken
 through its event loop) had the first of the 1,002 thumbnails in the grid
 after 589 ms, including startup, and a 17.3 s cold scan. The window could
 not be drawn in that unattended session, so frame times come from the

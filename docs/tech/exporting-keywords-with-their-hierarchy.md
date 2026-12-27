@@ -1,5 +1,7 @@
 ### Exporting keywords with their hierarchy (#228, step 3)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Export writes keywords per [the design](../design/collections-and-keywords.md#export).
 No schema change.
 

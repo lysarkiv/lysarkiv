@@ -5,14 +5,14 @@
 //!   checklist of groups. The groups are the registry's sections, so new
 //!   sections appear without UI changes. Crop & Rotate is opt-in.
 //! - **Paste** (Cmd-Shift-V) applies them to the photo open in Develop (one
-//!   step of its history) or to the Library selection.
+//!   step of its history) or to the grid selection.
 //! - **Sync** (Cmd-Shift-S) applies the current photo's settings to the rest
-//!   of the Library selection, after the same checklist.
+//!   of the grid selection, after the same checklist.
 //! - **Reset All** (Cmd-Shift-R, #118) returns every develop setting of the
-//!   photo open in Develop, or of the Library selection, to a never-edited
+//!   photo open in Develop, or of the grid selection, to a never-edited
 //!   photo's: one undo step, with the history kept.
 //! - **Update to Current Process** (#140) moves the photo open in Develop,
-//!   or the Library selection, to the latest process version, keeping every
+//!   or the grid selection, to the latest process version, keeping every
 //!   adjustment: one undo step, like Reset All.
 //!
 //! A paste, sync, reset or update onto several photos is one step of the
@@ -328,7 +328,7 @@ impl Ui {
             .collect();
         if targets.is_empty() {
             return self.report(
-                "Select the photos to sync to in the Library (Shift- or Cmd-click), \
+                "Select the photos to sync to in the grid (Shift- or Cmd-click), \
                  then Sync again"
                     .into(),
             );
@@ -407,7 +407,7 @@ impl Ui {
     }
 
     /// Reset All (#118): the open photo as one step of its history, or the
-    /// Library selection as one Library step.
+    /// grid selection as one archive step.
     fn reset_all(&self) {
         self.editor.finish_crop();
         if self.in_library() {
@@ -432,7 +432,7 @@ impl Ui {
 
     /// Reset Geometry (#169): the open photo's framing as one step of its
     /// history (in the crop tool while it is open, which stays open), or
-    /// the Library selection's as one Library step.
+    /// the grid selection's as one archive step.
     fn reset_geometry(&self) {
         if self.in_library() {
             self.editor.finish_crop();
@@ -557,7 +557,7 @@ impl Ui {
                 state.set_process_ready(true);
             }
             Err(error) => {
-                eprintln!("photo-workflow warning: {error}");
+                eprintln!("lysarkiv warning: {error}");
                 state.set_dialog_note(error.into());
             }
         }
@@ -675,7 +675,7 @@ impl Ui {
         );
     }
 
-    /// Paste or sync onto several photos: one Library undo step.
+    /// Paste or sync onto several photos: one archive undo step.
     fn apply_to(&self, targets: &[PhotoId], transfer: &SettingsTransfer, verb: &str) {
         // The open photo's editor must not hold an uncommitted crop.
         self.editor.finish_crop();
@@ -706,7 +706,7 @@ impl Ui {
                 });
             }
             Err(error) => {
-                eprintln!("photo-workflow warning: {error}");
+                eprintln!("lysarkiv warning: {error}");
                 self.report(error);
             }
         }

@@ -1,7 +1,7 @@
 //! The style lab (#260): candidate styles for the Develop UI overhaul
 //! (#158), side by side, drawn by Slint from the app's own theme.
 //!
-//! `pwl-style-lab` (and `cargo xtask style-lab`) measures the motion
+//! `lysarkiv-style-lab` (and `cargo xtask style-lab`) measures the motion
 //! variants, exports the gallery as PNGs and records the motion variants
 //! as mp4, into `target/style-lab`. `--run` opens the lab as a live window
 //! on the app's renderer instead.
@@ -18,9 +18,9 @@ use slint::ComponentHandle;
 slint::include_modules!();
 
 const HELP: &str = "\
-pwl-style-lab: the style lab (#260)
+lysarkiv-style-lab: the style lab (#260)
 
-usage: pwl-style-lab [all|export|measure|record|run] [--out DIR] [--size 13in|27in]
+usage: lysarkiv-style-lab [all|export|measure|record|run] [--out DIR] [--size 13in|27in]
 
   all      measure, export and record (the default)
   export   the gallery pages as PNGs, both themes, 13\" and 27\", at 2x
@@ -101,7 +101,7 @@ fn measure(out: &Path) -> std::io::Result<Vec<String>> {
 fn unmeasured() -> Vec<String> {
     feel::VARIANTS
         .iter()
-        .map(|variant| format!("{variant}: not measured (pwl-style-lab measure)"))
+        .map(|variant| format!("{variant}: not measured (lysarkiv-style-lab measure)"))
         .collect()
 }
 
@@ -164,7 +164,7 @@ fn main() {
     let options = match options() {
         Ok(options) => options,
         Err(error) => {
-            eprintln!("pwl-style-lab: {error}\n\n{HELP}");
+            eprintln!("lysarkiv-style-lab: {error}\n\n{HELP}");
             std::process::exit(2);
         }
     };
@@ -180,7 +180,7 @@ fn main() {
             .map_err(Into::into),
     };
     if let Err(error) = result {
-        eprintln!("pwl-style-lab: {error}");
+        eprintln!("lysarkiv-style-lab: {error}");
         std::process::exit(1);
     }
 }

@@ -3,13 +3,13 @@
 See [Fujifilm high-ISO exposure](guide/fujifilm-exposure.md) for process 18's
 brightness correction and how to update an existing photo.
 
-How to use Photo Workflow Lab, view by view. The [README](../README.md)
+How to use Lysarkiv, view by view. The [README](../README.md)
 has the short version; [Development](development.md) covers building and
 tooling.
 
 Keys are given as on macOS: **Cmd** is Ctrl and **Option** is Alt on other
 platforms. Every menu item and key runs a named command (`cull.flag`,
-`view.zoom`, …); `photo-workflow-desktop --commands` prints them all, with
+`view.zoom`, …); `lysarkiv --commands` prints them all, with
 their menus and keys, as JSON.
 
 <!-- Topic links also keep the former in-page anchors working. -->
@@ -17,7 +17,7 @@ their menus and keys, as JSON.
 - <a name="opening-photos-and-the-catalog"></a>[Opening photos and the archive](guide/opening-photos.md#opening-photos-and-the-archive)
   - <a name="importing-photos"></a>[Importing photos](guide/opening-photos.md#importing-photos)
     - <a name="copying-from-a-card"></a>[Copying from a card](guide/opening-photos.md#copying-from-a-card)
-- <a name="library"></a>[Library](guide/library.md#library)
+- <a name="library"></a>[Grid](guide/library.md#grid)
   - <a name="folders"></a>[Folders](guide/library.md#folders)
 - <a name="collections"></a>[Collections](guide/collections.md#collections)
   - <a name="smart-collections"></a>[Smart collections](guide/collections.md#smart-collections)
@@ -67,9 +67,7 @@ their menus and keys, as JSON.
   - <a name="output-sharpening"></a>[Output sharpening](guide/export.md#output-sharpening)
   - <a name="export-profiles"></a>[Export profiles](guide/export.md#export-profiles)
 - <a name="panels-layout-and-appearance"></a>[Panels, layout and appearance](guide/panels-layout-and-appearance.md#panels-layout-and-appearance)
-- <a name="help-and-the-command-line"></a>[Help and the command line](guide/help-and-the-command-line.md#help-and-the-command-line)
-  - <a name="help-menu"></a>[Help menu](guide/help-and-the-command-line.md#help-menu)
-  - <a name="command-line"></a>[Command line](guide/help-and-the-command-line.md#command-line)
+- <a name="help-menu"></a>[Help menu](guide/help.md#help-menu)
 - <a name="keyboard-shortcuts"></a>[Keyboard shortcuts](guide/keyboard-shortcuts.md#keyboard-shortcuts)
 - <a name="menus"></a>[Menus](guide/menus.md#menus)
 - <a name="about-lysarkiv"></a>[About Lysarkiv](guide/about.md#about-lysarkiv)

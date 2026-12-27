@@ -1,4 +1,4 @@
-//! Smart collections in the Library (#228 step 5): their counts, kept
+//! Smart collections in the grid (#228 step 5): their counts, kept
 //! current off the UI thread, and the rules editor.
 //!
 //! A smart collection's photos are whatever its rules match now

@@ -675,7 +675,7 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
         CommandSpec::new(
             "develop.preset.new",
             "Save Current Settings as Preset…",
-            "Opens the Save Preset dialog for the open photo's settings (in the Library, \
+            "Opens the Save Preset dialog for the open photo's settings (in the grid, \
              the current photo's): a name, a group and the setting groups to save \
              (Shift-Cmd-N).",
         )
@@ -687,7 +687,7 @@ pub(super) fn register(ui: &Ui, registry: &Registry) {
         CommandSpec::new(
             "develop.preset.update",
             "Update Preset",
-            "Saves the open photo's settings (in the Library, the current photo's) into a \
+            "Saves the open photo's settings (in the grid, the current photo's) into a \
              preset, for the same setting groups it has.",
         )
         .param(name())

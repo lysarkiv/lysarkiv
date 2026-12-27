@@ -1,12 +1,12 @@
 ## Archives
 
-An archive keeps your Library, edits and culling. Photos stay where they
+An archive keeps your photo index, edits and culling. Photos stay where they
 are; switching archives never moves or deletes them.
 
 Use **File > New Archive...** to choose a folder and name for an empty
 archive. The suggested name ends in `.sqlite3`; existing files are never
-replaced. **File > Open Archive...** opens an existing Photo Workflow Lab
-archive. Both panels are sheets on the Library window and can be cancelled.
+replaced. **File > Open Archive...** opens an existing Lysarkiv
+archive. Both panels are sheets over the grid and can be cancelled.
 Older archives use the normal migrations and backups. Newer archives and
 other files are refused without changing their contents.
 

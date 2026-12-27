@@ -91,8 +91,7 @@ impl Default for ExportOptions {
 }
 
 impl ExportOptions {
-    /// The render an export of a photo with `edits` makes: exactly what
-    /// `pwl render --size N` renders for the same settings.
+    /// The render an export of a photo with `edits` makes.
     pub fn render_request(&self, edits: EditParameters) -> RenderRequest {
         RenderRequest {
             edits,

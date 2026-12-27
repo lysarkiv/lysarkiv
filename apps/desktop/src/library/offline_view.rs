@@ -3,7 +3,7 @@
 //! Available offline and Thumbnail only), what the photo open in the Loupe,
 //! Compare or Develop shows while its original is offline (a chip, Develop's
 //! read-only notice with Connect, Lightroom's preview or "No preview"), and
-//! Library ▸ Offline Previews…, the sheet of each volume's policy and what
+//! Archive ▸ Offline Previews…, the sheet of each volume's policy and what
 //! each choice would cost.
 
 use std::collections::{HashMap, HashSet};
@@ -457,7 +457,7 @@ impl LibraryController {
         }
     }
 
-    /// Library ▸ Offline Previews….
+    /// Archive ▸ Offline Previews….
     pub fn show_offline_previews(&mut self) -> Result<(), String> {
         let app = self.app.upgrade().ok_or("no window")?;
         self.offline_pass_status()?;

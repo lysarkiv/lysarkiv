@@ -637,7 +637,7 @@ processes, two runs each:
 
 So a 1:1 tile costs about 3.4× (544²) and 2.6× (1056²) as long, and about
 5× the CPU; a 544² region runs on 3 threads (one per 256-row band). For the
-whole private X-Pro2 RAF, `pwl render` takes 2.0–2.2 s against 2.5 s
+whole private X-Pro2 RAF, the former `pwl render` took 2.0–2.2 s against 2.5 s
 (15.5 s CPU) for LibRaw 0.22.2 `dcraw_emu -q 3`. About 17 % of the CPU time is
 system time from fresh per-tile buffers, so reusing per-thread scratch
 buffers is the first lever if 1:1 tiles become latency-critical.
@@ -655,7 +655,6 @@ tap loop is the obvious lever if coarse levels ever become latency-critical.
   (`CameraWhiteBalance`, `develop_region_with`, `bin_with`; see "White
   balance (#59)" in `docs/technical-direction.md`). Only the D65 colour matrix
   is used for temperature and tint; other edits apply downstream.
-- Developed frames are never rotated. `CameraMetadata::orientation` carries
-  the file's EXIF orientation (missing or unreadable tags are `Normal`) for
-  callers to apply; `apps/render-cli` does, the desktop app does not yet.
-- The region path is not yet wired into `apps/desktop`.
+- RAW frames are developed without rotation. `CameraMetadata::orientation`
+  carries the file's EXIF orientation (missing or unreadable tags are `Normal`)
+  so the caller can apply it.

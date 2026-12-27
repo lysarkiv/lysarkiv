@@ -256,7 +256,7 @@ fn register_volumes(registry: &Registry, context: &Context) {
             "library.volume.connect",
             "Connect",
             "Asks macOS to mount a network volume's share: `volume`, or without it the \
-             source's (Library ▸ Connect Volume).",
+             source's (Archive ▸ Connect Volume).",
         )
         .param(ParamSpec::optional(
             "volume",
@@ -442,8 +442,8 @@ fn register_culling(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.undo",
-            "Undo Library Step",
-            "Undoes the Library's last step: culling, settings pasted or synced onto \
+            "Undo Archive Step",
+            "Undoes the archive's last step: culling, settings pasted or synced onto \
              several photos, or Lightroom presets imported.",
         )
         .menu("Photo"),
@@ -456,8 +456,8 @@ fn register_culling(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.redo",
-            "Redo Library Step",
-            "Redoes the Library's next step.",
+            "Redo Archive Step",
+            "Redoes the archive's next step.",
         )
         .menu("Photo"),
         context.when(|app| app.global::<CullState>().get_can_redo()),
@@ -584,7 +584,7 @@ fn register_grid(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.open_folder",
             "Open Folder",
-            "Shows a folder in the Library, scanning it: `path`, or one chosen in the folder \
+            "Shows a folder in the grid, scanning it: `path`, or one chosen in the folder \
              picker. Not in a menu: File ▸ Import Photos… (#305) brings photos in, and FOLDERS \
              shows the ones in the archive.",
         )
@@ -611,7 +611,7 @@ fn register_grid(registry: &Registry, context: &Context) {
             "nav.step",
             "Step",
             "In Develop, opens the previous (-1) or next (1) developable photo of the \
-             Library; while comparing, brings in another candidate.",
+             grid's sequence; while comparing, brings in another candidate.",
         )
         .param(ParamSpec::required(
             "delta",
@@ -631,7 +631,7 @@ fn register_grid(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "nav.open",
             "Open Photo",
-            "Opens the photo at `index` of the Library's sequence (the filmstrip) in Develop.",
+            "Opens the photo at `index` of the grid's sequence (the filmstrip) in Develop.",
         )
         .param(ParamSpec::required(
             "index",
@@ -650,7 +650,7 @@ fn register_grid(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "view.grid",
-            "Library Grid",
+            "Grid",
             "Returns to the grid; a comparison ends with its two photos selected, a \
              survey with the photos it started from.",
         )
@@ -836,7 +836,7 @@ fn register_filter(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.filter",
             "Filter",
-            "Changes the Library filter, as the filter bar does: `flag`, `rating`, \
+            "Changes the grid filter, as the filter bar does: `flag`, `rating`, \
              `label` and `keyword` toggle their part (as a click does) or, with `on`, \
              set it; `unreviewed` shows only unreviewed photos or not; `text` searches \
              as the search field does (empty stops); `clear` (applied first) shows \

@@ -101,7 +101,7 @@ pub fn startup(
     default: Option<PathBuf>,
 ) -> Result<(PathBuf, Option<String>), String> {
     if let Some(path) = explicit {
-        return Ok((path, None));
+        return Ok((crate::data_migration::archive_path(path), None));
     }
     let prefs = match Preferences::load() {
         Ok(prefs) => prefs,
@@ -136,7 +136,7 @@ pub fn startup(
 
 pub fn title(path: &Path) -> String {
     format!(
-        "{} — Photo Workflow Lab",
+        "{} — Lysarkiv",
         path.file_stem()
             .unwrap_or(path.as_os_str())
             .to_string_lossy()

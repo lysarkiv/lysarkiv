@@ -776,7 +776,7 @@ impl Plan {
             candidates.push(plan.find_root(root, library, progress)?);
         }
         progress
-            .start("Checking for photos already in this Library", Some(total))
+            .start("Checking for photos already in this archive", Some(total))
             .map_err(read_cancelled)?;
         for (root, candidates) in candidates.into_iter().enumerate() {
             plan.resolve_root(root, candidates, library, progress)?;
@@ -985,7 +985,7 @@ impl Plan {
             .map_err(read_cancelled)?;
         let candidates = self.find_root(root, library, progress)?;
         progress
-            .start("Checking for photos already in this Library", Some(total))
+            .start("Checking for photos already in this archive", Some(total))
             .map_err(read_cancelled)?;
         self.resolve_root(root, candidates, library, progress)?;
         progress
@@ -1645,7 +1645,7 @@ impl Plan {
             });
         }
         progress
-            .start("Writing photos to the Library", Some(photos.len() as u64))
+            .start("Writing photos to the archive", Some(photos.len() as u64))
             .map_err(read_cancelled)?;
         let import = LightroomImport {
             policy: policy.id().to_owned(),

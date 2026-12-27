@@ -155,7 +155,9 @@ pub(super) fn an_exposure_drag_to_plus_three_shows_highlight_clipping() {
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let mut ui = Harness::start(&workspace.join("catalog.sqlite3"));
-    let capture = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT").is_some();
+    let capture = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
+        .is_some();
     if capture {
         ui.set_scale(2.0);
     }

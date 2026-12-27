@@ -146,7 +146,7 @@ When sharing the concept, ask reviewers:
 
 | Decision | Status |
 |---|---|
-| Working project name | Open; “Photo Workflow Lab” remains a working concept |
+| Product name | Lysarkiv, decided in #402 on 2026-12-25. “Photo Workflow Lab” was the working name. |
 | Primary target user | Direction documented around photographers with large local libraries; validate with users |
 | Primary operating system | Open; technical evidence is currently macOS/Metal only |
 | Folder browsing versus managed archive | Direction selected: ordinary user-controlled originals indexed by a local archive |

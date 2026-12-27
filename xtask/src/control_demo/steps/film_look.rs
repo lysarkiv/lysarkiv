@@ -44,7 +44,7 @@ fn film_look(client: &mut Client) -> Result<(), Box<dyn Error>> {
 
 /// The film stage (#479): a preset carrying the starter pack's Portra 400
 /// look (the look-drift film recipe's) is imported and applied, as the
-/// Film panel (#481) does. With `PHOTO_WORKFLOW_FILM_PACK` naming the
+/// Film panel (#481) does. With `LYSARKIV_FILM_PACK` naming the
 /// starter pack ZIP, the pack is installed in the demo's film store and the
 /// preview and the export show the film; without it the export is
 /// unchanged (the look says its data is missing). Undo returns to the
@@ -54,7 +54,9 @@ fn film_look(client: &mut Client) -> Result<(), Box<dyn Error>> {
 fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<dyn Error>> {
     const NAME: &str = "Film Demo Portra 400";
     const EDGE: &str = "1024";
-    let pack = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK").filter(|pack| !pack.is_empty());
+    let pack = std::env::var_os("LYSARKIV_FILM_PACK")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
+        .filter(|pack| !pack.is_empty());
     let packs = pack.is_some();
     // Run alone (`--only film-look`), the app starts in the grid.
     if alone {

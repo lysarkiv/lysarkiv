@@ -101,7 +101,7 @@ pub fn remove(
 pub fn cull(library: &RefCell<LibraryController>, command: CullCommand, advance: bool) {
     let culled = library.borrow_mut().survey_cull(command, advance);
     if let Err(error) = culled {
-        eprintln!("photo-workflow warning: {error}");
+        eprintln!("lysarkiv warning: {error}");
         library.borrow_mut().report(error);
     }
 }

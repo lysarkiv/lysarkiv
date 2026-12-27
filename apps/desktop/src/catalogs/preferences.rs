@@ -46,10 +46,13 @@ pub fn read_text(path: &Path) -> Result<String, String> {
 impl Preferences {
     pub fn load() -> Result<Self, String> {
         let path = crate::preferences::path().ok_or("No app preferences folder is available")?;
-        Self::parse(&read_text(&path)?)
+        Self::parse(&read_text(&path)?, crate::data_migration::archive_path)
     }
 
-    fn parse(text: &str) -> Result<Self, String> {
+    pub(crate) fn parse(
+        text: &str,
+        archive_path: impl Fn(PathBuf) -> PathBuf,
+    ) -> Result<Self, String> {
         let mut prefs = Self::default();
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             match key.trim() {
@@ -62,9 +65,12 @@ impl Preferences {
                     prefs.recent =
                         serde_json::from_str(value).map_err(|error| error.to_string())?;
                     prefs.recent.truncate(8);
+                    prefs.recent = prefs.recent.into_iter().map(&archive_path).collect();
                 }
                 "catalog.last" => {
-                    prefs.last = serde_json::from_str(value).map_err(|error| error.to_string())?;
+                    prefs.last = serde_json::from_str::<Option<PathBuf>>(value)
+                        .map_err(|error| error.to_string())?
+                        .map(&archive_path);
                 }
                 _ => {}
             }
@@ -75,7 +81,7 @@ impl Preferences {
     pub fn change(change: impl FnOnce(&mut Self)) -> Result<Self, String> {
         let path = crate::preferences::path().ok_or("No app preferences folder is available")?;
         let text = read_text(&path)?;
-        let mut prefs = Self::parse(&text)?;
+        let mut prefs = Self::parse(&text, crate::data_migration::archive_path)?;
         change(&mut prefs);
         let mut text = text
             .lines()

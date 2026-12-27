@@ -64,11 +64,11 @@ pub const METHODS: &[(&str, &str)] = &[
     ),
     (
         "ui.inspect",
-        "Mode, photo, controls, Film look and installed data, Library and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state.",
+        "Mode, photo, controls, Film look and installed data, archive and culling, the survey (photos, active photo, tile rects), export, render status and timings, queues, caches, frames, GPU, process memory, open files and window state.",
     ),
     (
         "ui.settle",
-        "{timeout_ms?}: waits until the Library is idle, no export runs, the Develop panel's sections have finished opening or closing and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
+        "{timeout_ms?}: waits until scanning and thumbnails are idle, no export runs, the Develop panel's sections have finished opening or closing and the open photo's newest frame is settled, then renders a frame; returns settle_ms and ui.inspect.",
     ),
     (
         "ui.screenshot",

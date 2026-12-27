@@ -51,7 +51,7 @@ fn read_progress_is_ordered_and_counted() {
     );
     assert!(
         position("Matching photos to files on disk")
-            < position("Checking for photos already in this Library")
+            < position("Checking for photos already in this archive")
     );
     for (index, update) in reports.iter().enumerate() {
         if let Some(total) = update.total
@@ -154,7 +154,7 @@ fn import_reports_preparation_and_writes_and_cancel_rolls_back() {
     for stop in [
         None,
         Some("Reading orientation and develop settings"),
-        Some("Writing photos to the Library"),
+        Some("Writing photos to the archive"),
     ] {
         let dir =
             std::env::temp_dir().join(format!("pwl364-apply-{}-{stop:?}", std::process::id()));
@@ -221,7 +221,7 @@ fn import_reports_preparation_and_writes_and_cancel_rolls_back() {
             assert!(
                 reports
                     .iter()
-                    .any(|update| update.step == "Writing photos to the Library"
+                    .any(|update| update.step == "Writing photos to the archive"
                         && update.done == 3
                         && update.total == Some(3))
             );

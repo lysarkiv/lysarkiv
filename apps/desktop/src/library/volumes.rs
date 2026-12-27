@@ -636,7 +636,7 @@ mod tests {
     /// The one test of the real [`DesktopMounts`] (#309); every other test
     /// gives the Library a fake mount table. It reads the mount table and
     /// asks about the startup disk only, never another volume. Opt in with
-    /// `cargo test -p photo-workflow-desktop -- --ignored real_desktop_mounts`.
+    /// `cargo test -p lysarkiv -- --ignored real_desktop_mounts`.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "asks the real system about the startup disk: run with --ignored"]

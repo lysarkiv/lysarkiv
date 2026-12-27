@@ -1,5 +1,5 @@
 //! Offline previews (#227, step 3): `library.previews.*`, the commands
-//! behind Library ▸ Offline Previews…, Settings ▸ Previews (#441) and the
+//! behind Archive ▸ Offline Previews…, Settings ▸ Previews (#441) and the
 //! Available Offline / Not Offline marks on FOLDERS, COLLECTIONS and sets.
 
 use std::path::Path;
@@ -29,11 +29,11 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         CommandSpec::new(
             "library.previews.show",
             "Offline Previews…",
-            "Shows Library ▸ Offline Previews…: each network or external volume's policy, \
+            "Shows Archive ▸ Offline Previews…: each network or external volume's policy, \
              what it keeps and what each choice would cost, the budget for viewed \
              previews and Free Space Now.",
         )
-        .menu("Library"),
+        .menu("Archive"),
         context.when(always),
         context.run(|_, library, _, _| library.borrow_mut().show_offline_previews()),
     );

@@ -1,13 +1,13 @@
 //! A photo's own Lightroom develop settings (#319): the preset mapping
 //! plus the fields presets skip as per-photo ([`Skip::PerPhoto`]), carried
-//! onto PWL's own tools as a starting point, not as an emulation of
+//! onto Lysarkiv's own tools as a starting point, not as an emulation of
 //! Lightroom:
 //!
 //! - the crop and its angle onto Geometry's crop and straighten, and
 //!   Lightroom's orientation onto the quarter turns and flip;
-//! - lens profile corrections on or off (PWL corrects with its own lens
+//! - lens profile corrections on or off (Lysarkiv corrects with its own lens
 //!   data, not Adobe's profiles);
-//! - linear and radial gradient masks, with the local adjustments PWL's
+//! - linear and radial gradient masks, with the local adjustments Lysarkiv's
 //!   masks have (#198);
 //! - heal and clone spots (#131).
 //!
@@ -20,7 +20,7 @@
 //! Raw's XMP fields are documented. The crop rectangle is rotated by
 //! `CropAngle` about its centre: `(CropLeft, CropTop)` is its top-left
 //! corner and `(CropRight, CropBottom)` its bottom-right, so its sides
-//! follow from the diagonal. PWL's spots are in the stored frame too; its
+//! follow from the diagonal. Lysarkiv's spots are in the stored frame too; its
 //! masks are in the as-shot frame (the stored frame under the file's EXIF
 //! orientation) and its crop in the oriented frame.
 
@@ -43,7 +43,7 @@ pub struct PhotoFrame {
     /// Lightroom's orientation of the image, as an EXIF orientation
     /// `1..=8` (`Adobe_images.orientation`).
     pub lightroom: u8,
-    /// The file's own EXIF orientation as PWL applies it, when known;
+    /// The file's own EXIF orientation as Lysarkiv applies it, when known;
     /// `None` takes Lightroom's, so no turn is added.
     pub exif: Option<u8>,
 }
@@ -154,7 +154,7 @@ pub fn not_carried(row: &FieldReport) -> Option<String> {
             AI_MASK => "AI masks (never carried: no AI)".to_owned(),
             what => format!("{} (never carried: no AI)", without_article(what)),
         },
-        Skip::MissingTool(tool) => format!("{} (not in PWL yet)", tool.label()),
+        Skip::MissingTool(tool) => format!("{} (not in Lysarkiv yet)", tool.label()),
         Skip::Unsupported(BRUSH_MASK) => "Brush masks (not carried yet)".to_owned(),
         Skip::Unsupported(RANGE_MASK) => "Range masks (not carried yet)".to_owned(),
         Skip::Unsupported(why) if mask_row => format!("Masks: {}", without_article(why)),
@@ -285,7 +285,7 @@ impl Turn {
     }
 }
 
-/// The local adjustment fields PWL's masks carry: Lightroom's field, the
+/// The local adjustment fields Lysarkiv's masks carry: Lightroom's field, the
 /// mask control, and the factor from Lightroom's stored value (`−1..1`;
 /// exposure in quarter stops of the `±4` EV slider).
 const LOCAL_FIELDS: &[(&str, &str, f64)] = &[
@@ -310,7 +310,7 @@ const LOCAL_2010: &[(&str, &str)] = &[
 /// Local fields that are not adjustments, or neutral at these values.
 const LOCAL_NEUTRAL: &[(&str, f64)] = &[("LocalCurveRefineSaturation", 100.0)];
 
-/// The process 2012 Basic tone fields: carried onto PWL's own tone
+/// The process 2012 Basic tone fields: carried onto Lysarkiv's own tone
 /// controls, which respond alike but not identically.
 const TONE_2012: &[&str] = &[
     "Exposure2012",
@@ -492,7 +492,7 @@ impl<'a> Photo<'a> {
         }
         if field.starts_with("LensProfile") || field.starts_with("CustomLensProfile") {
             return Some(row(Outcome::Ignored(
-                "Adobe's lens profile; PWL corrects with its own lens data",
+                "Adobe's lens profile; Lysarkiv corrects with its own lens data",
             )));
         }
         None
@@ -527,7 +527,7 @@ impl<'a> Photo<'a> {
             {
                 Outcome::Approximated {
                     to,
-                    note: "Lightroom's process 2012 tone onto PWL's own: close, not identical"
+                    note: "Lightroom's process 2012 tone onto Lysarkiv's own: close, not identical"
                         .to_owned(),
                 }
             }
@@ -541,7 +541,7 @@ impl<'a> Photo<'a> {
             Outcome::Skipped(Skip::PerPhoto) => {
                 if field == "AutoLateralCA" {
                     Outcome::Skipped(Skip::Unsupported(
-                        "Lightroom's chromatic aberration removal; PWL has Defringe",
+                        "Lightroom's chromatic aberration removal; Lysarkiv has Defringe",
                     ))
                 } else {
                     Outcome::Skipped(Skip::Unsupported(NOT_YET))
@@ -599,7 +599,7 @@ impl<'a> Photo<'a> {
         }
     }
 
-    /// Lightroom's crop in PWL's oriented frame.
+    /// Lightroom's crop in Lysarkiv's oriented frame.
     fn crop(&self) -> Crop {
         let left = self.number("CropLeft").unwrap_or(0.0);
         let top = self.number("CropTop").unwrap_or(0.0);
@@ -649,7 +649,7 @@ impl<'a> Photo<'a> {
                 -f64::from(Geometry::MAX_STRAIGHTEN),
                 f64::from(Geometry::MAX_STRAIGHTEN),
             );
-            note = Some("PWL straightens up to 45°");
+            note = Some("Lysarkiv straightens up to 45°");
         }
         let crop = CropRect::new(
             (rect[0] - rect[2] / 2.0) as f32,
@@ -681,7 +681,7 @@ impl<'a> Photo<'a> {
         if self.geometry.profile_corrections {
             Outcome::Approximated {
                 to: "Lens ▸ Profile corrections on".to_owned(),
-                note: "PWL corrects with its own lens data, not Adobe's profile".to_owned(),
+                note: "Lysarkiv corrects with its own lens data, not Adobe's profile".to_owned(),
             }
         } else {
             Outcome::Mapped {
@@ -749,7 +749,9 @@ impl<'a> Photo<'a> {
                     if self.masks.len() >= MAX_MASKS {
                         (
                             kinds,
-                            Outcome::Skipped(Skip::Unsupported("more masks than PWL holds (16)")),
+                            Outcome::Skipped(Skip::Unsupported(
+                                "more masks than Lysarkiv holds (16)",
+                            )),
                         )
                     } else {
                         self.masks.push(mask);
@@ -821,7 +823,7 @@ impl<'a> Photo<'a> {
         if parts.len() > 1 + MAX_PARTS {
             return Err((
                 kinds,
-                Skip::Unsupported("more parts than a PWL mask combines"),
+                Skip::Unsupported("more parts than a Lysarkiv mask combines"),
             ));
         }
         if parts.len() > 1 && parts.iter().any(|part| part.inverted) {
@@ -866,7 +868,7 @@ impl<'a> Photo<'a> {
         notes.extend(edit_notes);
         let mask = mask.sanitized();
         if mask.edits.is_none() && !notes.iter().any(|note| note.contains("not carried")) {
-            notes.push("no adjustment PWL's masks have".to_owned());
+            notes.push("no adjustment Lysarkiv's masks have".to_owned());
         }
         Ok((mask, kinds, notes))
     }
@@ -1001,7 +1003,7 @@ impl<'a> Photo<'a> {
                 (
                     "radial gradient".to_owned(),
                     Ok(shape),
-                    Some("PWL's own radial falloff"),
+                    Some("Lysarkiv's own radial falloff"),
                 )
             }
             "Mask/Paint" => ("brush".to_owned(), Err(Skip::Unsupported(BRUSH_MASK)), None),
@@ -1019,7 +1021,7 @@ impl<'a> Photo<'a> {
             }
             other => (
                 other.trim_start_matches("Mask/").to_lowercase(),
-                Err(Skip::Unsupported("a mask kind PWL does not have")),
+                Err(Skip::Unsupported("a mask kind Lysarkiv does not have")),
                 None,
             ),
         }
@@ -1057,7 +1059,7 @@ impl<'a> Photo<'a> {
             };
             let converted = converted.and_then(|spot| {
                 if self.spots.len() >= MAX_SPOTS {
-                    Err(Skip::Unsupported("more spots than PWL holds (100)"))
+                    Err(Skip::Unsupported("more spots than Lysarkiv holds (100)"))
                 } else {
                     Ok(spot)
                 }
@@ -1217,9 +1219,9 @@ fn range_mask_in_use(range: &LuaTable) -> bool {
 /// preset's, #417) on a mask's edits.
 pub(crate) struct LocalAdjustments {
     pub edits: MaskEdits,
-    /// The adjustments PWL's masks lack, as labels ("Dehaze"), sorted.
+    /// The adjustments Lysarkiv's masks lack, as labels ("Dehaze"), sorted.
     pub missing: Vec<String>,
-    /// A value was beyond PWL's range and is at its limit.
+    /// A value was beyond Lysarkiv's range and is at its limit.
     pub clamped: bool,
 }
 
@@ -1303,7 +1305,7 @@ fn local_edits(correction: &LuaTable, amount: f64) -> (MaskEdits, Vec<String>) {
         notes.push(format!("{} not carried", missing.join(", ")));
     }
     if clamped {
-        notes.push("an adjustment beyond PWL's range, at its limit".to_owned());
+        notes.push("an adjustment beyond Lysarkiv's range, at its limit".to_owned());
     }
     if amount > 1.0 {
         notes.push(format!(
@@ -1345,7 +1347,7 @@ fn retouch_area(spot: &LuaTable) -> Result<(Spot, Option<&'static str>), Skip> {
             SpotMode::Heal,
             Some("Lightroom's content-aware remove, as a heal from its source"),
         ),
-        _ => return Err(Skip::Unsupported("a spot kind PWL does not have")),
+        _ => return Err(Skip::Unsupported("a spot kind Lysarkiv does not have")),
     };
     let shape = spot
         .get("Masks")
@@ -1356,9 +1358,11 @@ fn retouch_area(spot: &LuaTable) -> Result<(Spot, Option<&'static str>), Skip> {
         match shape.get("What").and_then(LuaValue::as_str) {
             Some("Mask/Ellipse") | None => {}
             Some("Mask/Paint") => {
-                return Err(Skip::Unsupported("a brushed spot; PWL's spots are circles"));
+                return Err(Skip::Unsupported(
+                    "a brushed spot; Lysarkiv's spots are circles",
+                ));
             }
-            Some(_) => return Err(Skip::Unsupported("a spot shape PWL does not have")),
+            Some(_) => return Err(Skip::Unsupported("a spot shape Lysarkiv does not have")),
         }
     }
     let get = |names: &[&str]| {
@@ -1396,7 +1400,7 @@ fn retouch_area(spot: &LuaTable) -> Result<(Spot, Option<&'static str>), Skip> {
     make_spot(mode, [x, y, source_x, source_y, radius, feather, opacity]).map(|(spot, clamped)| {
         (
             spot,
-            note.or(clamped.then_some("a radius beyond PWL's, at its limit")),
+            note.or(clamped.then_some("a radius beyond Lysarkiv's, at its limit")),
         )
     })
 }
@@ -1415,7 +1419,7 @@ fn retouch_info(text: &str) -> Result<(Spot, Option<&'static str>), Skip> {
     let mode = match value("spotType").as_deref() {
         Some("clone") => SpotMode::Clone,
         Some("heal") | None => SpotMode::Heal,
-        Some(_) => return Err(Skip::Unsupported("a spot kind PWL does not have")),
+        Some(_) => return Err(Skip::Unsupported("a spot kind Lysarkiv does not have")),
     };
     let (Some(x), Some(y), Some(radius), Some(source_x), Some(source_y)) = (
         number("centerX"),
@@ -1429,7 +1433,7 @@ fn retouch_info(text: &str) -> Result<(Spot, Option<&'static str>), Skip> {
     make_spot(mode, [x, y, source_x, source_y, radius, 0.0, 1.0]).map(|(spot, clamped)| {
         (
             spot,
-            clamped.then_some("a radius beyond PWL's, at its limit"),
+            clamped.then_some("a radius beyond Lysarkiv's, at its limit"),
         )
     })
 }

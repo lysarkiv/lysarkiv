@@ -15,7 +15,7 @@ visual polish.
 Run the reviewed fixture:
 
 ```sh
-cargo run --release --locked -p photo-workflow-desktop -- \
+cargo run --release --locked -p lysarkiv -- \
   fixtures/raw/pentax-k10d-iso100.pef
 ```
 
@@ -26,18 +26,18 @@ that same fixture. User-supplied input is currently restricted to `.pef` and
 Run either reviewed Fujifilm example through the same durable desktop path:
 
 ```sh
-cargo run --release --locked -p photo-workflow-desktop -- \
+cargo run --release --locked -p lysarkiv -- \
   fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf
-cargo run --release --locked -p photo-workflow-desktop -- \
+cargo run --release --locked -p lysarkiv -- \
   fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf
 ```
 
 Edits are saved to the platform data directory by default (on macOS
-`~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`). Use a
+`~/Library/Application Support/Lysarkiv/catalog.sqlite3`). Use a
 throwaway archive to experiment:
 
 ```sh
-cargo run --release --locked -p photo-workflow-desktop -- \
+cargo run --release --locked -p lysarkiv -- \
   --catalog /tmp/photo-workflow-try.sqlite3 fixtures/raw/pentax-k10d-iso100.pef
 ```
 
@@ -51,7 +51,7 @@ archive: the settings and the undo/redo history are restored.
 Print the accepted CLI shape without launching the UI:
 
 ```sh
-cargo run --release --locked -p photo-workflow-desktop -- --help
+cargo run --release --locked -p lysarkiv -- --help
 ```
 
 ## Development diagnostics overlay
@@ -60,7 +60,7 @@ The diagnostics overlay is an explicit Cargo feature so normal builds do not
 perform recurring metric collection or show diagnostics UI:
 
 ```sh
-cargo run --release --locked -p photo-workflow-desktop \
+cargo run --release --locked -p lysarkiv \
   --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
 ```
 
@@ -100,7 +100,7 @@ at the same time:
 
 ```sh
 SLINT_DEBUG_PERFORMANCE=refresh_lazy,overlay \
-  cargo run --release --locked -p photo-workflow-desktop \
+  cargo run --release --locked -p lysarkiv \
   --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
 ```
 
@@ -119,7 +119,7 @@ admission. Neither overlay reads viewport pixels back to the CPU.
 | `viewport-renderer` | Device-limit source fit during RGBA32F packing, validated non-filterable scene-linear source upload, exposure/display shader and CPU reference matched exhaustively on process version, immutable output textures | RAW, Slint |
 | `preview-service` | Worker lifecycle, latest-request coalescing, explicit events and failures | Slint |
 | `slint-render-bridge` | Slint wgpu 30 setup, shared device/queue extraction, texture import | RAW and edit policy |
-| `photo-workflow-desktop` | CLI, Slint callbacks, edit controller (preview/commit/reset/undo/redo and saving), revision creation, resize sequencing, admission, status/error UI | Decoder internals |
+| `lysarkiv` | CLI, Slint callbacks, edit controller (preview/commit/reset/undo/redo and saving), revision creation, resize sequencing, admission, status/error UI | Decoder internals |
 
 The Slint source is split by responsibility:
 
@@ -245,7 +245,7 @@ runnable.
 - A headless desktop test drives the real `AppWindow` with synthetic pointer
   and key events: drag, click, double-click reset, Ctrl-Z / Shift-Ctrl-Z through
   the Edit menu, and arrow-key nudges. Set
-  `PHOTO_WORKFLOW_UI_SNAPSHOT=/tmp/panel` to write BMP snapshots of each stage.
+  `LYSARKIV_UI_SNAPSHOT=/tmp/panel` to write BMP snapshots of each stage.
 - Scheduler tests pin latest-request coalescing, non-monotonic rejection, and
   shutdown.
 - A real-fixture worker test reaches a current GPU frame off-thread.

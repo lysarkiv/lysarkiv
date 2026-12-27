@@ -7,7 +7,7 @@ with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 > are no signed builds, and the archive and develop formats can still change.
 > The project code is licensed under [GPL-3.0-or-later](LICENSE).
 
-![The Library: a grid of RAW thumbnails with flags, star ratings and colour labels](docs/img/library.jpg)
+![The grid: RAW thumbnails with flags, star ratings and colour labels](docs/img/library.jpg)
 
 Open a folder of RAW files and the grid shows the first thumbnails within a
 fraction of a second, from the files' embedded previews. Cull from the keyboard, look at photos large in
@@ -45,8 +45,8 @@ You need macOS, a recent stable Rust (edition 2024) and Git.
 git clone https://github.com/tkjaer/photo-workflow-lab.git
 cd photo-workflow-lab
 
-# Open a folder in the Library, with a throwaway archive:
-cargo run --release --locked -p photo-workflow-desktop -- \
+# Open a folder in the grid, with a throwaway archive:
+cargo run --release --locked -p lysarkiv -- \
   --catalog /tmp/try.sqlite3 fixtures/raw
 
 # Or build a local app bundle and install it in ~/Applications:
@@ -56,23 +56,19 @@ cargo xtask bundle-mac --install
 The bundle uses the Lysarkiv icon, built from
 [`apps/desktop/assets/icon/lysarkiv.svg`](apps/desktop/assets/icon/lysarkiv.svg)
 when packaging. It is unsigned and for local use; launched from Finder it opens the
-Library (**File ▸ Import Photos…**, Shift-Cmd-I). Without `--catalog` the archive is
-`~/Library/Application Support/Photo Workflow Lab/catalog.sqlite3`.
-The bundle also holds the command line tool, `pwl`, in
-`Contents/MacOS/pwl` (**Help ▸ Command Line Tool…** links it into
-`~/.local/bin`), and the User Guide for offline reading (**Help ▸ Photo
-Workflow Lab User Guide**).
-See [Development](docs/development.md) for tests, the app bundle,
-benchmarks and the headless `pwl` renderer.
+grid (**File ▸ Import Photos…**, Shift-Cmd-I). Without `--catalog` the archive is
+`~/Library/Application Support/Lysarkiv/catalog.sqlite3`.
+The bundle includes the offline guide (**Help ▸ Lysarkiv User Guide**).
+See [Development](docs/development.md) for tests, bundling and benchmarks.
 
 ## The workflow
 
-**Library → Loupe → Develop → Export.** The header's **Library**, **Loupe**
+**Grid → Loupe → Develop → Export.** The header's **Grid**, **Loupe**
 and **Develop** buttons switch views; so do the keys.
 
 | Step | What you do | Keys |
 |---|---|---|
-| **Library** | Open a folder and select photos in the grid. Narrow it with the filter bar. | Arrows, Shift to extend, Cmd-A · Esc keeps one photo |
+| **Grid** | Open a folder and select photos in the grid. Narrow it with the filter bar. | Arrows, Shift to extend, Cmd-A · Esc keeps one photo |
 | **Cull** (any view) | Pick, reject, rate and label. With **Photo ▸ Auto Advance** the next photo follows. Put photos in the target collection. | **P** pick · **X** reject · **U** unflag · **0**–**5** stars · **6**–**9** labels · **B** collection |
 | **Loupe** | Look at one photo large, with its metadata. Compare two or survey several. | **E**, Space or Enter · **I** info · **C** compare · **N** survey · ← → step |
 | **Develop** | Adjust white balance, light, colour, detail, lens and effects. Crop, straighten and remove dust. | **D** · **R** crop · **Q** spots · **W** white balance · **J** clipping · **Y** before/after |
@@ -92,7 +88,7 @@ The [user guide](docs/user-guide.md) describes every view, tool, menu and key.
 - [Development](docs/development.md): building, testing, the app bundle, benchmarks and tooling
 - [Product vision](docs/product-vision.md): goals, pillars and priorities
 - [Technical direction](docs/technical-direction.md): architecture, develop settings, process versions and rendering
-- [Library and archive](docs/library-and-catalog.md): the archive, indexing, culling and metadata
+- [Archive design](docs/library-and-catalog.md): indexing, culling and metadata
 - [Questions, decisions and risks](docs/questions-and-risks.md)
 - Design proposals: [local adjustments](docs/design/local-adjustments.md) (#198), [presets](docs/design/presets.md) (#188), [folders and volumes](docs/design/folders-and-volumes.md) (#227), [collections and keywords](docs/design/collections-and-keywords.md) (#228) and [film simulation](docs/design/film-simulation.md) (#336, exploration)
 - [Viability checkpoint](docs/viability-checkpoint.md) and [spike strategy](docs/spike-strategy.md)

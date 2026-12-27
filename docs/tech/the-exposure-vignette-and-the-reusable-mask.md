@@ -1,5 +1,7 @@
 ### The exposure vignette and the reusable mask (#197)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Thomas, on #189's vignette: "It looks to just be a dark/white overlaid
 mask? That might work for darkening an image, but for brightening it I'd
 like vignetting to actually raise the exposure level (preferably in a

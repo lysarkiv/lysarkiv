@@ -5,7 +5,9 @@ use serde_json::json;
 /// stage, which is global, and the first checks the panel without one.
 #[test]
 fn film_pack_selection_edits_missing_data_and_stock_previews() {
-    let Some(starter) = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK") else {
+    let Some(starter) = std::env::var_os("LYSARKIV_FILM_PACK")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
+    else {
         assert_ne!(
             std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(),
             Ok("1"),
@@ -201,7 +203,7 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
 /// The Film panel's previews (#481): each stock on the open photo, from
 /// Develop's decoded mosaic once its preview has settled; new ones for new
 /// edits, a stale job stopped, the clicked stock's look as its preview
-/// showed it, back after a trip to the Library, new ones for new film
+/// showed it, back after a trip to the grid, new ones for new film
 /// data, none while the panel is closed. Runs the
 /// develop pool on a headless GPU adapter and passes without one.
 fn stock_previews_render_from_the_open_photo(starter: &Path) {
@@ -423,7 +425,7 @@ fn stock_previews_render_from_the_open_photo(starter: &Path) {
         },
     );
     crate::browse::show_grid(&ui.app, &controller);
-    pump(&mut ui, "the Library", &|ui| {
+    pump(&mut ui, "the grid", &|ui| {
         library(ui) && inspect(ui)["stocks"] == json!([]) && inspect(ui)["busy"] == false
     });
     crate::browse::develop(

@@ -1,5 +1,7 @@
 ### Range masks and components (#198, step 6)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Step 6 of [the design](../design/local-adjustments.md): masks that select by
 **brightness** or **colour**, and masks built from several **components**
 that add, subtract or intersect.

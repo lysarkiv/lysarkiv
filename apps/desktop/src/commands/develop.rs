@@ -423,7 +423,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
              .dcp file read where it is. A null `name` clears the choice: the profile a \
              DNG embeds where its process renders with one (process 14 and later), else \
              none. \"embedded\" and \"none\" choose explicitly (#293): the embedded \
-             profile, or none, Photo Workflow Lab's own colour.",
+             profile, or none, Lysarkiv's own colour.",
         )
         .param(ParamSpec::optional(
             "name",
@@ -507,7 +507,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "edit.undo",
             "Undo",
-            "In the grid or Compare, undoes the Library's last step; in Develop, the \
+            "In the grid or Compare, undoes the archive's last step; in Develop, the \
              photo's.",
         )
         .menu("Edit"),
@@ -524,7 +524,7 @@ pub fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>) {
         CommandSpec::new(
             "edit.redo",
             "Redo",
-            "In the grid or Compare, redoes the Library's next step; in Develop, the \
+            "In the grid or Compare, redoes the archive's next step; in Develop, the \
              photo's.",
         )
         .menu("Edit"),

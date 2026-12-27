@@ -71,7 +71,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
             "settings.paste",
             "Paste Settings",
             "Pastes the copied settings to the photo open in Develop, or to the grid \
-             selection as one Library step.",
+             selection as one archive step.",
         )
         .menu("Photo"),
         when(app, |app| {
@@ -98,7 +98,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
             "Reset All Settings",
             "Resets every develop setting (white balance, light, colour and crop & \
              rotate) to a never-edited photo's, as one undo step: the photo open in \
-             Develop, or the grid selection as one Library step.",
+             Develop, or the grid selection as one archive step.",
         )
         .menu("Photo"),
         when(app, has_photos),
@@ -112,7 +112,7 @@ pub fn register_settings(registry: &Registry, app: &AppWindow) {
              guides, Transform (Vertical, Horizontal) and Lens (Distortion, profile \
              corrections on) to as shot, keeping the quarter turns, flip and every \
              other setting (#169). One undo step: the photo open in Develop, or the \
-             grid selection as one Library step. In the crop tool it is part of the \
+             grid selection as one archive step. In the crop tool it is part of the \
              session, which stays open: Done commits it, Cancel takes it back.",
         )
         .menu("Photo"),

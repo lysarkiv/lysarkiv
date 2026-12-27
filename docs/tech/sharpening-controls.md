@@ -1,5 +1,7 @@
 ### Sharpening controls (#127)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Process 6's sharpening was fixed (#55). Four registry controls now set it,
 in a Detail section (panel heading "Sharpening", sliders
 `slider.detail.sharpen_amount`, `…_radius`, `…_detail`, `…_masking`):

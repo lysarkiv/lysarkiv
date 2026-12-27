@@ -2959,6 +2959,66 @@ dependencies = [
 ]
 
 [[package]]
+name = "lysarkiv"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "camera-profiles",
+ "catalog-sqlite",
+ "develop-pyramid",
+ "develop-settings",
+ "film-model",
+ "i-slint-core",
+ "image",
+ "image-domain",
+ "libc",
+ "library-index",
+ "lightroom-import",
+ "lysarkiv",
+ "lysarkiv-ui",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "photo-metadata",
+ "png",
+ "pollster",
+ "preset-import",
+ "preview-service",
+ "raw-loader",
+ "render-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "slint",
+ "slint-render-bridge",
+ "tempfile",
+ "toml 0.8.23",
+ "viewport-renderer",
+ "wgpu",
+ "zip",
+]
+
+[[package]]
+name = "lysarkiv-style-lab"
+version = "0.1.0"
+dependencies = [
+ "develop-settings",
+ "png",
+ "slint",
+ "slint-build",
+ "slint-render-bridge",
+]
+
+[[package]]
+name = "lysarkiv-ui"
+version = "0.1.0"
+dependencies = [
+ "slint",
+ "slint-build",
+]
+
+[[package]]
 name = "md5"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3735,81 +3795,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "photo-workflow-desktop"
-version = "0.1.0"
-dependencies = [
- "block2 0.6.2",
- "camera-profiles",
- "catalog-sqlite",
- "develop-pyramid",
- "develop-settings",
- "film-model",
- "i-slint-core",
- "image",
- "image-domain",
- "libc",
- "library-index",
- "lightroom-import",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "photo-metadata",
- "photo-workflow-desktop",
- "photo-workflow-desktop-ui",
- "png",
- "pollster",
- "preset-import",
- "preview-service",
- "raw-loader",
- "render-core",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "slint",
- "slint-render-bridge",
- "tempfile",
- "toml 0.8.23",
- "viewport-renderer",
- "wgpu",
- "zip",
-]
-
-[[package]]
-name = "photo-workflow-desktop-ui"
-version = "0.1.0"
-dependencies = [
- "slint",
- "slint-build",
-]
-
-[[package]]
-name = "photo-workflow-render-cli"
-version = "0.1.0"
-dependencies = [
- "camera-profiles",
- "catalog-sqlite",
- "develop-settings",
- "image",
- "image-domain",
- "png",
- "preset-import",
- "raw-loader",
- "render-core",
-]
-
-[[package]]
-name = "photo-workflow-style-lab"
-version = "0.1.0"
-dependencies = [
- "develop-settings",
- "png",
- "slint",
- "slint-build",
- "slint-render-bridge",
 ]
 
 [[package]]

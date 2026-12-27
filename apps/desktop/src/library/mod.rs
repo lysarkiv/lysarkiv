@@ -144,7 +144,7 @@ enum LibraryStep {
     Remove(relink::RemoveStep),
     /// Photos moved to the Trash and removed from the catalog (#316).
     Trash(remove::TrashStep),
-    /// Lightroom develop presets imported as PWL presets (#175).
+    /// Lightroom develop presets imported as Lysarkiv presets (#175).
     PresetImport(PresetImportStep),
     Versions(versions::VersionStep),
 }
@@ -390,7 +390,7 @@ pub struct LibraryController {
     /// FOLDERS' tree, the background synchronisations and Include
     /// Subfolders (#227).
     folders: folders::Folders,
-    /// The collections, the target and the Library sidebar's rows.
+    /// The collections, the target and the Archive sidebar's rows.
     sidebar: collections::Sidebar,
     /// Every row of the source, in path order.
     rows: Vec<LibraryPhoto>,
@@ -773,7 +773,7 @@ impl LibraryController {
         let folder = folder.to_path_buf();
         let Some(index) = self.index.as_mut() else {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
-            return Err(format!("the Library is unavailable: {reason}"));
+            return Err(format!("The archive can't be opened: {reason}"));
         };
         eprintln!("library: opening {} ({mode:?})", folder.display());
         self.opened_at = Some(Instant::now());
@@ -1186,7 +1186,7 @@ impl LibraryController {
                 self.add_problem(
                     message,
                     "",
-                    "Try again. If it keeps failing, quit and reopen Photo Workflow Lab.",
+                    "Try again. If it keeps failing, quit and reopen Lysarkiv.",
                 );
                 (true, false)
             }
@@ -1328,7 +1328,7 @@ impl LibraryController {
     fn monitor(&self) -> Result<&VolumeMonitor, String> {
         self.volumes.as_ref().ok_or_else(|| {
             let reason = self.catalog.as_ref().err().cloned().unwrap_or_default();
-            format!("the Library is unavailable: {reason}")
+            format!("The archive can't be opened: {reason}")
         })
     }
 
@@ -1886,7 +1886,7 @@ impl LibraryController {
         matches!(step, Some(LibraryStep::PresetImport(_)))
     }
 
-    /// Undoes the last Library step: culling, or a multi-photo settings
+    /// Undoes the last archive step: culling, or a multi-photo settings
     /// change. `Ok(None)` when there is nothing to undo.
     pub fn undo(&mut self) -> Result<Option<Undone>, String> {
         self.commit_pending()?;
@@ -2549,7 +2549,7 @@ impl LibraryController {
     pub fn develop_blocker_at(&self, index: usize) -> Option<String> {
         match self.shown(index) {
             Some(photo) => Self::develop_blocker(photo).or_else(|| self.trash_blocker(&photo.id)),
-            None => Some("that photo is no longer in the Library".to_owned()),
+            None => Some("that photo is no longer in the archive".to_owned()),
         }
     }
 
@@ -2615,7 +2615,7 @@ impl LibraryController {
 
     /// Where `id` would sit in the sequence when the filter hides it (for
     /// example after culling it out in Develop): the index of the first
-    /// shown photo after it. `None` when it is shown or not in the Library.
+    /// shown photo after it. `None` when it is shown or not in the grid.
     pub fn sequence_gap(&self, id: &PhotoId) -> Option<usize> {
         if self.positions.contains_key(id) {
             return None;
@@ -2832,7 +2832,7 @@ impl LibraryController {
             .is_some_and(|pending| pending.targets != self.edit_targets())
             && let Err(error) = self.commit_pending()
         {
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
             self.add_problem(
                 error,
                 "",
@@ -3291,7 +3291,7 @@ impl LibraryController {
                 pending.field.label().to_lowercase(),
                 if gone == 1 { "photo" } else { "photos" },
             );
-            eprintln!("photo-workflow warning: {error}");
+            eprintln!("lysarkiv warning: {error}");
             self.add_problem(
                 error,
                 "",
@@ -3714,7 +3714,7 @@ impl LibraryController {
                         "No photos in this set's collections yet".to_owned()
                     }
                     _ => "No photos in this collection yet: select some and press B, or use \
-                          Library ▸ Add to Collection…"
+                          Archive ▸ Add to Collection…"
                         .to_owned(),
                 }
             }
@@ -3942,16 +3942,19 @@ fn count_label(count: usize, noun: &str) -> String {
 /// The thumbnail cache directory for the default catalog: the platform's
 /// cache location, never next to originals.
 pub fn default_cache_dir() -> Option<PathBuf> {
+    if let Some(dir) = develop_settings::presets::user_data_dir_override() {
+        return Some(dir.join("Cache"));
+    }
     let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     if cfg!(target_os = "macos") {
-        env("HOME").map(|home| PathBuf::from(home).join("Library/Caches/Photo Workflow Lab"))
+        env("HOME").map(|home| PathBuf::from(home).join("Library/Caches/Lysarkiv"))
     } else if cfg!(windows) {
-        env("LOCALAPPDATA").map(|data| PathBuf::from(data).join("Photo Workflow Lab").join("cache"))
+        env("LOCALAPPDATA").map(|data| PathBuf::from(data).join("Lysarkiv").join("cache"))
     } else {
         env("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".cache")))
-            .map(|cache| cache.join("photo-workflow-lab"))
+            .map(|cache| cache.join("lysarkiv"))
     }
 }
 
@@ -4017,13 +4020,12 @@ mod tests {
             explicit.cache_dir,
             Path::new("/tmp/test/catalog.sqlite3.cache")
         );
-        if cfg!(target_os = "macos") && std::env::var_os("HOME").is_some() {
+        if let Some(root) = develop_settings::presets::user_data_dir_override() {
             let default = library_paths(None, Some(PathBuf::from("/c.sqlite3"))).expect("default");
-            assert!(
-                default
-                    .cache_dir
-                    .ends_with("Library/Caches/Photo Workflow Lab")
-            );
+            assert_eq!(default.cache_dir, root.join("Cache"));
+        } else if cfg!(target_os = "macos") && std::env::var_os("HOME").is_some() {
+            let default = library_paths(None, Some(PathBuf::from("/c.sqlite3"))).expect("default");
+            assert!(default.cache_dir.ends_with("Library/Caches/Lysarkiv"));
         }
         assert!(library_paths(None, None).is_none());
     }

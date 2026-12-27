@@ -318,8 +318,8 @@ fn grain_is_carried_into_effects() {
     ));
 }
 
-/// Detail ▸ Noise Reduction (#321): Lightroom's six sliders onto PWL's
-/// on the same scale and defaults, Approximated (PWL's own filter, which
+/// Detail ▸ Noise Reduction (#321): Lightroom's six sliders onto Lysarkiv's
+/// on the same scale and defaults, Approximated (Lysarkiv's own filter, which
 /// renders from process 17), into Detail; the Detail panel switch still
 /// governs them.
 #[test]
@@ -400,7 +400,7 @@ fn camera_profiles_are_carried_by_name() {
         dir.join("synthetic.dcp"),
         camera_profiles::write(&camera_profiles::synthetic_parts(
             "PWL Synthetic",
-            "PWL Test Camera",
+            "Lysarkiv Test Camera",
             1.0,
         )),
     )
@@ -460,7 +460,7 @@ fn camera_profiles_are_carried_by_name() {
 /// Lightroom shows Adobe's raw profiles (Adobe Color…) as a Look on top
 /// of Adobe Standard (#368): the Look's name is kept as the profile, so
 /// Develop says calmly that Lightroom used it; another Look is a creative
-/// profile PWL cannot read.
+/// profile Lysarkiv cannot read.
 #[test]
 fn an_adobe_look_is_kept_by_name_as_the_profile() {
     let adobe = preset(

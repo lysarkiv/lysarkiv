@@ -110,7 +110,7 @@ impl Profiles {
             Some(version) if version <= VERSION => {}
             Some(version) => {
                 profiles.read_only = Some(format!(
-                    "{FILE_NAME} is from a newer version of Photo Workflow Lab (format \
+                    "{FILE_NAME} is from a newer version of Lysarkiv (format \
                      {version}): its profiles can be used but not changed here"
                 ));
             }

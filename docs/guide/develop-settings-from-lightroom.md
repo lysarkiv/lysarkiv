@@ -47,7 +47,7 @@ renders each master photo at preview size and compares it with Lightroom's own
 preview, which it reads into the reference cache (see *The Lightroom
 reference*): **ΔE** is the mean CIEDE2000
 difference, lower is closer (under about 2 is hard to see; Lightroom's
-Creative profiles and AI masks add to it). The Library status shows the
+Creative profiles and AI masks add to it). The grid status bar shows the
 mean over the import when it is done. A photo without a Lightroom preview,
 or whose original was offline, says **Not measured**; the next import
 that brings develop settings tries those again, unless the photo has been

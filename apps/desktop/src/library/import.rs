@@ -47,7 +47,6 @@ use slint::{ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer
 use super::collections::Source;
 use super::previews::format_bytes;
 use super::{LibraryController, count_label, folder_name, group_digits};
-use crate::help::tilde;
 use crate::{ImportHeading, ImportSource, ImportState, ImportTile};
 use copy::{CopyJob, CopyMessage, CopyPlan, CopyRun, Eject, ImportSettings};
 
@@ -560,10 +559,10 @@ impl LibraryController {
     }
 
     /// Opens the import sheet, listing `source` when given. Returns an
-    /// error if the Library is unavailable.
+    /// error if The archive can't be opened.
     pub fn open_import(&mut self, source: Option<&Path>) -> Result<(), String> {
         if let Err(error) = &self.catalog {
-            return Err(format!("the Library is unavailable: {error}"));
+            return Err(format!("The archive can't be opened: {error}"));
         }
         self.end_survey();
         if self.importing.sheet.is_none() {
@@ -1302,11 +1301,11 @@ impl LibraryController {
                 .collect(),
             unlisted: sheet.unlisted.clone(),
         };
-        let index = self.index.as_ref().ok_or("the Library is unavailable")?;
+        let index = self.index.as_ref().ok_or("The archive can't be opened")?;
         let catalog = self
             .catalog
             .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let import = catalog
             .begin_import(PhotoImportMode::Add, &source, None)
             .map_err(|error| format!("could not start the import: {error}"))?;
@@ -1428,11 +1427,11 @@ impl LibraryController {
                 destination.display()
             ),
         }
-        let index = self.index.as_ref().ok_or("the Library is unavailable")?;
+        let index = self.index.as_ref().ok_or("The archive can't be opened")?;
         let catalog = self
             .catalog
             .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         let import = catalog
             .begin_import(PhotoImportMode::Copy, &source, Some(&destination))
             .map_err(|error| format!("could not start the import: {error}"))?;
@@ -2380,6 +2379,19 @@ fn time_label(time: CaptureTime) -> String {
         "{} {month} {} {:02}:{:02}",
         time.day, time.year, time.hour, time.minute
     )
+}
+
+/// `path` with the home folder as `~`.
+fn tilde(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home
+        .as_deref()
+        .and_then(|home| path.strip_prefix(home).ok())
+    {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
 }
 
 #[cfg(test)]

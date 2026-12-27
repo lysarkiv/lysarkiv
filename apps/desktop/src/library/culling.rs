@@ -115,7 +115,7 @@ pub struct CullStep {
     pub after: Vec<(PhotoId, Culling)>,
 }
 
-/// A bounded session undo/redo stack of Library steps: culling, and
+/// A bounded session undo/redo stack of archive steps: culling, and
 /// multi-photo settings changes (paste and sync, #58).
 #[derive(Debug)]
 pub(crate) struct LibraryHistory<T> {

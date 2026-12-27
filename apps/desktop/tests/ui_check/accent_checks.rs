@@ -138,7 +138,9 @@ fn click_setting(id: &str) {
 }
 
 fn snapshot_settings(name: &str) {
-    if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
+    if let Some(prefix) = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
+    {
         preferences::with_settings(|window| {
             let frame = window.window().take_snapshot().expect("snapshot Settings");
             let path = format!("{}-settings-{name}.png", PathBuf::from(prefix).display());

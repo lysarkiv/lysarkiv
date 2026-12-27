@@ -57,7 +57,7 @@ use widgets::Gesture;
 pub use methods::METHODS;
 
 /// `PHOTO_WORKFLOW_CONTROL=DIR` starts the channel like `--control DIR`.
-pub const VARIABLE: &str = "PHOTO_WORKFLOW_CONTROL";
+pub const VARIABLE: &str = "LYSARKIV_CONTROL";
 const INFO_FILE: &str = "control.json";
 /// How often waiting requests are advanced.
 const TICK: Duration = Duration::from_millis(16);
@@ -775,7 +775,7 @@ impl Host {
             .try_borrow()
             .is_ok_and(|library| library.is_idle());
         if !library_idle {
-            waiting.push("the Library (scan or thumbnails)".to_string());
+            waiting.push("archive scanning or thumbnails".to_string());
         }
         if app.global::<ExportState>().get_running() {
             waiting.push("the export".to_string());

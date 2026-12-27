@@ -1,5 +1,7 @@
 ### Nikon in-file distortion (#274)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 NEF support starts with the Nikon Z 50 (12- and 14-bit lossless). Its
 NIKKOR Z DX 16-50mm kit lens relies on software distortion correction
 ("On (Required)"), so without it every kit-lens photo is visibly barrelled.

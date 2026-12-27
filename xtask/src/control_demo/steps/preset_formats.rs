@@ -11,7 +11,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 
 /// Import Presets… reads each file's format from its content (#255):
 /// synthetic presets (never a real pack) in this step's own folder, one a
-/// Lightroom template named .json, one a PWL preset, one JSON that is not
+/// Lightroom template named .json, one a Lysarkiv preset, one JSON that is not
 /// a preset. Reviewed, imported into this step's own group, undone. Then a
 /// failure, which the problem banner shows until the next action works.
 fn preset_formats(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box<dyn Error>> {
@@ -77,7 +77,7 @@ fn preset_formats(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Bo
         format_of("Synthetic Json Template.json") == Some(json!("lrtemplate"))
             && format_of("Synthetic Returned.json") == Some(json!("lrtemplate"))
             && format_of("Synthetic Camera Raw.xmp") == Some(json!("XMP"))
-            && format_of("Synthetic Look.json") == Some(json!("PWL"))
+            && format_of("Synthetic Look.json") == Some(json!("Lysarkiv"))
             && format_of("notes.json") == Some(json!("unknown"))
             && state["to_import"] == 5,
         "each file's format is read from its content, whatever its extension",
@@ -101,7 +101,7 @@ fn preset_formats(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Bo
     check(
         done["inspect"]["presets"]["import"].is_null()
             && imported.iter().all(|path| path.is_file()),
-        "Import writes the template named .json and the PWL preset",
+        "Import writes the template named .json and the Lysarkiv preset",
     )?;
     client.execute("library.undo", json!({}))?;
     check(

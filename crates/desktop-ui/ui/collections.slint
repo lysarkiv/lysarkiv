@@ -1,4 +1,4 @@
-// Collections (#228) and the Library sidebar that shows them. Rust
+// Collections (#228) and the Archive sidebar that shows them. Rust
 // (src/library/collections.rs) flattens the sidebar's tree to the rows
 // that show (CATALOG's All Photos and Quick Collection, FOLDERS' volumes
 // and folders (#227), then COLLECTIONS' sets and collections, then
@@ -105,11 +105,11 @@ export global CollectionState {
     // few times a second, lighting each of its three dots in turn.
     in property <bool> busy;
     in-out property <int> spin-phase;
-    // Library ▸ Include Subfolders, shown checked in a folder's menu.
+    // Archive ▸ Include Subfolders, shown checked in a folder's menu.
     in property <bool> include-subfolders: true;
     // macOS asks for reduced motion: the spinner stands still.
     in property <bool> reduce-motion;
-    // Library ▸ Target: <name>.
+    // Archive ▸ Target: <name>.
     in property <string> target-name: "Quick Collection";
 
     // The dialog showing: "", "collection", "set" (New Collection… and New
@@ -737,7 +737,7 @@ component SidebarRowView inherits Rectangle {
     }
 }
 
-// The Library sidebar: the grid's sources, in sections. Clicking a row
+// The Archive sidebar: the grid's sources, in sections. Clicking a row
 // makes it the source and gives the sidebar the keys: Up and Down move,
 // Left and Right close and open a level, Return makes the row the source
 // and gives the keys back to the grid, Esc and Tab give them back. Other
@@ -747,7 +747,7 @@ export component LibrarySidebar inherits Rectangle {
     callback hide();
     background: Palette.panel;
     accessible-role: groupbox;
-    accessible-label: "Library Sidebar";
+    accessible-label: "Archive Sidebar";
     accessible-id: "sidebar";
 
     public function focus-rows() {

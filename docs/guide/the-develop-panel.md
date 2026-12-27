@@ -104,9 +104,7 @@ calibration sliders, such as Lightroom or VSCO presets.
   each pixel's brightness, keeps greys grey, and works with black &
   white too (it changes the colours the greys are mixed from).
 
-With every slider at 0 the photo is exactly as before. `pwl render
---set color_mixer.blue_saturation=-20` and `calibration.*` set them from
-the command line.
+With every slider at 0 the photo is exactly as before.
 
 **Previews while dragging.** Dragging any slider renders the photo live.
 Hold **Option** while dragging a Sharpening, Presence, Luminance noise
@@ -143,8 +141,6 @@ greyed out, and the photo keeps its look until you choose **Photo ▸
 Update to Current Process**. At their defaults process 17 looks exactly
 like process 16. Lightroom's noise reduction settings and presets import
 onto these sliders, marked as approximated, since the math is our own.
-`pwl render --set detail.noise_luminance=40` sets them from the command
-line.
 
 <a name="vignettes"></a>
 
@@ -189,8 +185,7 @@ it is the same grain seen from further away, finer and softer, as a print
 of a grainy negative looks when you step back. Click **Grain** to open or
 close its sliders; closed, it shows the Amount. A Lightroom preset's
 grain imports onto these sliders, and a preset's grain fades with its
-Amount. `pwl render --grain 35,25,50` (Amount, Size, Roughness) sets it
-from the command line.
+Amount.
 
 <a name="defringe"></a>
 
@@ -236,7 +231,7 @@ below their names, with an **Update** button at the first such section.
 Hover over a shortened summary or notice to read the full text.
 **Photo ▸ Update to Current Process** (or that button) shows the photo
 before and after the update, with a list of what changes. If you select
-several photos in the Library, the dialog shows a count instead. Choose
+several photos in the grid, the dialog shows a count instead. Choose
 **Update** to keep every adjustment and move to the current process in
 one undo step, or **Cancel** to leave everything as it was. See
 [Process versions](../tech/process-versions.md#process-versions) and

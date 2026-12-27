@@ -1,11 +1,13 @@
 use super::*;
 
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
-    let Some(source) = std::env::var_os("PHOTO_WORKFLOW_FILM_PACK") else {
+    let Some(source) = std::env::var_os("LYSARKIV_FILM_PACK")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
+    else {
         if std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref() == Ok("1") {
-            return Err("Set PHOTO_WORKFLOW_FILM_PACK to the starter pack ZIP.".into());
+            return Err("Set LYSARKIV_FILM_PACK to the starter pack ZIP.".into());
         }
-        eprintln!("Skipping the Film panel demo: set PHOTO_WORKFLOW_FILM_PACK to the starter pack ZIP.");
+        eprintln!("Skipping the Film panel demo: set LYSARKIV_FILM_PACK to the starter pack ZIP.");
         return Ok(());
     };
     let client = demo.client.as_mut().expect("connected demo");
@@ -62,7 +64,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         back["inspect"]["film"]["previews"]["stocks"]
             .as_array()
             .is_some_and(|stocks| stocks.len() == 5 && stocks.iter().all(|stock| stock["state"] == "ready")),
-        "Film shows the previews again after a trip to the Library",
+        "Film shows the previews again after a trip to the grid",
     )?;
     show_panel_row(client, disclosure)?;
     client.call("ui.click", json!({"id": disclosure}))?;

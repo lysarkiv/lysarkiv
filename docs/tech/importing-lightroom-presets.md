@@ -1,15 +1,11 @@
 ### Importing Lightroom presets (#175, step 1)
 
-Lightroom Classic and Camera Raw develop presets become normal PWL
+Lightroom Classic and Camera Raw develop presets become normal Lysarkiv
 presets (#175's path 2; the camera profiles of path 1 and the look
 builder are later steps). The conversion is the library crate
-`crates/preset-import`, with two front doors that share it: the desktop
-app's **Import Lightroom Presets…** (`apps/desktop/src/presets/import.rs`,
-`ui/preset-import.slint`) and the CLI's `pwl presets import <path>
-[--dry-run] [--group NAME] [--to FOLDER] [--verbose]`
-(`apps/render-cli`). The CLI is the batch converter Thomas asked about,
-so no separate binary has to be kept in step with settings versions:
-both are built from the same `develop-settings`.
+`crates/preset-import`, used by the desktop's **Import Presets…**
+(`apps/desktop/src/presets/import.rs`, `ui/preset-import.slint`). The
+former `pwl` importer used the same library and was removed in #503.
 
 **Reading, never running.** An `.lrtemplate` is a Lua table
 (`s = { id = …, internalName = …, title = …, type = "Develop", value = {
@@ -24,9 +20,9 @@ items). A folder is walked to `MAX_FOLDER_DEPTH` 8, at most `MAX_FILES`
 20 000 files of at most 4 MiB, symlinks not followed.
 
 **One mapping.** `preset_import::mapping::convert` maps Lightroom's
-field names, as written in presets and catalogs, to PWL controls and
+field names, as written in presets and catalogs, to Lysarkiv controls and
 parts, and reports an `Outcome` for every field: **Mapped** (same scale),
-**Approximated** (clamped to PWL's range, or a style PWL draws
+**Approximated** (clamped to Lysarkiv's range, or a style Lysarkiv draws
 differently), **Skipped** (a missing tool, a per-photo value such as the
 crop, lens profile or Upright, a panel the preset turns off, or a value
 that cannot be carried), **Neutral** (a missing tool at the value that
@@ -34,13 +30,13 @@ changes nothing, so nothing is lost) or **Ignored** (information, such
 as process 2010 fields superseded by their 2012 ones). The Lightroom
 catalog import reads a photo's develop settings through the same
 function (`lightroom_import::develop_settings`), so there is one
-Lightroom-field → PWL table. Highlights of the mapping:
+Lightroom-field → Lysarkiv table. Highlights of the mapping:
 
 - The 2012 Basic fields (`Exposure2012`, `Contrast2012`, … `Clarity2012`),
   `Texture`, `Vibrance`, `Saturation`, white balance (`WhiteBalance`
   As Shot / Auto / Custom, `Temperature`, `Tint`), sharpening, Defringe's
   amounts, lens and post-crop vignetting (`PostCropVignetteStyle` 1 and 2
-  are approximated by PWL's style), Black & White
+  are approximated by Lysarkiv's style), Black & White
   (`ConvertToGrayscale`, `GrayMixer*` only with it on).
 - The Tone Curve 1:1 (#248): `ToneCurvePV2012`, `…Red`, `…Green`,
   `…Blue` point lists, the parametric sliders and their splits (a missing
@@ -64,7 +60,7 @@ Lightroom-field → PWL table. Highlights of the mapping:
   `LuminanceNoiseReductionDetail`, `…Contrast`, `ColorNoiseReduction`,
   `…Detail` and `…Smoothness` onto Detail ▸ Noise Reduction's six
   sliders, same scale and defaults, **Approximated**: the values carry as
-  they are, but PWL's filters are its own and render from process 17.
+  they are, but Lysarkiv's filters are its own and render from process 17.
 - Process 2010 fields without a 2012 one, local corrections, Defringe's
   hue ranges (another scale) and `Incremental*` (JPEG only) are skipped
   with why.
@@ -80,7 +76,7 @@ are chosen.
 **Partial presets.** A converted preset holds exactly the fields the
 Lightroom preset held (`Preset::from_parts`): its controls by id, its
 parts (white balance, black & white, vignette style, tone curve), and
-nothing else, as PWL presets already are.
+nothing else, as Lysarkiv presets already are.
 
 The desktop reviews settle Adobe and film profile choices before checking
 for duplicates. They compare DCP camera models against the distinct
@@ -119,7 +115,7 @@ review while a worker thread reads and plans them (`preset_import::plan_found`;
 about 60 ms for 3 000 small templates in release). The review is a dialog
 like the Lightroom import's: counts, the groups (a lone pack of at most
 200 presets opens with its presets, a preset with its fields: name, value,
-outcome, PWL control or why), the missing tools and **Into group**.
+outcome, Lysarkiv control or why), the missing tools and **Into group**.
 `preset_import.import` writes on a worker thread too (about 17 s for
 3 000 presets, nearly all of it each file's flush to the disk) and closes
 the review when it is done. Meanwhile the review's problem line shows how
@@ -171,7 +167,7 @@ case, so `local_Exposure2012` and `exposure2012` map as
 `LocalExposure2012` and `exposure` as process 2010's `LocalExposure`, on
 the same mapping as masks read from XMP (`mapping::photo`). Lightroom
 stores them from −1 to 1 (exposure in quarters of the ±4 EV slider); they
-are scaled to the mask sliders and clamped. Values PWL's masks lack, such
+are scaled to the mask sliders and clamped. Values Lysarkiv's masks lack, such
 as Dehaze, Blacks, Sharpness or a curve, are left out and named in the
 review with how many presets use each ("as mask presets; not carried:
 Dehaze (3), Sharpness (1)"). A localised title (`$$$/Key=Text`) is its

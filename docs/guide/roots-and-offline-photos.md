@@ -1,7 +1,7 @@
 ### Roots and offline photos
 
 Lightroom's root folders become folders of this archive: after the
-import they are listed under **FOLDERS** in the Library sidebar, each
+import they are listed under **FOLDERS** in the Archive sidebar, each
 under its volume, so the tree matches Lightroom's. A root on
 `/Volumes/<name>` that this archive does not know yet adds a volume of
 that name.

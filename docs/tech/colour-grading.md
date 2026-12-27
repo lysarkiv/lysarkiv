@@ -1,5 +1,7 @@
 ### Colour Grading (#267)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Lightroom's Colour Grading (and the split toning it replaced), so a
 Lightroom or VSCO preset's tints can be typed in and imported: four
 ranges, **Shadows**, **Midtones**, **Highlights** and **Global**, each

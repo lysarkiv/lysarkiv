@@ -1,5 +1,5 @@
 //! Offline previews on the real window, catalog, Library and background
-//! pass (#227, step 3): Library ▸ Offline Previews…, the Available Offline
+//! pass (#227, step 3): Archive ▸ Offline Previews…, the Available Offline
 //! and Not Offline marks, the availability filter's new choices, the
 //! Loupe's chip and Develop's notice for an offline original, and File ▸
 //! Export…'s report of the photos it skips. The fixtures' folder is on this
@@ -166,7 +166,7 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
             went_offline: Vec::new(),
         }]);
 
-    // Library ▸ Offline Previews…: the share, its policy, what each choice
+    // Archive ▸ Offline Previews…: the share, its policy, what each choice
     // costs; one click switches.
     assert!(commands.is_enabled("library.previews.show"));
     run("library.previews.show", Value::Null).expect("show the sheet");

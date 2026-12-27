@@ -1,4 +1,4 @@
-//! Multi-photo develop settings in the Library (#58, #26, #118, #140):
+//! Multi-photo develop settings in the grid (#58, #26, #118, #140):
 //! paste, sync, Reset All and Update to Current Process on the selection
 //! as **one** step of the Library's undo stack. Each photo also gets the
 //! step in its own persisted develop history, so it can be undone photo by

@@ -1,5 +1,7 @@
 ### Lateral chromatic aberration, process 12 (#167)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Fujifilm RAFs also record the lens's lateral chromatic aberration, FujiIFD
 tag `0xF00F` (`ChromaticAberrationParams`, read by #84's bounded FujiIFD
 parser into `EmbeddedLensData::chromatic`). Process 12 corrects it in

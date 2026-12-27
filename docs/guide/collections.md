@@ -7,7 +7,7 @@ its other collections. **Collection sets** group collections (and other
 sets) in the sidebar; a set holds no photos of its own, and showing one
 shows every photo of the collections in it.
 
-- **Library ▸ New Collection…** (**Cmd-N**) asks for a name and the set to
+- **Archive ▸ New Collection…** (**Cmd-N**) asks for a name and the set to
   put it in, and can add the selected photos, move the Quick Collection's
   photos into it, and make it the target collection. **New Collection
   Set…** makes a set.
@@ -18,7 +18,7 @@ shows every photo of the collections in it.
 - **The target collection** is the one **B** adds to; it shows **●** in
   the sidebar, and every photo in it shows **●** on its thumbnail, in the
   filmstrip, in Survey and on the Loupe's and Develop's culling chip. It
-  starts as the **Quick Collection**; **Library ▸ Target:** shows which it
+  starts as the **Quick Collection**; **Archive ▸ Target:** shows which it
   is.
 - **B** puts the selected photos (in the grid), the photo shown (Loupe,
   Develop, Compare's active side) or the active photo (Survey) in the
@@ -26,15 +26,15 @@ shows every photo of the collections in it.
   **Shift-B** does the same and moves on to the next photo, so you can
   pick a book's photos with one key. In the crop, spot and mask tools B
   does nothing: leave the tool first.
-- **Library ▸ Add to Collection…** opens a list of collections: type to
+- **Archive ▸ Add to Collection…** opens a list of collections: type to
   filter it, **Up**/**Down** and **Enter** (or a click) to add the photos.
 - With a collection shown in the grid, **Delete** or **Backspace** takes
   the selected photos out of it; they stay in the archive and on disk.
-- **Library ▸ Clear Quick Collection** empties the Quick Collection.
+- **Archive ▸ Clear Quick Collection** empties the Quick Collection.
 - The [Info panel](info-panel.md#info-panel) lists the photo's collections; **×**
   takes it out of one and **+** opens Add to Collection….
 - Every change (adding, removing, creating, renaming, moving, deleting) is
-  one Library undo step: **Cmd-Z** in the grid undoes it.
+  one archive undo step: **Cmd-Z** in the grid undoes it.
 
 ### Smart collections
 
@@ -44,7 +44,7 @@ months" or "has the keyword Places › Denmark and is not rejected". It
 shows in COLLECTIONS with a gear (⚙) and a count that keeps up as you
 rate, flag, keyword or add photos.
 
-- **Library ▸ New Smart Collection…**, the **+** menu beside COLLECTIONS, or a
+- **Archive ▸ New Smart Collection…**, the **+** menu beside COLLECTIONS, or a
   set's **New Smart Collection Inside…** opens the rules editor. Name it,
   choose the set it goes in, and whether it matches **all** or **any** of
   the rules.
@@ -69,7 +69,7 @@ rate, flag, keyword or add photos.
   Add to Collection… does not offer it, and **Delete** does nothing while
   it is the source. To change what it shows, change the photos (or the
   rules).
-- Creating one and changing its rules are each one Library undo step.
+- Creating one and changing its rules are each one archive undo step.
 
 | Field | Compares | Value |
 |---|---|---|

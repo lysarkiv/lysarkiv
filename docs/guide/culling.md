@@ -1,6 +1,6 @@
 ## Culling
 
-Culling works from the keyboard in the Library (on the selection), the
+Culling works from the keyboard in the grid (on the selection), the
 Loupe and Develop (on the open photo), and Compare and Survey (on the
 active photo). The keys are also in the **Photo** menu.
 
@@ -23,8 +23,8 @@ active photo). The keys are also in the **Photo** menu.
 - Badges show on the grid and filmstrip tiles and at the bottom left of
   the Loupe; in Develop a short message says what the key did. Rejected
   photos are dimmed in the grid.
-- Culling is saved in the archive at once. **Cmd-Z** in the Library,
-  Compare or the Loupe (and **Photo ▸ Undo Library Step**, Option-Cmd-Z,
+- Culling is saved in the archive at once. **Cmd-Z** in the grid,
+  Compare or the Loupe (and **Photo ▸ Undo Archive Step**, Option-Cmd-Z,
   anywhere) undoes the last culling change or multi-photo settings paste;
   Option-Shift-Cmd-Z redoes it. That undo lasts for the session and is
   separate from each photo's develop history.
@@ -35,7 +35,7 @@ active photo). The keys are also in the **Photo** menu.
 rejected photo of the folder, collection or other source the grid shows,
 including those the filter hides (the dialog says how many are hidden),
 as in Lightroom. **Photo ▸ Remove Photo…** (**Delete** or **Backspace** in
-the Library grid and the Loupe; **Remove N Photos…** with several selected)
+the grid and the Loupe; **Remove N Photos…** with several selected)
 acts on the selection. With a collection shown, **Delete** still only takes
 photos out of the collection; use the menu item to remove them.
 
@@ -51,37 +51,37 @@ press **Space** to see it larger; press **Space** again to go back.
   folder again does not bring them back.
 - **Move to Trash**: each photo's original goes to the Trash with its XMP
   sidecars and paired JPEG, and the photo leaves the archive. On a writable
-  share without a Mac Trash, PWL moves the files to `.pwl-deleted/` on the
+  share without a Mac Trash, Lysarkiv moves the files to `.pwl-deleted/` on the
   same share instead. Neither move deletes files.
 - **Delete Permanently…**: review the full list of files, including hidden
   rejects and companions, then confirm. There is no shortcut, and Undo
   cannot restore the files. A share might have its own recycle bin, but
-  PWL cannot detect it or count on it.
+  Lysarkiv cannot detect it or count on it.
 - **Cancel** (**Esc**).
 
 Offline, missing and read-only originals can only be removed from the
 archive. Originals shared by more than one version cannot be moved or
 deleted from this dialog. Photos that could not be moved stay in the
-archive, and PWL offers to remove them from the archive instead (**Keep**
+archive, and Lysarkiv offers to remove them from the archive instead (**Keep**
 leaves them). A failed move never causes a permanent deletion. If a file
 has changed since review or could not be deleted, the results list says
 what was left and why.
 
 **Remove from Archive** and **Move to Trash** are undoable (**Cmd-Z** in
-the Library, or **Photo ▸ Undo Library Step**). Undo restores the archive
+the grid, or **Photo ▸ Undo Archive Step**). Undo restores the archive
 entries and, for Move to Trash, puts the files back if it can. A file
-already put back with Finder's **Put Back** counts as back. PWL reports
+already put back with Finder's **Put Back** counts as back. Lysarkiv reports
 files that are gone or can't be restored without replacing something else.
 
-The Library header shows the number and size of files this archive has
-on record as held on shares. **Library ▸ Empty Deleted Photos…** shows
+The grid header shows the number and size of files this archive has
+on record as held on shares. **Archive ▸ Empty Deleted Photos…** shows
 those totals per share. Choose **Put Back** to restore them, even after restarting
-PWL. Choose **Empty…** and then confirm to permanently delete the files
-held on connected, writable shares. PWL never empties the holding folder
-automatically. If PWL finds that a held file is already back at its
+Lysarkiv. Choose **Empty…** and then confirm to permanently delete the files
+held on connected, writable shares. Lysarkiv never empties the holding folder
+automatically. If Lysarkiv finds that a held file is already back at its
 original path, it restores the archive entry instead of removing it.
 
-If PWL stopped in the middle of moving files to the holding folder, it
+If Lysarkiv stopped in the middle of moving files to the holding folder, it
 puts them back when it starts again or when you open Deleted Photos. A file
 that can't go back (for example, another file now has its name) stays in
 Deleted Photos, and the list says why.

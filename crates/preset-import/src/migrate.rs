@@ -216,7 +216,7 @@ impl Scan {
             .any(|kind| self.count(kind).1 > 0)
     }
 
-    /// What the new mask presets lose: each adjustment PWL's masks lack,
+    /// What the new mask presets lose: each adjustment Lysarkiv's masks lack,
     /// with how many presets set it ("Dehaze (3), Sharpness"), or "".
     pub fn masks_not_carried(&self) -> String {
         let mut counts: Vec<(String, usize)> = Vec::new();
@@ -411,7 +411,11 @@ fn classify_file(
 fn preset_kind(path: &Path, settings: &crate::LightroomSettings) -> (Kind, String, bool) {
     let conversion = crate::convert("Preset", settings);
     if conversion.is_empty() {
-        return (Kind::Other, "carries nothing PWL has".to_owned(), false);
+        return (
+            Kind::Other,
+            "carries nothing Lysarkiv has".to_owned(),
+            false,
+        );
     }
     let curves_only = conversion.preset.parts() == [Section::ToneCurve];
     let name = conversion.preset.name().to_owned();

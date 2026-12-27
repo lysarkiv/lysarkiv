@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-const LOG_DIRECTORY: &str = "Photo Workflow Lab";
-const LOG_FILE: &str = "photo-workflow-lab.log";
+const LOG_DIRECTORY: &str = "Lysarkiv";
+const LOG_FILE: &str = "lysarkiv.log";
 #[cfg(target_os = "macos")]
 const LOG_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -40,7 +40,7 @@ pub fn default_raw_path(in_app_bundle: bool) -> Option<PathBuf> {
     fixture.is_file().then_some(fixture)
 }
 
-/// `~/Library/Logs/Photo Workflow Lab/photo-workflow-lab.log`.
+/// `~/Library/Logs/Lysarkiv/lysarkiv.log`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn log_path(home: &Path) -> PathBuf {
     home.join("Library/Logs").join(LOG_DIRECTORY).join(LOG_FILE)
@@ -51,7 +51,7 @@ pub fn log_path(home: &Path) -> PathBuf {
 pub fn start_bundle_log() {
     #[cfg(target_os = "macos")]
     if let Err(error) = redirect_output_to_log() {
-        eprintln!("photo-workflow warning: could not open the log file: {error}");
+        eprintln!("lysarkiv warning: could not open the log file: {error}");
     }
 }
 
@@ -85,7 +85,9 @@ fn redirect_output_to_log() -> std::io::Result<()> {
         file,
         "--- launch {} ({}) pid {} unix-time {launched}",
         env!("CARGO_PKG_VERSION"),
-        option_env!("PWL_BUILD_GIT_HASH").unwrap_or("unknown build"),
+        option_env!("LYSARKIV_BUILD_GIT_HASH")
+            .or(option_env!("PWL_BUILD_GIT_HASH"))
+            .unwrap_or("unknown build"),
         std::process::id(),
     )?;
     std::io::stdout().flush()?;
@@ -108,14 +110,11 @@ mod tests {
     #[test]
     fn app_bundle_executables_are_recognised_by_their_layout() {
         for (path, expected) in [
-            (
-                "/Applications/Photo Workflow Lab.app/Contents/MacOS/photo-workflow-desktop",
-                true,
-            ),
-            ("/repo/target/release/photo-workflow-desktop", false),
-            ("/x.app/Contents/Resources/photo-workflow-desktop", false),
-            ("/x/Contents/MacOS/photo-workflow-desktop", false),
-            ("photo-workflow-desktop", false),
+            ("/Applications/Lysarkiv.app/Contents/MacOS/lysarkiv", true),
+            ("/repo/target/release/lysarkiv", false),
+            ("/x.app/Contents/Resources/lysarkiv", false),
+            ("/x/Contents/MacOS/lysarkiv", false),
+            ("lysarkiv", false),
         ] {
             assert_eq!(
                 is_app_bundle_executable(Path::new(path)),
@@ -136,7 +135,7 @@ mod tests {
     fn the_log_lives_in_the_user_library_logs_folder() {
         assert_eq!(
             log_path(Path::new("/Users/someone")),
-            Path::new("/Users/someone/Library/Logs/Photo Workflow Lab/photo-workflow-lab.log")
+            Path::new("/Users/someone/Library/Logs/Lysarkiv/lysarkiv.log")
         );
     }
 }

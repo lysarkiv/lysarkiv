@@ -88,7 +88,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     for key in ["source", "photos", "selected"] {
         check(
             back["library"][key] == start["library"][key],
-            &format!("the Library's {key} is as before the Grid return step"),
+            &format!("the grid's {key} is as before the Grid return step"),
         )?;
     }
     let window_restored = ["width", "height", "scale_factor", "visible"]

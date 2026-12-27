@@ -5,7 +5,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     camera_profile(client, &demo.dir.join("camera-profile"))
 }
 
-/// The demo's camera profiles (#254): one synthetic profile, "PWL
+/// The demo's camera profiles (#254): one synthetic profile, "Lysarkiv
 /// Synthetic", per fixture camera, written by the demo (never an Adobe or
 /// VSCO file) into its own folder, which every launch reads instead of
 /// the machine's profile folders.

@@ -296,7 +296,7 @@ fn tick(editor: &Editor) {
             });
         }
         Err(error) => {
-            eprintln!("photo-workflow warning: film previews: {error}");
+            eprintln!("lysarkiv warning: film previews: {error}");
             previews.stop();
         }
     }
@@ -402,7 +402,7 @@ fn render(
         )),
         Err(error) => {
             if !cancel.load(Ordering::Acquire) {
-                eprintln!("photo-workflow warning: film preview: {error}");
+                eprintln!("lysarkiv warning: film preview: {error}");
             }
             None
         }

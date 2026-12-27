@@ -1,6 +1,6 @@
 # Development
 
-How to build, test, bundle and measure Photo Workflow Lab. For using the
+How to build, test, bundle and measure Lysarkiv. For using the
 app, see the [user guide](user-guide.md); for the architecture, see the
 [technical direction](technical-direction.md).
 
@@ -14,15 +14,15 @@ You need macOS, a recent stable Rust (edition 2024) and Git.
 
 ```sh
 # Develop one RAW file (the reviewed Pentax fixture without a path):
-cargo run --release --locked -p photo-workflow-desktop -- \
+cargo run --release --locked -p lysarkiv -- \
   fixtures/raw/pentax-k10d-iso100.pef
 
 # Open a folder in the Library with a throwaway archive:
-cargo run --release --locked -p photo-workflow-desktop -- \
+cargo run --release --locked -p lysarkiv -- \
   --catalog /tmp/try.sqlite3 fixtures/raw
 
 # The command-line options:
-cargo run --release --locked -p photo-workflow-desktop -- --help
+cargo run --release --locked -p lysarkiv -- --help
 
 # Formatting and the tests:
 cargo fmt --check
@@ -33,7 +33,7 @@ cargo test --release --locked -q --workspace --no-fail-fast
 
 The desktop has three Rust compilation boundaries:
 
-- `crates/desktop-ui` (`photo-workflow-desktop-ui`) owns the Slint sources,
+- `crates/desktop-ui` (`lysarkiv-ui`) owns the Slint sources,
   icon generator and build script. Its generated code is compiled once per
   profile and dependency feature set, then reused by the app and tests.
   Rust-only app changes do not rerun the Slint compiler or rebuild this crate.
@@ -53,19 +53,19 @@ The desktop has three Rust compilation boundaries:
 The headless hooks (synthetic photos and profiles, pinned motion) are plain
 library functions that do nothing until a check calls them. Test mode
 (isolated preferences, no Trash, no browser or Finder) is a runtime switch,
-`photo_workflow_desktop::test_support::enable()`, which `tests/checks.rs`
+`lysarkiv::test_support::enable()`, which `tests/checks.rs`
 turns on as its binary loads. It does this with a constructor in the init
 section on macOS, Linux and Android (ELF) and Windows; other targets fail to
 compile. The check wrapper, `Harness::start` and the `test_mode_is_on` test
 assert that test mode is on. There is no Cargo feature for it, so the app
 binary that `cargo test` builds behaves like the shipped one.
-`diagnostics-overlay` stays on `photo-workflow-desktop`.
+`diagnostics-overlay` stays on `lysarkiv`.
 
 ```sh
-cargo test --release --locked -p photo-workflow-desktop --test checks
-cargo test --release --locked -p photo-workflow-desktop white_balance_pick
+cargo test --release --locked -p lysarkiv --test checks
+cargo test --release --locked -p lysarkiv white_balance_pick
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p photo-workflow-desktop --all-targets \
+cargo clippy -p lysarkiv --all-targets \
   --features diagnostics-overlay -- -D warnings
 ```
 
@@ -108,7 +108,7 @@ either by committing one as a fixture with a pinned develop, or by pinning
 its corpus entry's develop (#281). A cold run downloads 24 files (453 MB);
 a cached one takes about 25 s.
 
-`photo-workflow-desktop --commands` prints every command (id, label, menu,
+`lysarkiv --commands` prints every command (id, label, menu,
 keys and parameters) as JSON; see [Desktop
 commands](tech/desktop-commands.md#desktop-commands-32).
 
@@ -132,15 +132,22 @@ pick the next number from `main`.
 ## macOS app for local testing
 
 One command builds the desktop app in release mode and wraps it in an unsigned
-`target/bundle/Photo Workflow Lab.app` with the Lysarkiv icon and
+`target/bundle/Lysarkiv.app` with the Lysarkiv icon and
 the workspace version (`CFBundleShortVersionString`) and git hash
 (`CFBundleVersion`, with `-dirty` for uncommitted changes) in its `Info.plist`:
 
 ```sh
-cargo xtask bundle-mac             # build target/bundle/Photo Workflow Lab.app
-cargo xtask bundle-mac --install   # also replace ~/Applications/Photo Workflow Lab.app
-open "target/bundle/Photo Workflow Lab.app"
+cargo xtask bundle-mac             # build target/bundle/Lysarkiv.app
+cargo xtask bundle-mac --install   # also replace ~/Applications/Lysarkiv.app
+open "target/bundle/Lysarkiv.app"
 ```
+
+Use `LYSARKIV_DATA_DIR=/path/to/scratch` for an isolated catalog and app
+data root. This also bypasses the macOS rename migration. The desktop
+and developer tools prefer `LYSARKIV_*` variables and still accept the
+matching `PHOTO_WORKFLOW_*` names for existing scripts.
+
+The bundle identifier is `io.github.lysarkiv.lysarkiv`.
 
 The bundle holds, besides the app:
 
@@ -148,11 +155,6 @@ The bundle holds, besides the app:
   renders [`apps/desktop/assets/icon/lysarkiv.svg`](../apps/desktop/assets/icon/lysarkiv.svg)
   at macOS icon sizes (16–1024 px) using `resvg`. No generated icon files
   are checked in.
-- `Contents/MacOS/pwl`, the command line tool (below), built in its own
-  release `cargo build` of `photo-workflow-render-cli`. **Help ▸ Command
-  Line Tool…** shows its path and links it as `~/.local/bin/pwl` (a
-  symbolic link, so it follows a rebuilt bundle; never with `sudo`, and
-  never over a file that is not a link).
 - `Contents/Resources/Help`, the User Guide rendered from
   `docs/user-guide.md` to HTML (with GitHub's heading anchors, the images
   in `docs/img`, and links to other repository files pointing at GitHub),
@@ -167,8 +169,8 @@ The bundle holds, besides the app:
 
 Arguments after `--` go to the app's `cargo build`, for example
 `cargo xtask bundle-mac -- --features diagnostics-overlay`. To install by hand,
-copy the bundle with `ditto "target/bundle/Photo Workflow Lab.app"
-"$HOME/Applications/Photo Workflow Lab.app"` after removing any older copy.
+copy the bundle with `ditto "target/bundle/Lysarkiv.app"
+"$HOME/Applications/Lysarkiv.app"` after removing any older copy.
 
 Launched from Finder, the app opens the Library: choose **File ▸ Import
 Photos…** to bring in a card or folder. It never reaches back into the source checkout
@@ -176,11 +178,11 @@ for the fixture. To open a RAW file or a folder through the bundle, pass it as
 an argument:
 
 ```sh
-open -a "Photo Workflow Lab" --args "$PWD/fixtures/raw/pentax-k10d-iso100.pef"
+open -a "Lysarkiv" --args "$PWD/fixtures/raw/pentax-k10d-iso100.pef"
 ```
 
 A bundled launch appends its output, warnings, errors and panics to
-`~/Library/Logs/Photo Workflow Lab/photo-workflow-lab.log` (one
+`~/Library/Logs/Lysarkiv/lysarkiv.log` (one
 `--- launch` header per run, rotated to `.log.1` past 8 MB); open it in
 Console.app or `tail -f` it.
 
@@ -192,7 +194,7 @@ open it once and then choose **Open Anyway** in System Settings → Privacy &
 Security), or clear the attribute:
 
 ```sh
-xattr -dr com.apple.quarantine "$HOME/Applications/Photo Workflow Lab.app"
+xattr -dr com.apple.quarantine "$HOME/Applications/Lysarkiv.app"
 ```
 
 Each rebuild changes the ad-hoc code signature, so macOS may ask again for
@@ -200,41 +202,9 @@ folder access. The bundle is for local use only: distributing binaries stays
 blocked until the Slint and rawler obligations in the
 [dependency policy](legal/dependency-policy.md) are resolved.
 
-## Headless rendering: `pwl`
-
-A headless CLI renders the same develop as the app (the RAW develop with
-the photo's settings, the base tone curve and sRGB display) through
-`crates/render-core`, the shared final-render path, to a PNG, with fit, 1:1
-crop, EXIF orientation and the crop and straighten settings, for
-window-free checks and reproducible bug reports. `pwl export` writes the
-same pixels as sRGB JPEGs with an embedded sRGB ICC profile and minimal
-EXIF, as the app's **File ▸ Export…** does. See
-[`apps/render-cli`](../apps/render-cli/README.md):
-
-The bundle ships it as `Contents/MacOS/pwl`; a build of the workspace puts
-it in `target/<profile>/pwl`, beside the app, where **Help ▸ Command Line
-Tool…** finds it too. `pwl --help` lists the commands, and
-`pwl <command> --help` (`render`, `export`, `presets`) a command's options.
-`pwl presets import` reads each file's format from its content, as the
-app's **Import Presets…** does.
-
-```sh
-cargo run --release --locked -p photo-workflow-render-cli -- render \
-  fixtures/raw/pentax-k10d-iso100.pef --set exposure=0.5 --size 2048 -o /tmp/k10d.png
-cargo run --release --locked -p photo-workflow-render-cli -- export \
-  fixtures/raw/pentax-k10d-iso100.pef --size 2048 --quality 90 -d /tmp/pwl-export
-```
-
-`pwl render` and `pwl export` can take `--catalog ARCHIVE_PATH` to read
-the current version of each original already in that archive. With it,
-`pwl export --name '{original}-{version}'` uses the saved version name.
-The archive is read-only and develop overrides such as `--set` are not
-accepted in this mode. Without `--catalog` these commands work on files
-alone as before.
-
 ## Control channel and screenshots
 
-`--control DIR` (or `PHOTO_WORKFLOW_CONTROL=DIR`) opens a loopback control
+`--control DIR` (or `LYSARKIV_CONTROL=DIR`) opens a loopback control
 channel for scripts and agents: JSON lines on a port written, with a token,
 to `DIR/control.json`. It runs commands, lists widgets and clicks or drags
 them by id, reports render status and timings, and saves settled
@@ -242,7 +212,7 @@ screenshots rendered in-process to `DIR`, even when the window is hidden.
 It is off unless asked for, and the app bundle never opens it.
 `cargo xtask control-demo` drives the app through it step by step. See
 [Control channel](tech/control-channel.md#control-channel-30). The demo
-builds the app and `pwl` with the `demo` profile (#312) into
+builds Lysarkiv with the `demo` profile (#312) into
 `target/demo`: optimised like `release`, so full-size renders take
 seconds, but with debug assertions, overflow checks and line-level
 backtraces. `--debug` builds and runs the unoptimised debug build in
@@ -250,7 +220,7 @@ backtraces. `--debug` builds and runs the unoptimised debug build in
 demo took about an hour). As each step ends the demo prints
 `step NAME: SECONDS s` (a Develop sub-step as `03 develop/NAME`), and at
 the end a table of the steps, longest first, with their share of the run.
-With `PHOTO_WORKFLOW_NO_OPEN` set (the demo sets it), the **Help** menu records
+With `LYSARKIV_NO_OPEN` set (the demo sets it), the **Help** menu records
 the page it would open (`ui.inspect`'s `help.last_opened`) instead of
 opening a browser; `ui.inspect`'s `problem` is the problem banner's
 message, or null.
@@ -269,7 +239,7 @@ and `ui.inspect`'s `render.presented_frame`.
 
 ## Diagnostics
 
-Set `PHOTO_WORKFLOW_DEVELOP_TRACE=1` to print, for each photo, when the
+Set `LYSARKIV_DEVELOP_TRACE=1` to print, for each photo, when the
 stand-in, the first (draft) frame and the first settled frame reach the
 screen (and, on macOS, the window's `isOpaque`, `backgroundColor`,
 `titlebarAppearsTransparent` and `styleMask` at startup and on each
@@ -278,7 +248,7 @@ Library ↔ Develop switch).
 Developers can compile a project diagnostics overlay into the optimized app:
 
 ```sh
-cargo run --release --locked -p photo-workflow-desktop \
+cargo run --release --locked -p lysarkiv \
   --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
 ```
 
@@ -296,7 +266,7 @@ overlay:
 
 ```sh
 SLINT_DEBUG_PERFORMANCE=refresh_lazy,overlay \
-  cargo run --release --locked -p photo-workflow-desktop \
+  cargo run --release --locked -p lysarkiv \
   --features diagnostics-overlay -- fixtures/raw/pentax-k10d-iso100.pef
 ```
 
@@ -350,7 +320,6 @@ On 1,002 RAW files the Library draws its first thumbnail in about 0.1 s
 ```text
 apps/
   desktop/               The desktop app: Library, Loupe, Develop, Compare, Survey
-  render-cli/            Headless `pwl render` and `pwl export` through render-core
 
 crates/
   image-domain/          Image/color types, process version, identities, and admission

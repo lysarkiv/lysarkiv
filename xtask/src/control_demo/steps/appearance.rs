@@ -79,7 +79,7 @@ fn appearance(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     let library = client.screenshot("08-warm-library")?;
     check(
         library["inspect"]["mode"] == "library",
-        "the Library in Warm",
+        "the grid in Warm",
     )?;
     client.execute("library.open", json!({}))?;
 
@@ -115,7 +115,7 @@ fn appearance(client: &mut Client, dir: &Path) -> Result<(), Box<dyn Error>> {
     let after = width(client, LABEL)?;
     check(
         after > before,
-        &format!("the Library button widens with its text ({before} -> {after})"),
+        &format!("the Grid button widens with its text ({before} -> {after})"),
     )?;
     client.check_labelled("Develop with Larger Text")?;
     client.execute("appearance.larger_text", json!({ "enabled": false }))?;

@@ -55,7 +55,7 @@ fn settings_accent(client: &mut Client) -> Result<(), Box<dyn Error>> {
     check(
         library["inspect"]["mode"] == "library"
             && library["inspect"]["appearance"]["accent_color"] == LIME,
-        "the Library shows the Lime accent",
+        "the grid shows the Lime accent",
     )?;
     client.execute("view.develop", json!({}))?;
     client.call("ui.settle", json!({"timeout_ms": SETTLE_TIMEOUT_MS}))?;

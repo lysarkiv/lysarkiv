@@ -1,7 +1,7 @@
 ## Importing a Lightroom catalog
 
 **File ▸ Import Lightroom Catalog…** brings the culling and metadata of a
-Lightroom Classic catalog (a `.lrcat` file) into the Library. Lightroom
+Lightroom Classic catalog (a `.lrcat` file) into your archive. Lightroom
 does not need to be installed: the catalog is read from disk, **read
 only**. It is opened as an immutable SQLite file, so neither it nor its
 lock file is ever changed, and nothing is written to this app's archive
@@ -16,7 +16,7 @@ is used when reading develop settings or older Lightroom links.
 
 After **Import**, the dialog keeps showing progress: first preparing the
 import, then orientation and develop settings (counted by photo and
-version), and finally writing photos to the Library. Original orientation
+version), and finally writing photos to the archive. Original orientation
 is read from small metadata headers, not by reading whole RAWs. Already
 indexed photos reuse their known orientation; copies share their master's
 header read. Offline originals are not opened.
@@ -29,7 +29,7 @@ no partially imported photos appear. A system folder-permission prompt
 can pause the work; progress continues after you answer it.
 
 **Continue in background** or **Escape** leaves the import running while you work in the
-Library, Loupe or Develop. A bar at the bottom of the window shows its
+Grid, Loupe or Develop. A bar at the bottom of the window shows its
 step, count and progress, with **Show progress** (back to the same dialog, also
 **File ▸ Show Lightroom Import**) and **Cancel Import**. The imported
 photos appear all at once when it finishes, as one step you can undo.
@@ -100,8 +100,8 @@ rolls back, and the import does not resume automatically.
      value here.
    - **Keep ours**: a photo with any value that differs from Lightroom's is
      left alone; the others are filled.
-5. **Import N Photos** writes it all in one step: **Cmd-Z** in the Library
-   (or **Photo ▸ Undo Library Step**) takes the whole import back, like a
+5. **Import N Photos** writes it all in one step: **Cmd-Z** in the grid
+   (or **Photo ▸ Undo Archive Step**) takes the whole import back, like a
    culling change. Like culling undo, it lasts for the session; every
    import is also logged in the archive with the dry run you confirmed.
 

@@ -1,5 +1,7 @@
 ### Film grain (#265)
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 Film grain is the tool Thomas's presets use most (2685 of 3074 in the #175
 inventory), and Fujifilm recipes name it (Grain Weak/Strong, Small/Large).
 Effects ▸ **Grain** has Lightroom's three sliders: **Amount** (0…100, 0 is

@@ -774,7 +774,7 @@ impl Editor {
                 });
             }
             Ok(None) => {}
-            Err(error) => eprintln!("photo-workflow warning: spot source: {error}"),
+            Err(error) => eprintln!("lysarkiv warning: spot source: {error}"),
         }
     }
 

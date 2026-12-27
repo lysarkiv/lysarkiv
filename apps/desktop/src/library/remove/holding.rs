@@ -475,7 +475,7 @@ impl LibraryController {
         let catalog = self
             .catalog
             .as_mut()
-            .map_err(|error| format!("the Library is unavailable: {error}"))?;
+            .map_err(|error| format!("The archive can't be opened: {error}"))?;
         for photo in moved {
             let Some(entry) = self
                 .removing

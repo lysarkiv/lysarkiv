@@ -1,6 +1,6 @@
 //! File ▸ Import Lightroom Catalog… (#185): imports the metadata of a
 //! Lightroom Classic catalog — flags, star ratings, colour labels,
-//! keywords, title, caption, creator and copyright — into the Library's
+//! keywords, title, caption, creator and copyright — into the grid's
 //! catalog, from the `.lrcat` file alone.
 //!
 //! The catalog is only read, through SQLite's immutable read-only URI
@@ -25,7 +25,7 @@
 //!
 //! #228 step 4: the import also places Lightroom's keyword tree and
 //! collections (the dry run's COLLECTIONS AND KEYWORDS section), and the
-//! same dialog runs Library ▸ Apply Lightroom Collections and Keywords…
+//! same dialog runs Archive ▸ Apply Lightroom Collections and Keywords…
 //! ([`Backfill`]): the tree and collections for photos imported before,
 //! from what their links stored, with its own dry run and undo step.
 //!
@@ -682,7 +682,7 @@ impl LightroomController {
             .name("lightroom-import".to_owned())
             .spawn(move || {
                 let report = |update: ReadProgress| {
-                    if importing && update.step == "Writing photos to the Library" {
+                    if importing && update.step == "Writing photos to the archive" {
                         writing.store(true, Ordering::Release);
                     }
                     *worker_progress.lock().expect("Lightroom progress lock") = Some(update);
@@ -1215,10 +1215,10 @@ fn plan_backfill(
 ) -> Result<(Backfill, BackfillReport), String> {
     let started = std::time::Instant::now();
     progress
-        .start("Opening this Library's archive", None)
+        .start("Opening the archive", None)
         .map_err(|error| error.to_string())?;
-    let mut library = Library::open(target)
-        .map_err(|error| format!("Could not open the Library's archive: {error}"))?;
+    let mut library =
+        Library::open(target).map_err(|error| format!("Could not open the archive: {error}"))?;
     let backfill = Backfill::plan_observed(&library, progress)
         .map_err(|error| format!("Could not read the links: {error}"))?;
     progress
@@ -1245,10 +1245,10 @@ fn read_plan(
     let started = std::time::Instant::now();
     let lightroom = Catalog::read_observed(catalog, progress).map_err(|error| error.to_string())?;
     progress
-        .start("Opening this Library's archive", None)
+        .start("Opening the archive", None)
         .map_err(|error| error.to_string())?;
-    let library = Library::open(target)
-        .map_err(|error| format!("Could not open the Library's archive: {error}"))?;
+    let library =
+        Library::open(target).map_err(|error| format!("Could not open the archive: {error}"))?;
     let plan = Plan::new_observed(lightroom, &library, progress)
         .map_err(|error| format!("Could not match the photos: {error}"))?;
     eprintln!(
@@ -2100,7 +2100,7 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> impl 
     }
 }
 
-/// Hands a finished import to the Library (one undo step) and closes the
+/// Hands a finished import to the grid (one undo step) and closes the
 /// dialog; anything else updates the dialog. Returns the photos whose
 /// develop settings the import brought (#319), for Develop to reload.
 pub fn finish(

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Photo Workflow Lab is intended to be an independent, original photo-management and nondestructive image-development application.
+Lysarkiv is intended to be an independent, original photo-management and nondestructive image-development application.
 
 This policy establishes practical engineering hygiene for code, algorithms, dependencies, assets, profiles, fixtures, generated material, and agent-assisted contributions. It is not legal advice, a freedom-to-operate opinion, or a guarantee that the project does not implicate third-party rights.
 

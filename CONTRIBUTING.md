@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for considering a contribution to Photo Workflow Lab.
+Thank you for considering a contribution to Lysarkiv.
 
 This project is currently exploratory. Contributions should favor clear provenance, focused scope, independent testing, and an original implementation over rapid feature breadth.
 

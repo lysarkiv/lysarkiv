@@ -1,16 +1,16 @@
-//! The one Lightroom develop-field → PWL mapping (#175), shared by the
+//! The one Lightroom develop-field → Lysarkiv mapping (#175), shared by the
 //! preset import and the Lightroom catalog import
 //! (`lightroom_import::develop_settings`).
 //!
-//! Every field a preset holds gets an [`Outcome`]: carried onto its PWL
+//! Every field a preset holds gets an [`Outcome`]: carried onto its Lysarkiv
 //! control on the same scale ([`Outcome::Mapped`]), carried with a caveat
 //! ([`Outcome::Approximated`]), not carried ([`Outcome::Skipped`], with
-//! why: a tool PWL lacks, a per-photo value, a panel the preset turns
+//! why: a tool Lysarkiv lacks, a per-photo value, a panel the preset turns
 //! off), not carried but at its neutral value so nothing is lost
 //! ([`Outcome::Neutral`]), or information only ([`Outcome::Ignored`]).
 //!
 //! A converted preset holds exactly the fields the Lightroom preset held,
-//! as PWL presets do: a partial preset (a toolkit that only lifts the
+//! as Lysarkiv presets do: a partial preset (a toolkit that only lifts the
 //! blacks, say) leaves everything else on the photo alone. Field names are
 //! Lightroom's and Camera Raw's, as written in presets and catalogs
 //! (observed behaviour and Adobe's published XMP namespace); no Adobe
@@ -32,7 +32,7 @@ mod photo;
 pub(crate) use photo::local_adjustments;
 pub use photo::{PhotoFrame, convert_photo, not_carried};
 
-/// A develop tool PWL does not have yet, which a field needs.
+/// A develop tool Lysarkiv does not have yet, which a field needs.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Tool {
     /// Lightroom's creative and "raw" profiles (`Look`, e.g. Adobe Color):
@@ -58,16 +58,16 @@ impl Tool {
 /// Why a field is not carried.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Skip {
-    /// PWL has no such tool yet.
+    /// Lysarkiv has no such tool yet.
     MissingTool(Tool),
     /// It belongs to one photo, not to a look (a crop, a lens profile).
     PerPhoto,
     /// The preset turns its panel off (`Enable… = false`).
     PanelOff(&'static str),
-    /// PWL has the tool but the value cannot be carried, and why.
+    /// Lysarkiv has the tool but the value cannot be carried, and why.
     Unsupported(&'static str),
     /// Made by machine learning (an AI mask, AI Denoise, Lens Blur):
-    /// never carried, by PWL's no-AI rule (#319).
+    /// never carried, by Lysarkiv's no-AI rule (#319).
     NoAi(&'static str),
     /// A field this converter does not know.
     Unknown,
@@ -76,11 +76,11 @@ pub enum Skip {
 impl fmt::Display for Skip {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingTool(tool) => write!(formatter, "no {} in PWL yet", tool.label()),
+            Self::MissingTool(tool) => write!(formatter, "no {} in Lysarkiv yet", tool.label()),
             Self::PerPhoto => write!(formatter, "per photo, not part of a look"),
             Self::PanelOff(panel) => write!(formatter, "the preset turns {panel} off"),
             Self::Unsupported(why) => write!(formatter, "{why}"),
-            Self::NoAi(what) => write!(formatter, "{what}: never carried, PWL uses no AI"),
+            Self::NoAi(what) => write!(formatter, "{what}: never carried, Lysarkiv uses no AI"),
             Self::Unknown => write!(formatter, "not a field this import knows"),
         }
     }
@@ -114,7 +114,7 @@ impl Outcome {
         }
     }
 
-    /// The PWL control or why not, for the review.
+    /// The Lysarkiv control or why not, for the review.
     pub fn detail(&self) -> String {
         match self {
             Self::Mapped { to } => to.clone(),
@@ -135,7 +135,7 @@ pub struct FieldReport {
     pub outcome: Outcome,
 }
 
-/// A Lightroom preset converted: the PWL preset and a report on every
+/// A Lightroom preset converted: the Lysarkiv preset and a report on every
 /// field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conversion {
@@ -277,27 +277,27 @@ const APPROXIMATE: &[(&str, &str, &str)] = &[
     (
         "VignetteAmount",
         "lens.vignetting",
-        "carried as is; PWL's +100 lifts the corners 2 EV",
+        "carried as is; Lysarkiv's +100 lifts the corners 2 EV",
     ),
     (
         "PostCropVignetteAmount",
         "effects.vignette",
-        "carried as is; PWL's ±100 is ±2 EV at the edges",
+        "carried as is; Lysarkiv's ±100 is ±2 EV at the edges",
     ),
     (
         "LensManualDistortionAmount",
         "geometry.distortion",
-        "carried as is; PWL's own distortion model",
+        "carried as is; Lysarkiv's own distortion model",
     ),
     (
         "PerspectiveVertical",
         "geometry.perspective_vertical",
-        "carried as is; PWL's own perspective model",
+        "carried as is; Lysarkiv's own perspective model",
     ),
     (
         "PerspectiveHorizontal",
         "geometry.perspective_horizontal",
-        "carried as is; PWL's own perspective model",
+        "carried as is; Lysarkiv's own perspective model",
     ),
     (
         "GrainFrequency",
@@ -328,9 +328,10 @@ const APPROXIMATE: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Detail ▸ Noise Reduction (#321): Lightroom's sliders and defaults, PWL's
+/// Detail ▸ Noise Reduction (#321): Lightroom's sliders and defaults, Lysarkiv's
 /// own classical filter.
-const NOISE_NOTE: &str = "carried as is; PWL's own noise reduction, which renders from process 17";
+const NOISE_NOTE: &str =
+    "carried as is; Lysarkiv's own noise reduction, which renders from process 17";
 
 /// Lightroom's panel switches and the fields each covers (by prefix).
 const PANELS: &[(&str, &str, &[&str])] = &[
@@ -455,7 +456,7 @@ const DEFRINGE_HUE_DEFAULTS: &[(&str, f64)] = &[
     ("DefringeGreenHueHi", 60.0),
 ];
 
-/// Converts Lightroom develop `settings` into a PWL preset named `name`
+/// Converts Lightroom develop `settings` into a Lysarkiv preset named `name`
 /// (the settings' own name when they have one), with a report on every
 /// field.
 pub fn convert(name: &str, settings: &LightroomSettings) -> Conversion {
@@ -539,7 +540,7 @@ impl Builder<'_> {
     }
 
     /// Stores `value` on `id`, reporting `Mapped` (or `Approximated` with
-    /// `note`, or when PWL's range clamps it).
+    /// `note`, or when Lysarkiv's range clamps it).
     fn store(&mut self, id: &str, value: f64, note: Option<&str>) -> Outcome {
         let Some(spec) = control(id) else {
             return Outcome::Skipped(Skip::Unknown);
@@ -553,7 +554,10 @@ impl Builder<'_> {
         if clamped != value {
             Outcome::Approximated {
                 to,
-                note: format!("outside PWL's range, {}", format_number(f64::from(clamped))),
+                note: format!(
+                    "outside Lysarkiv's range, {}",
+                    format_number(f64::from(clamped))
+                ),
             }
         } else if let Some(note) = note {
             Outcome::Approximated {
@@ -662,7 +666,7 @@ impl Builder<'_> {
             })?;
         let (id, note) = target;
         if id.starts_with("black_white.") && !self.settings.has("ConvertToGrayscale") {
-            // Alone, a mix value would turn black & white on in PWL; in
+            // Alone, a mix value would turn black & white on in Lysarkiv; in
             // Lightroom it waits for the treatment.
             return Some(Outcome::Skipped(Skip::Unsupported(
                 "a B&W mix value without the preset's treatment",
@@ -706,7 +710,9 @@ impl Builder<'_> {
                     None => Outcome::Mapped { to },
                 }
             }
-            Err(_) => Outcome::Skipped(Skip::Unsupported("more points than PWL's curves hold")),
+            Err(_) => {
+                Outcome::Skipped(Skip::Unsupported("more points than Lysarkiv's curves hold"))
+            }
         }
     }
 
@@ -793,11 +799,11 @@ impl Builder<'_> {
         let (style, note) = match value.as_number().map(|style| style as i64) {
             Some(1) => (
                 VignetteStyle::Exposure,
-                Some("Highlight Priority, as PWL's Exposure style"),
+                Some("Highlight Priority, as Lysarkiv's Exposure style"),
             ),
             Some(2) => (
                 VignetteStyle::Exposure,
-                Some("Color Priority, as PWL's Exposure style"),
+                Some("Color Priority, as Lysarkiv's Exposure style"),
             ),
             Some(3) => (VignetteStyle::Paint, None),
             _ => return Outcome::Skipped(Skip::Unsupported("an unknown vignette style")),
@@ -875,7 +881,7 @@ impl Builder<'_> {
     /// `LookName` (#368): one of Adobe's profiles (Adobe Color…) is kept
     /// by name, so Develop says calmly that Lightroom used it and shows
     /// the app's own colour; any other Look is a creative profile in
-    /// Adobe's `.xmp` format, which PWL does not read.
+    /// Adobe's `.xmp` format, which Lysarkiv does not read.
     fn look_name(&mut self, value: &FieldValue) -> Outcome {
         let Some(name) = value
             .as_text()
@@ -892,11 +898,11 @@ impl Builder<'_> {
         self.part(Section::Profile);
         Outcome::Approximated {
             to: format!("{} ▸ {name}", Section::Profile.label()),
-            note: "Adobe's own profile: photos keep its name and show PWL colour".to_owned(),
+            note: "Adobe's own profile: photos keep its name and show Lysarkiv colour".to_owned(),
         }
     }
 
-    /// A field with no PWL control: neutral, or skipped and why.
+    /// A field with no Lysarkiv control: neutral, or skipped and why.
     fn unmapped(&self, field: &str, value: &FieldValue) -> Outcome {
         let neutral_number = |neutral: f64| value.as_number().is_some_and(|v| v == neutral);
         let off = || match value {
@@ -947,13 +953,13 @@ impl Builder<'_> {
             }
             "Defringe" => {
                 return skip(
-                    Skip::Unsupported("Lightroom's older Defringe; PWL's uses amounts"),
+                    Skip::Unsupported("Lightroom's older Defringe; Lysarkiv's uses amounts"),
                     off(),
                 );
             }
             "IncrementalTemperature" | "IncrementalTint" => {
                 return skip(
-                    Skip::Unsupported("for JPEG and TIFF files; PWL develops RAW files"),
+                    Skip::Unsupported("for JPEG and TIFF files; Lysarkiv develops RAW files"),
                     off(),
                 );
             }
@@ -964,7 +970,7 @@ impl Builder<'_> {
                     Outcome::Ignored("process 2010's, unused by process 2012 and later")
                 } else {
                     Outcome::Skipped(Skip::Unsupported(
-                        "a process 2010 control with no PWL equivalent",
+                        "a process 2010 control with no Lysarkiv equivalent",
                     ))
                 };
             }

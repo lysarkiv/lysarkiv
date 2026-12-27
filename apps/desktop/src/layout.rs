@@ -12,7 +12,7 @@
 //! its panels and kept while a pane is hidden. The window clamps what
 //! shows (`AppWindow.side-panel-max` and `filmstrip-max`).
 //!
-//! The grid's side panel is the Library sidebar (#228, Tab), on the left;
+//! The grid's side panel is the Archive sidebar (#228, Tab), on the left;
 //! files written before it (without `layout=2`) show it. The sidebar's
 //! closed levels, its open keyword levels and the target collection are
 //! kept here too.
@@ -81,7 +81,7 @@ impl View {
     }
 
     /// The panels this view has: the grid has the header (with the filter
-    /// bar), Info and its side panel, the Library sidebar (#228); Compare no
+    /// bar), Info and its side panel, the Archive sidebar (#228); Compare no
     /// side panel; the Loupe's side panel is its Info panel.
     fn has(self, panel: Panel) -> bool {
         match panel {
@@ -279,7 +279,7 @@ impl Default for ViewPanels {
 }
 
 /// Every view's panels and their sizes, the Develop panel's collapsed
-/// headings and Library sidebar state.
+/// headings and Archive sidebar state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
     views: [ViewPanels; 4],
@@ -295,14 +295,14 @@ pub struct Layout {
     preset_groups: Vec<String>,
     /// The LUTs panel's collapsed folders (#368).
     lut_groups: Vec<String>,
-    /// The Library sidebar's closed levels and the target collection
+    /// The Archive sidebar's closed levels and the target collection
     /// (#228).
     sidebar: SidebarPrefs,
     zoom_controls_hidden: bool,
 }
 
 /// The layout file's version: files without a `layout=` line predate the
-/// Library sidebar, which then starts shown.
+/// Archive sidebar, which then starts shown.
 const LAYOUT_VERSION: u32 = 2;
 
 /// Develop panel headings that start collapsed: the LUTs (#368), so that
@@ -543,7 +543,7 @@ impl Layout {
         text
     }
 
-    /// The Library sidebar's closed levels and target collection (#228).
+    /// The Archive sidebar's closed levels and target collection (#228).
     pub fn sidebar(&self) -> &SidebarPrefs {
         &self.sidebar
     }
@@ -790,7 +790,7 @@ impl LayoutHandle {
         }
     }
 
-    /// Shows or hides (toggles without `shown`) the Library sidebar, the
+    /// Shows or hides (toggles without `shown`) the Archive sidebar, the
     /// grid's side panel, from any view.
     pub fn show_library_sidebar(&self, app: &AppWindow, shown: Option<bool>) {
         let mut controller = self.0.borrow_mut();
@@ -862,7 +862,7 @@ pub fn install(
         Panel::Side,
         "Show Side Panel",
         "Shows or hides the side panel: Develop's adjustments, the Loupe's Info panel, or \
-         the Library sidebar in the grid (Tab; toggles without `shown`).",
+         the Archive sidebar in the grid (Tab; toggles without `shown`).",
     );
     panel_command(
         "view.header",
@@ -903,7 +903,7 @@ pub fn install(
         .param(ParamSpec::required(
             "pane",
             ParamKind::choice(&names),
-            "The pane: side (Develop's or the Loupe's panel, or the Library sidebar) or \
+            "The pane: side (Develop's or the Loupe's panel, or the Archive sidebar) or \
              filmstrip.",
         ))
         .param(ParamSpec::optional(
@@ -1202,7 +1202,7 @@ mod tests {
     #[test]
     fn views_only_show_their_own_panels() {
         let layout = Layout::default();
-        // The grid's side panel is the Library sidebar (#228).
+        // The grid's side panel is the Archive sidebar (#228).
         assert!(layout.shows(View::Library, Panel::Side));
         assert!(!layout.shows(View::Library, Panel::Filmstrip));
         assert!(!layout.shows(View::Compare, Panel::Side));
@@ -1288,7 +1288,7 @@ mod tests {
         );
     }
 
-    /// The Library sidebar (#228): shown by default and in layout files
+    /// The Archive sidebar (#228): shown by default and in layout files
     /// from before it, its closed levels and target kept, and Shift+Tab's
     /// hidden panels keeping it.
     #[test]

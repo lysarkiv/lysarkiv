@@ -1,5 +1,7 @@
 ## Implemented first durable slice
 
+> Historical note: this page refers to the former `pwl` tool, removed in #503.
+
 The first durable implementation narrows the tentative workspace to
 `image-domain`, `raw-loader`, `viewport-renderer`, `preview-service`,
 `slint-render-bridge`, and `apps/desktop`, plus the pure-logic

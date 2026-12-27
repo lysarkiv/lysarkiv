@@ -17,9 +17,7 @@ pub fn check_catalog(path: &Path) -> Result<(), CatalogError> {
         )?)
     };
     if !table("photos")? || !table("develop_state")? {
-        return Err(CatalogError::InvalidValue(
-            "not a Photo Workflow Lab archive",
-        ));
+        return Err(CatalogError::InvalidValue("not a Lysarkiv archive"));
     }
     // These columns also identify the original develop-only catalogs.
     connection.prepare("SELECT id, source_path FROM photos LIMIT 0")?;

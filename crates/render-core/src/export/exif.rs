@@ -307,7 +307,7 @@ pub fn exif_block(
     width: u32,
     height: u32,
 ) -> Vec<u8> {
-    let software = concat!("photo-workflow-lab ", env!("CARGO_PKG_VERSION"));
+    let software = concat!("Lysarkiv ", env!("CARGO_PKG_VERSION"));
     let descriptive = extras.descriptive;
     let details = &capture.details;
     let time = capture

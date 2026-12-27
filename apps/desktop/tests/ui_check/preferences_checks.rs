@@ -15,7 +15,9 @@ pub(super) fn click_setting(id: &str) {
 }
 
 fn snapshot_settings(theme: &str) {
-    if let Some(prefix) = std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT") {
+    if let Some(prefix) = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
+        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
+    {
         preferences::with_settings(|window| {
             let frame = window.window().take_snapshot().expect("snapshot Settings");
             let path = format!("{}-settings-{theme}.png", PathBuf::from(prefix).display());
@@ -109,8 +111,22 @@ fn settings_is_a_view_in_the_main_window_and_goes_back_to_where_you_were() {
         1
     );
     assert!(!titles.iter().any(|title| title == "Settings"));
+    assert!(!titles.iter().any(|title| title == "Library"));
+    assert_eq!(
+        titles
+            .iter()
+            .filter(|title| title.as_str() == "Archive")
+            .count(),
+        1
+    );
     let switcher = modes(&ui);
     assert_eq!(switcher, ["mode.library", "mode.loupe", "mode.develop"]);
+    for (id, label) in switcher.iter().zip(["Grid", "Loupe", "Develop"]) {
+        assert_eq!(
+            widgets::find(&ui.app, id).unwrap().label.as_deref(),
+            Some(label)
+        );
+    }
     menu_item(&mut ui, "Photo", "Copy Settings…");
     ui.snapshot("photo-menu");
     assert!(popup_item(&ui, "Before / After  (Y)").is_none());

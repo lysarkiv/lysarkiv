@@ -238,7 +238,7 @@ tokens are in a pop-up from Tokens….
 Appearance, Larger Text and At Launch keep their existing command IDs.
 They save immediately using `develop_settings::files::write_atomically`
 with `Flush::Durable`, to `preferences` in `presets::user_data_dir()`
-(macOS: `~/Library/Application Support/Photo Workflow Lab`). The file has
+(macOS: `~/Library/Application Support/Lysarkiv`). The file has
 a `preferences=1` header and `appearance=graphite|warm`,
 `appearance.accent=theme|blue|amber|lime|aqua|lavender|pink|#rrggbb`,
 `appearance.text=normal|larger`, `launch=reopen|import` lines. Only a missing
@@ -250,7 +250,7 @@ explicitly changes that field. Versions newer than 1 are read as far as
 possible, but all preference writes are refused with a visible warning.
 Layout parsing ignores legacy preference lines and no longer writes them.
 Tests isolate preferences per temporary workspace; the control demo uses
-`PHOTO_WORKFLOW_PREFERENCES` to avoid the user's preferences.
+`LYSARKIV_PREFERENCES` to avoid the user's preferences.
 
 Slint 1.17 had no native application-menu role (1.19 adds `MenuItem`'s
 `role`; the app doesn't use it yet). A macOS menu-change observer

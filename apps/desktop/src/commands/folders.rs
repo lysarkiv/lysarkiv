@@ -1,7 +1,7 @@
 //! Folders and volumes (#227 step 2): `library.folder.add` (catalogues a
 //! folder; scripts and checks use it, the menus import, #305),
-//! `library.folder.sync` (Library ▸ Sync Folder…, #399) and the actions on
-//! FOLDERS' rows in the Library sidebar.
+//! `library.folder.sync` (Archive ▸ Sync Folder…, #399) and the actions on
+//! FOLDERS' rows in the Archive sidebar.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -65,7 +65,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
              changed, missing or back, and nothing is added. The walk waits while a folder \
              is being opened.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional(
             "folder",
             ParamKind::Text,

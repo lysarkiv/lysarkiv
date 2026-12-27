@@ -36,7 +36,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Save to Sidecars",
             "Save archive metadata to XMP sidecars now, even with automatic saving off.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional(
             "selection",
             ParamKind::Bool,

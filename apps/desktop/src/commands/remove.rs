@@ -106,7 +106,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             "Empty Deleted Photos…",
             "Reviews deleted files held on shares. Put them back, or review and confirm permanently emptying them.",
         )
-        .menu("Library")
+        .menu("Archive")
         .param(ParamSpec::optional(
             "answer",
             ParamKind::choice(&["cancel", "restore", "empty", "back", "confirm-empty"]),

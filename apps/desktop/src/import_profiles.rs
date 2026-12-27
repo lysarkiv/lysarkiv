@@ -38,7 +38,7 @@ pub fn command(id: &'static str) -> CommandSpec {
 
 fn label(problem: Problem, choice: Choice) -> &'static str {
     match (problem, choice) {
-        (Problem::Adobe, Choice::Without) => "Use PWL colour",
+        (Problem::Adobe, Choice::Without) => "Use Lysarkiv colour",
         (_, Choice::Without) => "Import without the profile",
         (Problem::Uncovered, Choice::Keep) => "Import them anyway",
         (_, Choice::Keep) => "Keep the reference",

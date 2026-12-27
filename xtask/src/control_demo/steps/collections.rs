@@ -5,7 +5,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     collections(client, demo.photos, demo.folder)
 }
 
-/// Collections (#228), in the grid: the Library sidebar shows CATALOG and
+/// Collections (#228), in the grid: the Archive sidebar shows CATALOG and
 /// COLLECTIONS beside it, B puts the selected photo in the Quick
 /// Collection (●) and takes it out again; New Collection… with the
 /// selection makes "Book" the target collection; shown as the source, the
@@ -21,7 +21,7 @@ fn collections(client: &mut Client, photos: u64, folder: &Path) -> Result<(), Bo
         library["sidebar"]["shown"] == true
             && library["sidebar"]["sections"]["catalog"] == true
             && library["sidebar"]["sections"]["collections"] == true,
-        "the Library sidebar shows ARCHIVE and COLLECTIONS",
+        "the Archive sidebar shows ARCHIVE and COLLECTIONS",
     )?;
     check(
         library["source"]["kind"] == "folder",
@@ -83,7 +83,7 @@ fn collections(client: &mut Client, photos: u64, folder: &Path) -> Result<(), Bo
         ),
     )?;
     client.screenshot("02-collection-source")?;
-    client.check_labelled("the Library sidebar")?;
+    client.check_labelled("the Archive sidebar")?;
     client.execute("library.select", json!({ "index": 0 }))?;
     client.execute("library.collection.remove", json!({}))?;
     check(

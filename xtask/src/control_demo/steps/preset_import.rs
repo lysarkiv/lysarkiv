@@ -18,7 +18,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 /// presets (written by hand for the tests, never a real pack) in this
 /// step's own folder, reviewed as a dry run, imported into this step's own
 /// group of the app's `--presets-root`, then undone and redone as one
-/// Library step and undone again, so no other step sees them.
+/// archive step and undone again, so no other step sees them.
 fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box<dyn Error>> {
     const GROUP: &str = "Demo Lightroom Import";
     const FIXTURES: [(&str, &str); 4] = [
@@ -90,7 +90,7 @@ fn preset_import(client: &mut Client, dir: &Path, root: &Path) -> Result<(), Box
         done["inspect"]["presets"]["import"].is_null()
             && imported.iter().all(|path| path.is_file())
             && !group.join("Synthetic Haze.json").exists(),
-        "Import writes the presets that set something PWL has",
+        "Import writes the presets that set something Lysarkiv has",
     )?;
     client.execute("library.undo", json!({}))?;
     check(

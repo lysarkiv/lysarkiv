@@ -1,6 +1,6 @@
-//! File ▸ Export… (#62): exports the Library selection, or the photo open
+//! File ▸ Export… (#62): exports the grid selection, or the photo open
 //! in Develop, as sRGB JPEGs through `render-core`, the same render as
-//! `pwl export`, with each photo's stored develop settings.
+//! the shared renderer, with each photo's stored develop settings.
 //!
 //! The batch runs on one background thread at the utility QoS class (below
 //! the interactive Develop view) with at most [`max_workers`] strip workers,
@@ -1184,9 +1184,7 @@ pub(crate) fn lower_priority() {
     let status =
         unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
     if status != 0 {
-        eprintln!(
-            "photo-workflow warning: could not lower a background thread's priority ({status})"
-        );
+        eprintln!("lysarkiv warning: could not lower a background thread's priority ({status})");
     }
 }
 
@@ -1268,7 +1266,7 @@ impl LeftOut {
     }
 }
 
-/// What File ▸ Export… would export now: the Library selection, or the
+/// What File ▸ Export… would export now: the grid selection, or the
 /// photo open in Develop, each with its stored develop settings, and the
 /// photos it leaves out.
 pub fn jobs(

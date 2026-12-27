@@ -75,7 +75,7 @@ impl FilmStore {
             ..Self::default()
         };
         if let Err(error) = store.load() {
-            eprintln!("photo-workflow warning: Film store: {error}");
+            eprintln!("lysarkiv warning: Film store: {error}");
         }
         store
     }
@@ -131,7 +131,7 @@ impl FilmStore {
                     packs.insert(name, parsed);
                 }
                 Err(error) => eprintln!(
-                    "photo-workflow warning: Film pack {}: {error}",
+                    "lysarkiv warning: Film pack {}: {error}",
                     dir.path().display()
                 ),
             }

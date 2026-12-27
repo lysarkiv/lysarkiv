@@ -24,6 +24,4 @@ such as "Shadows, Highlights".
 
 Every slider is an ordinary setting (`color_grading.shadow_hue`,
 `color_grading.blending` and so on); the range buttons are the command
-`develop.color_grading.view`. `pwl render` grades with
-`--grade shadows=220,25` (range, hue, saturation and optionally
-luminance).
+`develop.color_grading.view`.

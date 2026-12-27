@@ -337,7 +337,7 @@ use std::time::{Duration, Instant};
 use develop_settings::ProcessVersion;
 use serde_json::{Value, json};
 
-const PACKAGE: &str = "photo-workflow-desktop";
+const PACKAGE: &str = "lysarkiv";
 const FIXTURES: &str = "fixtures/raw";
 /// The fixtures the demo's steps were written around, the validated bodies
 /// of #274, which a default run opens through links in a folder of its
@@ -477,9 +477,6 @@ fn run_steps(options: Options, steps: &Steps) -> Result<(), Box<dyn Error>> {
                     "--package",
                     PACKAGE,
                 ])
-                // pwl too, beside the app as in the bundle, for Help ▸
-                // Command Line Tool… (#255).
-                .args(["--package", "photo-workflow-render-cli"])
                 .status()?;
             if status.success() {
                 Ok(())

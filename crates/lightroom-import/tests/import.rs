@@ -73,7 +73,7 @@ fn measure_142k_write_phase() {
     let plan = Plan::new(Catalog::read(&fixture.catalog).unwrap(), &library).unwrap();
     let started = std::cell::Cell::new(None);
     let report = |update: lightroom_import::ReadProgress| {
-        if update.step == "Writing photos to the Library" && started.get().is_none() {
+        if update.step == "Writing photos to the archive" && started.get().is_none() {
             started.set(Some(std::time::Instant::now()));
         }
     };
@@ -1107,7 +1107,7 @@ fn cancelling_a_backfill_mid_transaction_rolls_back_its_keyword_tree() {
     let counts = library.keyword_tree().unwrap();
     let cancel = AtomicBool::new(false);
     let report = |update: ReadProgress| {
-        if update.step == "Checking the linked photos in this Library" {
+        if update.step == "Checking the linked photos in this archive" {
             if update.done == 0 {
                 std::thread::sleep(Duration::from_millis(110));
             } else {

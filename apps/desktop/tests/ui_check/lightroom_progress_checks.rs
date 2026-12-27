@@ -103,7 +103,7 @@ fn lightroom_import_progress_survives_a_ui_pause_and_cancel_rolls_back() {
     assert!(state.get_has_report());
     for step in [
         "Reading orientation and develop settings",
-        "Writing photos to the Library",
+        "Writing photos to the archive",
     ] {
         installed.lightroom.borrow_mut().start_import();
         assert!(state.get_busy() && state.get_importing() && state.get_cancellable());
