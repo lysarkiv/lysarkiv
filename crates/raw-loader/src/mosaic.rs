@@ -10,7 +10,8 @@ use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
 
 use crate::decoder::CameraRaw;
 use crate::developer::{
-    DevelopError, WorkingCalibration, default_crop_fits_active_area, xtrans_frame,
+    DevelopError, WorkingCalibration, crop_fits_active_area, is_xtrans_raw, xtrans_frame,
+    xtrans_frame_of,
 };
 use crate::highlights::HighlightMode;
 
@@ -240,13 +241,17 @@ fn interpolation_rect(camera: &CameraRaw) -> SensorRect {
 }
 
 fn developed_rect(camera: &CameraRaw) -> SensorRect {
-    if crate::developer::is_xtrans(camera) {
-        return sensor_rect(xtrans_frame(camera));
+    developed_rect_of(&camera.raw)
+}
+
+/// The rectangle of a CFA mosaic that develops into the image.
+pub(crate) fn developed_rect_of(raw: &rawler::RawImage) -> SensorRect {
+    if is_xtrans_raw(raw) {
+        return sensor_rect(xtrans_frame_of(raw));
     }
-    let raw = &camera.raw;
     let full = Rect::new(Default::default(), raw.dim());
     let active = raw.active_area.unwrap_or(full);
-    let rect = if !default_crop_fits_active_area(camera) {
+    let rect = if !crop_fits_active_area(raw) {
         active
     } else {
         match (raw.crop_area, raw.active_area) {

@@ -11,10 +11,17 @@ are in the archive with their culling, metadata, keywords and collections,
 and they show in the grid with the **OFFLINE** badge. Their thumbnails come
 from Lightroom's own previews: after the import, a background task takes
 a 512 px thumbnail of each from the Lightroom catalog's `… Previews.lrdata`, the
-photos on screen first, and for the photos the volume's offline-preview
+photos on screen first, then the next screen in the direction you scroll,
+and the rest slowly so the computer stays quiet. For the photos the volume's offline-preview
 policy keeps (by default the picked ones; see *Offline previews*) also
 Lightroom's larger preview, for the Loupe. A photo Lightroom has no
 preview of shows **No preview**. Nothing is written to Lightroom's files.
+
+The photos you are looking at get their thumbnails at once. The rest are
+made slowly, at low priority, so the computer stays quiet; with many
+thousands of offline photos this can take hours. While it works, the
+header says so, for example *Making thumbnails from Lightroom previews:
+1,240 of 105,000*, and the text goes away when it is done.
 
 When the disk or share is connected, the first scan finds the photos where
 Lightroom said they are: they keep everything imported, and get

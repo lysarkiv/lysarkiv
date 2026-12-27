@@ -829,11 +829,8 @@ impl LibraryController {
         self.reload_folders();
         self.recount_photos();
         if let Some(Source::Folder(folder)) = self.source.clone() {
-            if let Some(rows) = self.catalog_folder_rows(&folder) {
-                self.replace_rows(rows);
-                self.refilter();
-                self.set_scroll(self.scroll);
-            }
+            // A worker reading the folder before the change is dropped.
+            self.reload_folder_rows(&folder);
         } else if matches!(self.source, Some(Source::Volume(volume)) if self.folders.tree.volume(volume).is_none())
         {
             // Its last catalogued folder was removed.
@@ -957,7 +954,20 @@ impl LibraryController {
         let gone: HashSet<&PhotoId> = plan.photos.iter().collect();
         self.selection.retain(|id| !gone.contains(id));
         if self.selected.as_ref().is_some_and(|id| gone.contains(id)) {
-            self.selected = None;
+            // The next photo left becomes current, or else the one before.
+            let next = self.selected_index().and_then(|index| {
+                let kept = |&index: &usize| {
+                    let id = &self.rows[self.grid[index]].id;
+                    (!gone.contains(id)).then(|| id.clone())
+                };
+                (index..self.grid.len())
+                    .find_map(|index| kept(&index))
+                    .or_else(|| (0..index).rev().find_map(|index| kept(&index)))
+            });
+            match next {
+                Some(id) => self.select_only(id),
+                None => self.selected = None,
+            }
         }
         self.history.record(LibraryStep::Remove(RemoveStep {
             label: label.clone(),

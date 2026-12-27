@@ -4,8 +4,13 @@
 //! Such a photo has no file to read, so the grid would show a blank tile
 //! until its share mounts. Lightroom kept a preview of it in
 //! `Previews.lrdata` beside the `.lrcat`: a background task takes a 512 px
-//! thumbnail (origin `lightroom`) from it, visible photos first, and then
-//! the reference preview of the photos the volume's preview policy pins.
+//! thumbnail (origin `lightroom`) from it, and then the reference preview
+//! of the photos the volume's preview policy pins.
+//!
+//! The photos on screen (and a few rows ahead) are made at once, with
+//! several threads. The others are made slowly, at background priority on
+//! one thread that rests twice as long as it works, so an archive of
+//! 100,000 photos does not keep the computer busy for minutes (#518).
 //! The indexer replaces the thumbnail with its own when the share mounts.
 //! Lightroom's files are only read.
 
@@ -21,7 +26,10 @@ use catalog_sqlite::{
     CacheEntry, CatalogError, Library, LibraryPhoto, LightroomThumbnailWork, PhotoId, PreviewNeed,
     Storage, ThumbnailKeeping, VolumeState,
 };
-use library_index::{BACKGROUND_WORKERS, Notify, THUMBNAIL_LONG_EDGE, ThumbnailStore};
+use library_index::{
+    BACKGROUND_WORKERS, Notify, THUMBNAIL_LONG_EDGE, ThumbnailStore, set_background_priority,
+    set_utility_priority,
+};
 
 use crate::previews::{PreviewIndex, extract};
 use crate::reference::ensure_reference;
@@ -29,6 +37,14 @@ use crate::reference::ensure_reference;
 /// Photos a batch takes: small enough that a newly visible tile waits
 /// little, large enough that one transaction records many.
 const BATCH: usize = 48;
+
+/// Photos nobody is looking at go in smaller batches, so one shown
+/// meanwhile waits little.
+const BACKGROUND_BATCH: usize = 16;
+
+/// After a batch of photos nobody is looking at, the task rests this many
+/// times as long as the batch took.
+const REST_FACTOR: u32 = 2;
 
 /// What one batch, or a whole run, did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -88,6 +104,17 @@ impl Extractor {
         store: &ThumbnailStore,
         work: &[LightroomThumbnailWork],
     ) -> Result<Made, CatalogError> {
+        self.make_with(library, store, work, self.workers)
+    }
+
+    /// [`Self::make`] with `workers` threads; with one, on this thread.
+    pub fn make_with(
+        &mut self,
+        library: &mut Library,
+        store: &ThumbnailStore,
+        work: &[LightroomThumbnailWork],
+        workers: usize,
+    ) -> Result<Made, CatalogError> {
         let durable = library.thumbnail_keeping()? == ThumbnailKeeping::Durable;
         let indexes: Vec<Arc<PreviewIndex>> = work
             .iter()
@@ -95,28 +122,33 @@ impl Extractor {
             .collect();
         let next = AtomicUsize::new(0);
         let results: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::with_capacity(work.len()));
-        thread::scope(|scope| {
-            for _ in 0..self.workers.min(work.len()) {
-                scope.spawn(|| {
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = work.get(index) else {
-                            break;
-                        };
-                        let storage = if durable && item.offline_capable {
-                            Storage::Durable
-                        } else {
-                            Storage::Cache
-                        };
-                        let outcome = thumbnail(store, storage, item, &indexes[index]);
-                        results
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .push((index, outcome));
-                    }
-                });
+        let make = || {
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = work.get(index) else {
+                    break;
+                };
+                let storage = if durable && item.offline_capable {
+                    Storage::Durable
+                } else {
+                    Storage::Cache
+                };
+                let outcome = thumbnail(store, storage, item, &indexes[index]);
+                results
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push((index, outcome));
             }
-        });
+        };
+        if workers.max(1).min(work.len()) <= 1 {
+            make();
+        } else {
+            thread::scope(|scope| {
+                for _ in 0..workers.min(work.len()) {
+                    scope.spawn(make);
+                }
+            });
+        }
         let mut results = results
             .into_inner()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -327,6 +359,8 @@ impl LightroomThumbnails {
             queue: VecDeque::new(),
             references_queue: VecDeque::new(),
             failed: HashSet::new(),
+            urgent: HashSet::new(),
+            rest_until: None,
             extractor: Extractor::new(BACKGROUND_WORKERS),
             stopped: false,
             woken: true,
@@ -407,6 +441,10 @@ struct Task {
     /// Photos whose preview could not be used: not tried again until the
     /// app restarts.
     failed: HashSet<PhotoId>,
+    /// The photos the app last said were on screen: made first, at once.
+    urgent: HashSet<PhotoId>,
+    /// After a batch nobody waited for: no other until then.
+    rest_until: Option<Instant>,
     extractor: Extractor,
     stopped: bool,
     woken: bool,
@@ -429,10 +467,14 @@ impl Task {
                 }
             }
             let has_work = !self.queue.is_empty() || !self.references_queue.is_empty();
-            let wait = if has_work {
+            let wait = if !has_work {
+                Duration::from_secs(3600)
+            } else if self.urgent_next() {
                 Duration::ZERO
             } else {
-                Duration::from_secs(3600)
+                self.rest_until.map_or(Duration::ZERO, |until| {
+                    until.saturating_duration_since(Instant::now())
+                })
             };
             match self.commands.recv_timeout(wait) {
                 Ok(command) => {
@@ -451,9 +493,11 @@ impl Task {
                 self.lock().elapsed_ms += started.elapsed().as_millis() as u64;
                 if let Some(photos) = photos {
                     let _ = self.updates.send(photos);
-                    if let Some(notify) = &self.notify {
-                        notify();
-                    }
+                }
+                // The window shows how far the work is, so it hears of
+                // every step, the last one too (#518).
+                if let Some(notify) = &self.notify {
+                    notify();
                 }
             }
         }
@@ -476,7 +520,10 @@ impl Task {
                 self.extractor.forget_previews();
             }
             Command::Stop => self.stopped = true,
-            Command::Prioritize(photos) => prioritize(&mut self.queue, &photos),
+            Command::Prioritize(photos) => {
+                prioritize(&mut self.queue, &photos);
+                self.urgent = photos.into_iter().collect();
+            }
         }
     }
 
@@ -511,7 +558,27 @@ impl Task {
         progress.busy = !self.queue.is_empty() || !self.references_queue.is_empty();
     }
 
+    /// Whether the next photo is one on screen.
+    fn urgent_next(&self) -> bool {
+        self.queue
+            .front()
+            .is_some_and(|item| self.urgent.contains(&item.photo))
+    }
+
     fn step(&mut self, library: &mut Library) -> Option<Vec<LibraryPhoto>> {
+        let started = Instant::now();
+        let urgent = self.urgent_next();
+        if urgent {
+            set_utility_priority();
+        } else {
+            set_background_priority();
+        }
+        let photos = self.step_at(library, urgent);
+        self.rest_until = (!urgent).then(|| Instant::now() + started.elapsed() * REST_FACTOR);
+        photos
+    }
+
+    fn step_at(&mut self, library: &mut Library, urgent: bool) -> Option<Vec<LibraryPhoto>> {
         if self.queue.is_empty() {
             if let Some(photo) = self.references_queue.pop_front() {
                 match ensure_reference(library, &self.store, &photo) {
@@ -528,10 +595,23 @@ impl Task {
             self.publish_queues();
             return None;
         }
-        let take = self.queue.len().min(BATCH);
+        let (take, workers) = if urgent {
+            let shown = self
+                .queue
+                .iter()
+                .take(BATCH)
+                .take_while(|item| self.urgent.contains(&item.photo))
+                .count();
+            (shown, self.extractor.workers)
+        } else {
+            (self.queue.len().min(BACKGROUND_BATCH), 1)
+        };
         let batch: Vec<LightroomThumbnailWork> = self.queue.drain(..take).collect();
         let mut photos = None;
-        match self.extractor.make(library, &self.store, &batch) {
+        match self
+            .extractor
+            .make_with(library, &self.store, &batch, workers)
+        {
             Ok(made) => {
                 {
                     let mut progress = self.lock();

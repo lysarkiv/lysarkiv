@@ -64,6 +64,7 @@ mod lightroom_roots;
 mod lightroom_tree;
 mod previews;
 mod relink;
+mod rule_inputs;
 mod schema;
 mod sidecars;
 pub use sidecars::{PreviousSidecarWrite, SidecarSettings};
@@ -124,6 +125,7 @@ pub use relink::{
     DestinationRow, MoveAlternative, MoveProposal, RelinkRecord, RelinkSource, RelinkSubject,
     RelinkTarget, RemovalSummary, RemovedPhotos, Restored,
 };
+pub use rule_inputs::{RULE_INPUT_TABLES, trigger_name as rule_input_trigger};
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,
 };

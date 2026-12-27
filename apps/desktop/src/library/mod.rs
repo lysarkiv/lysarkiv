@@ -28,6 +28,7 @@ pub mod describe;
 mod developed;
 mod filmstrip;
 pub mod filter;
+mod folder_load;
 mod folders;
 pub mod grid;
 mod import;
@@ -445,6 +446,9 @@ pub struct LibraryController {
     layout: GridLayout,
     viewport: (f32, f32),
     scroll: f32,
+    /// Whether the grid last scrolled up, so thumbnails are made ahead of
+    /// it in that direction.
+    scrolling_up: bool,
     tiles: Rc<VecModel<LibraryTile>>,
     strip: StripLayout,
     strip_tiles: Rc<VecModel<FilmstripTile>>,
@@ -520,6 +524,13 @@ pub struct LibraryController {
     /// Thumbnails from Lightroom's previews for photos imported while
     /// their volume was not connected (#227 step 5).
     lightroom_thumbnails: Option<LightroomThumbnails>,
+    /// The worker reading the shown folder's photos (#518).
+    folder_load: Option<folder_load::FolderLoad>,
+    /// Whether the shown folder's scan is still to send its snapshot.
+    awaiting_snapshot: bool,
+    /// Photos whose rows changed since the shown folder's rows were read,
+    /// while a full list of them is on its way (#518).
+    newer_rows: HashSet<PhotoId>,
     /// Makes embedded and Lightroom thumbnails again whose cached file is
     /// gone (the system may empty the cache at any time).
     rebuilder: Option<ThumbnailRebuilder>,
@@ -529,6 +540,8 @@ pub struct LibraryController {
     /// Measures how close imported develop settings come to Lightroom's
     /// previews (#319), in the background after an import.
     lightroom_delta_e: Option<DeltaETask>,
+    /// What the header shows of [`Self::background_work`].
+    shown_background_work: String,
     /// The threads of measurements stopped for a newer one, still finishing
     /// a photo: handed over on quit rather than waited for here.
     lightroom_delta_e_stopped: Vec<std::thread::JoinHandle<()>>,
@@ -686,6 +699,7 @@ impl LibraryController {
             layout: GridLayout::for_width(0.0),
             viewport: (0.0, 0.0),
             scroll: 0.0,
+            scrolling_up: false,
             tiles,
             strip: StripLayout::default(),
             strip_tiles,
@@ -726,9 +740,13 @@ impl LibraryController {
             offline,
             offline_view: offline_view::OfflineView::default(),
             lightroom_thumbnails,
+            folder_load: None,
+            awaiting_snapshot: false,
+            newer_rows: HashSet::new(),
             rebuilder,
             resume_top: None,
             lightroom_delta_e: None,
+            shown_background_work: String::new(),
             lightroom_delta_e_stopped: Vec::new(),
         };
         controller.offline_view_init(app);
@@ -843,6 +861,7 @@ impl LibraryController {
             self.selection.clear();
             self.anchor = None;
             self.scroll = 0.0;
+            self.scrolling_up = false;
             self.strip.scroll = 0.0;
         }
         let source = Source::Folder(folder.clone());
@@ -860,11 +879,13 @@ impl LibraryController {
         self.positions.clear();
         self.prioritized.clear();
         self.looks.clear();
-        // What the catalog already has shows at once (#227); the scan's
-        // snapshot replaces it.
-        if let Some(rows) = self.catalog_folder_rows(&folder) {
+        // What the catalog already has shows at once (#227), the first
+        // photos now and the rest when read (#518); the scan's snapshot
+        // replaces it.
+        if let Some(rows) = self.first_folder_rows(&folder) {
             self.replace_rows(rows);
         }
+        self.awaiting_snapshot = mode != FolderMode::Catalog;
         self.refilter();
         self.invalidate_sequence();
         self.progress = ScanProgress::default();
@@ -924,8 +945,10 @@ impl LibraryController {
         while let Some(event) = self.index.as_ref().and_then(IndexService::try_event) {
             indexed |= self.apply(event);
         }
+        changed |= self.drain_folder_load();
         changed |= self.drain_lightroom_thumbnails();
         changed |= self.drain_delta_e();
+        self.publish_background_work();
         changed |= self.drain_sidecars();
         changed |= self.refresh_folders_if_due();
         changed |= self.poll_preview_flags();
@@ -985,7 +1008,10 @@ impl LibraryController {
             } => {
                 self.adopt_root(scanned, root.volume);
                 if folder {
-                    let photos = self.scoped(photos);
+                    let mut photos = self.scoped(photos);
+                    self.awaiting_snapshot = false;
+                    self.keep_newer_rows(&mut photos);
+                    self.forget_folder_load();
                     self.replace_rows(photos);
                 }
                 self.folders_stale(true);
@@ -1473,6 +1499,12 @@ impl LibraryController {
         }
         self.metadata.publish(self.app.upgrade().as_ref());
         self.build_cells(rows);
+        self.invalidate_sequence();
+        // Only the folder's first photos are in while the rest are read
+        // (#518): a selection waits for them all.
+        if self.folder_load.is_some() && self.selected.is_some() {
+            return;
+        }
         let positions = &self.positions;
         self.selection.retain(|id| positions.contains_key(id));
         if self
@@ -1507,7 +1539,6 @@ impl LibraryController {
                 self.select_only(id);
             }
         }
-        self.invalidate_sequence();
     }
 
     /// Replaces rows by id and inserts new ones in path order.
@@ -1515,6 +1546,7 @@ impl LibraryController {
         self.adopt_row_keywords(&mut photos);
         let mut added = false;
         let reindexed: HashSet<PhotoId> = photos.iter().map(|photo| photo.id.clone()).collect();
+        self.note_newer_rows(&reindexed);
         for mut photo in photos {
             self.metadata.index.insert(&photo);
             if let Some(culling) = self.culled.get(&photo.id) {
@@ -1696,6 +1728,7 @@ impl LibraryController {
             }
         }
         if (scroll - self.scroll).abs() > 0.25 {
+            self.scrolling_up = scroll < self.scroll;
             self.scroll = scroll;
         }
         self.scroll_to_resumed_top();
@@ -1710,9 +1743,13 @@ impl LibraryController {
     }
 
     fn set_scroll(&mut self, scroll: f32) {
-        self.scroll = self
+        let scroll = self
             .layout
             .clamp_scroll(scroll, self.viewport.1, self.grid.len());
+        if scroll != self.scroll {
+            self.scrolling_up = scroll < self.scroll;
+        }
+        self.scroll = scroll;
         if let Some(app) = self.app.upgrade() {
             app.global::<LibraryState>().set_viewport_y(-self.scroll);
         }
@@ -2807,6 +2844,7 @@ impl LibraryController {
                 .as_ref()
                 .is_none_or(ThumbnailRebuilder::is_idle)
             && self.smart.is_idle()
+            && self.folder_load.is_none()
             && !self.trash_busy()
             && !self.sidecars_busy()
     }
@@ -3459,6 +3497,7 @@ impl LibraryController {
         self.looks.visible.clear();
         let grid_slots = self.update_grid_tiles(&mut wanted, &mut pending);
         let strip_slots = self.update_strip_tiles(&mut wanted, &mut pending);
+        self.note_offline_ahead(&mut pending);
         self.cache_removal_thumbnails(&mut wanted);
         self.looks.images.grow_to((grid_slots + strip_slots) * 3);
         if let Some(loader) = &self.loader {
@@ -3485,8 +3524,6 @@ impl LibraryController {
         }
     }
 
-    /// Shows the thumbnails taken from Lightroom's previews since the last
-    /// drain. Returns whether a shown row changed.
     /// Whether embedded thumbnails are being made: a scan or an import
     /// indexing new or changed files, or ones a tile on screen found gone
     /// made again. Developed thumbnails wait (for at most
@@ -3531,6 +3568,9 @@ impl LibraryController {
         changed
     }
 
+    /// Shows the thumbnails taken from Lightroom's previews since the last
+    /// drain in the tiles. Returns whether the rest of the window needs
+    /// updating.
     fn drain_lightroom_thumbnails(&mut self) -> bool {
         let Some(task) = &self.lightroom_thumbnails else {
             return false;
@@ -3540,8 +3580,67 @@ impl LibraryController {
         if photos.is_empty() {
             return false;
         }
+        // Only the thumbnails changed: the tiles ask for them, and nothing
+        // else in the window needs updating (#518), which at 100,000 rows
+        // would cost the window 15 ms for each batch.
         self.upsert(photos);
-        true
+        self.update_tiles();
+        false
+    }
+
+    /// The photos whose thumbnails were last asked for first, in order: the
+    /// ones on screen, then the offline ones just ahead of the grid.
+    pub fn prioritized_photos(&self) -> &[PhotoId] {
+        &self.prioritized
+    }
+
+    /// Long background work and how far it is, for the window's header, so
+    /// the user can see what keeps the computer busy (#518). Empty when
+    /// there is none.
+    pub fn background_work(&self) -> String {
+        let of = |done: u64, queued: usize| {
+            let done = done as usize;
+            format!("{} of {}", group_digits(done), group_digits(done + queued))
+        };
+        let mut parts = Vec::new();
+        if let Some(progress) = self.lightroom_thumbnail_progress() {
+            let done = progress.made + progress.without_preview + progress.failed;
+            if progress.queued > 0 {
+                parts.push(format!(
+                    "Making thumbnails from Lightroom previews: {}",
+                    of(done, progress.queued)
+                ));
+            } else if progress.references_queued > 0 {
+                parts.push(format!(
+                    "Keeping Lightroom previews to compare with: {}",
+                    of(progress.references, progress.references_queued)
+                ));
+            }
+        }
+        if let Some(progress) = self.lightroom_delta_e_progress()
+            && progress.busy
+            && progress.queued > 0
+        {
+            parts.push(format!(
+                "Comparing with Lightroom: {}",
+                of(progress.measured + progress.unmeasured, progress.queued)
+            ));
+        }
+        parts.join(", ")
+    }
+
+    /// Shows [`Self::background_work`] when it changed, without the rest
+    /// of the window's update.
+    fn publish_background_work(&mut self) {
+        let work = self.background_work();
+        if work == self.shown_background_work {
+            return;
+        }
+        if let Some(app) = self.app.upgrade() {
+            app.global::<LibraryState>()
+                .set_background_work(work.as_str().into());
+        }
+        self.shown_background_work = work;
     }
 
     /// The background task's progress, for `ui.inspect`.
@@ -3549,6 +3648,34 @@ impl LibraryController {
         self.lightroom_thumbnails
             .as_ref()
             .map(LightroomThumbnails::progress)
+    }
+
+    /// Adds the offline photos one screen ahead of the grid, in the
+    /// direction it scrolls, after the ones on screen: their thumbnails
+    /// from Lightroom's previews are made before they come into view (#518).
+    /// Online photos wait for the indexer as before.
+    fn note_offline_ahead(&self, pending: &mut Vec<PhotoId>) {
+        if self.viewport.1 <= 0.0 {
+            return;
+        }
+        let ahead = self.layout.ahead_range(
+            self.scroll,
+            self.viewport.1,
+            self.grid.len(),
+            OVERSCAN_ROWS,
+            self.scrolling_up,
+        );
+        let ahead: Vec<usize> = if self.scrolling_up {
+            ahead.rev().collect()
+        } else {
+            ahead.collect()
+        };
+        for index in ahead {
+            let photo = &self.rows[self.grid[index]];
+            if photo.availability == Availability::Offline {
+                note_pending(photo, pending);
+            }
+        }
     }
 
     fn update_grid_tiles(
@@ -3699,6 +3826,10 @@ impl LibraryController {
                 count_label(self.rows.len(), "photo")
             )
         }];
+        if self.folder_load.is_some() {
+            // Only the first photos are shown yet (#518).
+            parts[0] = "Reading photos…".to_owned();
+        }
         let selected = self.selection_ids().len();
         if selected > 1 {
             parts.push(format!("{} selected", count_label(selected, "photo")));

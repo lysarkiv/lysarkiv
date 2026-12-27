@@ -346,7 +346,7 @@ fn invalid_rating_rolls_back_the_whole_import() {
             .iter()
             .all(Option::is_none)
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 19);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 20);
 }
 
 #[test]

@@ -18,7 +18,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use catalog_sqlite::{Availability, CacheEntry, LibraryPhoto, PhotoId, VersionId, VolumeId};
+use catalog_sqlite::{
+    Availability, CacheEntry, LibraryPhoto, PhotoId, PreviewOrigin, VersionId, VolumeId,
+};
 use develop_settings::{DevelopSettings, RenderKey};
 use library_index::{
     RebuildOutcome, developed_entry, developed_key, developed_look, photo_camera,
@@ -341,7 +343,12 @@ impl Looks {
         let geometry = settings
             .map(|settings| settings.adjustments.for_render().geometry)
             .unwrap_or_default();
-        let frame = Frame::of(photo, geometry);
+        // Lightroom's previews show its crop already (#519); framing them
+        // again would crop twice.
+        let frame = match entry.origin {
+            PreviewOrigin::Lightroom => None,
+            _ => Frame::of(photo, geometry),
+        };
         Some(Look::Embedded { entry, frame })
     }
 
@@ -859,6 +866,31 @@ mod tests {
         assert!(looks.waiting(&photo), "the current look is not made");
         assert!(!looks.has_develop_edits(&photo.id), "but nothing is edited");
         assert!(looks.thumbnail(&photo).is_some(), "Develop's stand-in");
+    }
+
+    /// A tile from Lightroom's preview is not framed again (#519): the
+    /// preview shows Lightroom's crop, and the in-camera aspect would crop
+    /// it a second time. An embedded thumbnail is framed as before.
+    #[test]
+    fn a_lightroom_thumbnail_is_not_framed_again() {
+        let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
+        if let Some(metadata) = &mut photo.metadata {
+            metadata.in_camera_aspect = Some((65, 24));
+        }
+        let render_key = DevelopSettings::default().render_key();
+        let looks = Looks::new(8);
+        for (origin, framed) in [
+            (PreviewOrigin::Lightroom, false),
+            (PreviewOrigin::Embedded, true),
+        ] {
+            let mut entry = library_index::developed_entry("t", "fp", &render_key);
+            entry.origin = origin;
+            photo.thumbnail = Some(entry);
+            let Some(Look::Embedded { frame, .. }) = looks.embedded(&photo) else {
+                panic!("{origin:?}");
+            };
+            assert_eq!(frame.is_some(), framed, "{origin:?}");
+        }
     }
 
     /// Only a photo with no embedded preview on a volume that can be away

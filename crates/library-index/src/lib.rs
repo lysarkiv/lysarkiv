@@ -77,7 +77,7 @@ pub use service::{
     ACCESS_HINT, BACKGROUND_WORKERS, EXTRACTOR_VERSION, FolderProblem, ImportHandle, IndexConfig,
     IndexEvent, IndexService, Notify, SUPPORT_VERSION, ScanGate, ScanGeneration, ScanHold,
     ScanProgress, SyncChange, VolumeSync, normalize_exif_time, offline_message, photo_metadata,
-    preview_store_dir,
+    preview_store_dir, set_background_priority, set_utility_priority,
 };
 pub use thumbnail::{
     EncodedPreview, LIGHTROOM_THUMBNAIL_PIPELINE_VERSION, PREVIEW_JPEG_QUALITY, PREVIEW_LONG_EDGE,

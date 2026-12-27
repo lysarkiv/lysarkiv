@@ -62,8 +62,12 @@ fn thumbnail_standin(
     pixels: library_index::ThumbnailPixels,
 ) -> StoredStandin {
     let metadata = photo.metadata.as_ref();
-    // A developed thumbnail (#291) is oriented and framed already.
-    let framed = entry.origin == PreviewOrigin::Developed;
+    // A developed thumbnail (#291) is oriented and framed already, and so
+    // is one from Lightroom's preview, with Lightroom's crop (#519).
+    let framed = matches!(
+        entry.origin,
+        PreviewOrigin::Developed | PreviewOrigin::Lightroom
+    );
     StoredStandin {
         image: PreviewImage {
             width: pixels.width,
@@ -124,13 +128,15 @@ fn preview_standin(previews: &OfflinePreviews, view: &StoredView) -> Option<Stor
         .collect();
     let metadata = view.photo.metadata.as_ref();
     let developed = view.entry.origin == PreviewOrigin::Developed;
+    // Lightroom's preview shows Lightroom's crop already (#519).
+    let framed = developed || view.entry.origin == PreviewOrigin::Lightroom;
     Some(StoredStandin {
         image: PreviewImage {
             width,
             height,
             rgba8,
         },
-        framed: developed,
+        framed,
         orientation: Orientation::from_exif(metadata.map_or(1, |metadata| metadata.orientation)),
         in_camera_aspect: metadata.and_then(|metadata| metadata.in_camera_aspect),
         origin: if developed {
@@ -139,4 +145,68 @@ fn preview_standin(previews: &OfflinePreviews, view: &StoredView) -> Option<Stor
             StandinOrigin::OfflinePreview
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use catalog_sqlite::IndexState;
+    use develop_settings::DevelopSettings;
+    use image_domain::{CropRect, Geometry};
+    use preview_service::standin::{StandinResult, load_standin_from};
+
+    use super::*;
+
+    /// Hands out one stored stand-in.
+    struct Stored(StoredStandin);
+
+    impl StandinStore for Stored {
+        fn stored(&self, _path: &Path) -> Option<StoredStandin> {
+            Some(self.0.clone())
+        }
+
+        fn captured(&self, _path: &Path, _oriented: &PreviewImage) {}
+    }
+
+    /// A thumbnail from Lightroom's preview shows Lightroom's crop already:
+    /// the stand-in keeps its shape, a wide crop and a portrait one, where
+    /// framing it again with the photo's 65:24 in-camera aspect and crop
+    /// squashed it to a strip (#519). An embedded thumbnail is still framed.
+    #[test]
+    fn a_lightroom_thumbnail_stands_in_at_its_own_shape() {
+        let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
+        if let Some(metadata) = &mut photo.metadata {
+            (metadata.width, metadata.height) = (Some(8256), Some(6192));
+            metadata.in_camera_aspect = Some((65, 24));
+        }
+        let geometry = Geometry {
+            crop: Some(CropRect::new(0.0, 0.25, 1.0, 0.5)),
+            ..Geometry::default()
+        };
+        let render_key = DevelopSettings::default().render_key();
+        for (width, height) in [(512, 189), (189, 512)] {
+            for origin in [PreviewOrigin::Lightroom, PreviewOrigin::Embedded] {
+                let mut entry = library_index::developed_entry("t", "fp", &render_key);
+                entry.origin = origin;
+                let pixels = library_index::ThumbnailPixels {
+                    width,
+                    height,
+                    rgba8: vec![255; (width * height * 4) as usize],
+                };
+                let store = Stored(thumbnail_standin(&photo, &entry, pixels));
+                let StandinResult::Ready(standin) =
+                    load_standin_from(Some(&store), &PathBuf::from("/p/a.raf"), geometry, 2048)
+                else {
+                    panic!("no stand-in");
+                };
+                let kept = (standin.width, standin.height) == (width, height);
+                assert_eq!(
+                    kept,
+                    origin == PreviewOrigin::Lightroom,
+                    "{origin:?} {width}x{height}"
+                );
+            }
+        }
+    }
 }

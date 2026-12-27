@@ -620,6 +620,188 @@ pub fn links_only(catalog: &Path, root: &Path, files: &[&str]) -> rusqlite::Resu
     Ok(())
 }
 
+/// What [`create_offline_large`] made.
+#[derive(Clone, Debug)]
+pub struct LargeOfflineFixture {
+    pub catalog: PathBuf,
+    /// The volume the large root is on: `/Volumes/<name>`, never mounted.
+    pub volume: PathBuf,
+    /// The large root as Lightroom recorded it: `<volume>/Archive/`.
+    pub offline_root: String,
+    /// The root on disk, with the local photos.
+    pub local_root: PathBuf,
+    /// The folders below the large root (`<year>/<month>`), in order.
+    pub folders: Vec<String>,
+}
+
+/// Creates `Large.lrcat` under `directory`, like a large archive on a
+/// network share that is not mounted (#518): `offline` photos spread over
+/// `<year>/<month>` folders under `/Volumes/PWL-Large-<id>/Archive/`, and
+/// `local` photos in `<directory>/Large Local/` (tiny files, not real
+/// photos). Every photo has a preview in Lightroom (all share a few
+/// preview files), a rating, some a pick, a label and one of a handful of
+/// keywords. There are 8 smart collections (ratings, picks, a label, file
+/// names). No real photo is involved.
+pub fn create_offline_large(
+    directory: &Path,
+    offline: usize,
+    local: usize,
+) -> rusqlite::Result<LargeOfflineFixture> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    const PER_FOLDER: usize = 600;
+    const KEYWORDS: [&str; 6] = ["Family", "Travel", "Garden", "Street", "Birds", "Work"];
+    const SHARED_PREVIEWS: i64 = 6;
+    let io = |error: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
+    fs::create_dir_all(directory.join("Large Local")).map_err(io)?;
+    let local_root = fs::canonicalize(directory.join("Large Local")).map_err(io)?;
+    let volume = PathBuf::from(format!(
+        "/Volumes/PWL-Large-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let offline_root = format!("{}/Archive/", volume.display());
+    let catalog = directory.join("Large.lrcat");
+    let _ = fs::remove_file(&catalog);
+    let mut connection = Connection::open(&catalog)?;
+    connection.execute_batch(SCHEMA)?;
+    let transaction = connection.transaction()?;
+    transaction.execute(
+        "INSERT INTO Adobe_variablesTable (id_local, id_global, name, value) VALUES (1, 'V1', 'Adobe_DBVersion', '1500000')",
+        [],
+    )?;
+    transaction.execute(
+        "INSERT INTO AgLibraryRootFolder (id_local, id_global, absolutePath, name) VALUES (10, 'R10', ?1, 'Archive')",
+        [&offline_root],
+    )?;
+    transaction.execute(
+        "INSERT INTO AgLibraryRootFolder (id_local, id_global, absolutePath, name) VALUES (11, 'R11', ?1, 'Large Local')",
+        [format!("{}/", local_root.display())],
+    )?;
+    for (index, name) in KEYWORDS.iter().enumerate() {
+        transaction.execute(
+            "INSERT INTO AgLibraryKeyword (id_local, id_global, lc_name, name, parent) VALUES (?1, ?2, ?3, ?4, NULL)",
+            params![
+                40 + index as i64,
+                format!("K{index}"),
+                name.to_lowercase(),
+                name
+            ],
+        )?;
+    }
+    let mut folders = Vec::new();
+    {
+        let mut folder = transaction.prepare(
+            "INSERT INTO AgLibraryFolder (id_local, id_global, pathFromRoot, rootFolder) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        let mut file = transaction.prepare(
+            "INSERT INTO AgLibraryFile (id_local, id_global, baseName, extension, folder) VALUES (?1, ?2, ?3, 'raf', ?4)",
+        )?;
+        let mut image = transaction.prepare(
+            "INSERT INTO Adobe_images (id_local, id_global, colorLabels, pick, rating, rootFile, orientation) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'AB')",
+        )?;
+        let mut keyword = transaction
+            .prepare("INSERT INTO AgLibraryKeywordImage (image, tag) VALUES (?1, ?2)")?;
+        let mut add = |id: i64, folder_id: i64, base: &str| -> rusqlite::Result<()> {
+            file.execute(params![1_000_000 + id, format!("L{id}"), base, folder_id])?;
+            let label = if id % 11 == 0 { "Red" } else { "" };
+            let pick = if id % 7 == 0 { 1.0 } else { 0.0 };
+            image.execute(params![
+                id,
+                format!("00000000-0000-4000-8000-{id:012}"),
+                label,
+                pick,
+                (id % 6) as f64,
+                1_000_000 + id
+            ])?;
+            keyword.execute(params![id, 40 + id % KEYWORDS.len() as i64])?;
+            Ok(())
+        };
+        let mut id = 0_i64;
+        let mut folder_id = 100_i64;
+        let mut year = 2008;
+        let mut month = 1;
+        while (id as usize) < offline {
+            let path = format!("{year}/{month:02}/");
+            folder_id += 1;
+            folder.execute(params![folder_id, format!("F{folder_id}"), path, 10])?;
+            folders.push(path.trim_end_matches('/').to_owned());
+            for _ in 0..PER_FOLDER.min(offline - id as usize) {
+                id += 1;
+                add(id, folder_id, &format!("DSCF{id:06}"))?;
+            }
+            month += 1;
+            if month > 12 {
+                month = 1;
+                year += 1;
+            }
+        }
+        folder_id += 1;
+        folder.execute(params![folder_id, format!("F{folder_id}"), "", 11])?;
+        for n in 0..local {
+            id += 1;
+            let base = format!("local{n:03}");
+            fs::write(
+                local_root.join(format!("{base}.raf")),
+                b"synthetic original",
+            )
+            .map_err(io)?;
+            add(id, folder_id, &base)?;
+        }
+    }
+    let smart = [
+        ("One Star", "rating", ">=", "1"),
+        ("Two Stars", "rating", ">=", "2"),
+        ("Three Stars", "rating", ">=", "3"),
+        ("Four Stars", "rating", ">=", "4"),
+        ("Five Stars", "rating", ">=", "5"),
+        ("Picked", "pick", "==", "1"),
+        ("Red", "labelColor", "==", "1"),
+        ("Ones", "filename", "any", "\"1\""),
+    ];
+    for (index, (name, criteria, operation, value)) in smart.iter().enumerate() {
+        let id = 50 + index as i64;
+        transaction.execute(
+            "INSERT INTO AgLibraryCollection (id_local, creationId, name, parent, systemOnly) VALUES (?1, 'com.adobe.ag.library.smart_collection', ?2, NULL, 0.0)",
+            params![id, name],
+        )?;
+        transaction.execute(
+            "INSERT INTO AgLibraryCollectionContent (collection, content, owningModule) VALUES (?1, ?2, 'ag.library.smart_collection')",
+            params![
+                id,
+                format!(
+                    "s = {{\n    {{\n        criteria = \"{criteria}\",\n        operation = \"{operation}\",\n        value = {value},\n    }},\n    combine = \"intersect\",\n}}"
+                )
+            ],
+        )?;
+    }
+    transaction.commit()?;
+    drop(connection);
+    let previews: Vec<SyntheticPreview> = (1..=SHARED_PREVIEWS)
+        .map(|image| SyntheticPreview::new(image, ExifOrientation::Normal, "sRGB", 640, 427))
+        .collect();
+    let folder = write_previews(&catalog, &previews)?;
+    let mut connection = Connection::open(folder.join("previews.db"))?;
+    let transaction = connection.transaction()?;
+    {
+        let mut entry = transaction.prepare(
+            "INSERT INTO ImageCacheEntry (imageId, uuid, digest, orientation)
+             SELECT ?1, uuid, digest, orientation FROM ImageCacheEntry WHERE imageId = ?2",
+        )?;
+        for image in SHARED_PREVIEWS + 1..=(offline + local) as i64 {
+            entry.execute(params![image as f64, (image % SHARED_PREVIEWS + 1) as f64])?;
+        }
+    }
+    transaction.commit()?;
+    Ok(LargeOfflineFixture {
+        catalog,
+        volume,
+        offline_root,
+        local_root,
+        folders,
+    })
+}
+
 /// What [`create_offline`] made.
 #[derive(Clone, Debug)]
 pub struct OfflineFixture {

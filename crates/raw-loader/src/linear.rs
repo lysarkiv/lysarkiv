@@ -211,7 +211,11 @@ impl CameraRaw {
 /// it lies in the active area, else the active area, else the whole frame.
 /// Both coordinates are absolute, as `rawler` reports them.
 fn developed_rect(camera: &CameraRaw) -> SensorRect {
-    let raw = &camera.raw;
+    developed_rect_of(&camera.raw)
+}
+
+/// [`developed_rect`] of a bare frame.
+pub(crate) fn developed_rect_of(raw: &rawler::RawImage) -> SensorRect {
     let whole = SensorRect {
         x: 0,
         y: 0,

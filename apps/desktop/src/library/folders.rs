@@ -833,10 +833,10 @@ impl LibraryController {
             return;
         }
         self.folders.subfolders = on;
-        if let Some(Source::Folder(folder)) = self.source.clone() {
-            let rows = self
-                .catalog_folder_rows(&folder)
-                .unwrap_or_else(|| self.scoped(self.rows.clone()));
+        if let Some(Source::Folder(folder)) = self.source.clone()
+            && !self.reload_folder_rows(&folder)
+        {
+            let rows = self.scoped(self.rows.clone());
             self.replace_rows(rows);
             self.refilter();
             self.set_scroll(self.scroll);
@@ -1152,11 +1152,12 @@ impl LibraryController {
         if !covers {
             return false;
         }
-        let rows = match self.source.clone() {
-            Some(Source::Folder(shown)) => self.catalog_folder_rows(&shown),
-            _ => self.source_rows().ok(),
-        };
-        let Some(rows) = rows else {
+        if let Some(Source::Folder(shown)) = self.source.clone() {
+            // Its first photos now, the rest from a worker that replaces
+            // an older one (#518).
+            return self.reload_folder_rows(&shown);
+        }
+        let Ok(rows) = self.source_rows() else {
             return false;
         };
         self.replace_rows(rows);

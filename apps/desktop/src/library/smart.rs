@@ -5,9 +5,10 @@
 //! (`catalog_sqlite::CollectionRules`), so its count changes as photos are
 //! rated, flagged, keyworded or catalogued. A [`Counter`] thread with its
 //! own catalog connection counts every smart collection (and every set
-//! with one below it), at most twice a second, whenever the catalog
-//! changes: the UI's own writes say so at once, others' show in SQLite's
-//! `data_version`, polled. It also lists the photos of the smart source the
+//! with one below it), at most twice a second, whenever what rules read
+//! changes: the UI's own writes say so at once, others' show in the
+//! catalog's `rule_inputs` counter, polled. Writes rules never read, such
+//! as the thumbnails made from Lightroom's previews, leave it (#518). It also lists the photos of the smart source the
 //! grid shows, so the grid follows its rules, and counts the editor's rules
 //! as they change (debounced), so typing never waits for a query.
 //!
@@ -141,7 +142,7 @@ fn count_loop(
     let version = |library: &Option<Library>| {
         library
             .as_ref()
-            .and_then(|library| library.data_version().ok())
+            .and_then(|library| library.rule_input_changes().ok())
     };
     let mut seen_version = version(&library);
     let mut seen_seq = 0;
@@ -211,7 +212,7 @@ fn count_loop(
             notify();
             continue;
         };
-        let current = library.data_version().ok();
+        let current = library.rule_input_changes().ok();
         if current != seen_version {
             seen_version = current;
             recount = true;
@@ -369,8 +370,11 @@ impl Editor {
 #[derive(Default)]
 pub(super) struct Smart {
     counter: Option<Counter>,
-    /// The UI connection's change counter when it last asked to recount.
-    seen_changes: u64,
+    /// The catalog's `rule_inputs` counter when the UI last asked to
+    /// recount.
+    seen_changes: Option<i64>,
+    /// The recounts of every smart collection the counter answered.
+    recounts: u64,
     watching: Option<CollectionId>,
     editor: Option<Editor>,
     serial: u64,
@@ -519,7 +523,7 @@ impl LibraryController {
         {
             self.smart.counter = Some(Counter::start(path.clone(), Arc::clone(&self.notify)));
             if let Ok(catalog) = &self.catalog {
-                self.smart.seen_changes = catalog.change_counter();
+                self.smart.seen_changes = catalog.rule_input_changes().ok();
             }
         }
         self.smart.counter.as_mut()
@@ -538,7 +542,7 @@ impl LibraryController {
             return;
         }
         if let Ok(catalog) = &self.catalog {
-            let changes = catalog.change_counter();
+            let changes = catalog.rule_input_changes().ok();
             if changes != self.smart.seen_changes {
                 self.smart.seen_changes = changes;
                 self.request_recount();
@@ -573,6 +577,7 @@ impl LibraryController {
         let mut changed = false;
         for answer in answers {
             if let Some(counts) = answer.counts {
+                self.smart.recounts += 1;
                 changed |= self.set_smart_counts(counts);
             }
             if let Some((collection, members)) = answer.members
@@ -622,6 +627,11 @@ impl LibraryController {
         }
         self.publish_smart_status();
         true
+    }
+
+    /// How many times every smart collection was counted again.
+    pub fn smart_recounts(&self) -> u64 {
+        self.smart.recounts
     }
 
     /// Whether the counter has answered everything asked of it.

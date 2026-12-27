@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use raw_loader::{ExifOrientation, InspectOptions, RawDecodeError, RawDecoder};
+use raw_loader::{ExifOrientation, InspectOptions, MosaicSource, RawDecodeError, RawDecoder};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -76,6 +76,7 @@ fn inspection_dimensions_match_a_full_decode() {
     for name in [
         "pentax-k10d-iso100.pef",
         "fujifilm-x-pro2-iso500-compressed.raf",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
         "nikon-z-50-iso250-12bit-lossless.nef",
     ] {
         let inspected = RawDecoder
@@ -83,11 +84,11 @@ fn inspection_dimensions_match_a_full_decode() {
             .expect("inspect");
         assert!(inspected.preview.is_none(), "not requested");
         let decoded = RawDecoder.decode(fixture(name)).expect("decode");
-        assert_eq!(
-            inspected.capture.dimensions,
-            Some(decoded.metadata().dimensions),
-            "{name}"
-        );
+        // The developed size, without the margins a file may store (#519).
+        let developed = MosaicSource::new(decoded.clone())
+            .expect("mosaic")
+            .developed_dimensions();
+        assert_eq!(inspected.capture.dimensions, Some(developed), "{name}");
         assert_eq!(
             inspected.capture.orientation,
             decoded.metadata().orientation

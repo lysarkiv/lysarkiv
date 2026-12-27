@@ -1620,19 +1620,6 @@ impl Library {
         let condition = rules_condition(&self.connection, rules)?;
         self.photos_where(&condition.rows_sql(), condition.values, filter)
     }
-
-    /// A number that changes whenever this connection writes: the
-    /// desktop recounts smart collections when it moves.
-    pub fn change_counter(&self) -> u64 {
-        self.connection.total_changes()
-    }
-
-    /// A number that changes whenever another connection commits.
-    pub fn data_version(&self) -> Result<i64, CatalogError> {
-        Ok(self
-            .connection
-            .query_row("PRAGMA data_version", [], |row| row.get(0))?)
-    }
 }
 
 #[cfg(test)]

@@ -91,16 +91,18 @@ use crate::thumbnail::ThumbnailStore;
 /// - 5: a Canon CRW's ISO, aperture, shutter speed and focal length, from
 ///   its CIFF `ShotInfo` (#281).
 /// - 6: XMP GPS and sidecar stamps; file culling at first index (#191).
+/// - 7: the developed size, without the margins some files store around
+///   the image (#519).
 ///
 /// Bumping this alone re-reads nothing: a bump that changes every format
 /// also raises [`ALL_FORMATS_EXTRACTOR_VERSION`] to it, and one that changes
 /// only some formats lists them at it in [`FORMAT_EXTRACTOR_VERSIONS`], so
 /// only their photos are read again. A test holds this version to the
 /// highest of those.
-pub const EXTRACTOR_VERSION: u32 = 6;
+pub const EXTRACTOR_VERSION: u32 = 7;
 /// The version below which a photo of any format is read again: the last
 /// bump that changed every format's metadata.
-const ALL_FORMATS_EXTRACTOR_VERSION: u32 = 6;
+const ALL_FORMATS_EXTRACTOR_VERSION: u32 = 7;
 /// Formats (lower-case extensions) whose metadata a later bump changed, and
 /// the version below which their photos are read again.
 const FORMAT_EXTRACTOR_VERSIONS: &[(&str, u32)] = &[];
@@ -1069,11 +1071,22 @@ impl SyncRunner {
 
 /// Lowers the calling thread to utility priority (CPU and I/O) on macOS,
 /// so background work yields to what the person is doing.
-pub(crate) fn set_utility_priority() {
+pub fn set_utility_priority() {
     #[cfg(target_os = "macos")]
     // SAFETY: sets only the calling thread's own QoS class.
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+/// Lowers the calling thread to background priority (CPU and I/O) on
+/// macOS: for long work nobody waits for, which may then take much
+/// longer (#518).
+pub fn set_background_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: sets only the calling thread's own QoS class.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0);
     }
 }
 
@@ -2405,7 +2418,8 @@ mod tests {
         for name in ["/p/a.cr2", "/p/a.nef", "/p/a.RAF", "/p/noextension"] {
             assert!(refresh(name, 4), "{name}");
             assert!(refresh(name, 3), "{name}");
-            assert!(!refresh(name, 6), "{name}");
+            assert!(refresh(name, 6), "{name}");
+            assert!(!refresh(name, 7), "{name}");
             assert!(refresh(name, 2), "{name}");
         }
     }

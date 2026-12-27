@@ -126,6 +126,14 @@ export component AppHeader inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
+        // Long background work (#518), in Develop too.
+        if LibraryState.background-work != "": Text {
+            text: LibraryState.background-work;
+            accessible-id: "header.background_work";
+            color: Palette.muted;
+            font-size: Metrics.font-sm;
+            vertical-alignment: center;
+        }
         if LibraryState.active && RemovePhotosState.holding-summary != "": VerticalLayout {
             alignment: center;
             Button {
