@@ -363,3 +363,165 @@ legacy_checks!(benchmark_checks;
     #[ignore = "a benchmark: run by `cargo xtask bench`"]
     stage_bench_ui_tick,
 );
+
+/// Times until the grid's tiles show: every shown tile has an image, every
+/// photo's embedded thumbnail is in the cache, and nothing is left to do.
+fn thumbnail_pass(
+    ui: &mut Harness,
+    library: &RefCell<LibraryController>,
+    store: &library_index::ThumbnailStore,
+    started: Instant,
+    label: &str,
+) {
+    let (mut shown, mut embedded) = (None, None);
+    let deadline = started + Duration::from_secs(300);
+    loop {
+        library.borrow_mut().drain();
+        ui.render();
+        let tiles: Vec<_> = ui
+            .app
+            .global::<LibraryState>()
+            .get_tiles()
+            .iter()
+            .filter(|tile| tile.shown)
+            .collect();
+        // Unsupported and unreadable files show their state instead.
+        if shown.is_none()
+            && !tiles.is_empty()
+            && tiles.iter().all(|tile| {
+                tile.has_image || !matches!(tile.state, TileState::Ready | TileState::Pending)
+            })
+        {
+            shown = Some(started.elapsed());
+        }
+        if embedded.is_none() {
+            let controller = library.borrow();
+            let photos = controller.photos();
+            // Files without an embedded preview have none to wait for.
+            let all = !photos.is_empty()
+                && photos.iter().all(|photo| {
+                    photo.index_state != catalog_sqlite::IndexState::Pending
+                        && photo
+                            .thumbnail
+                            .as_ref()
+                            .is_none_or(|entry| store.contains(entry))
+                });
+            drop(controller);
+            if all {
+                embedded = Some(started.elapsed());
+            }
+        }
+        if library.borrow().is_idle() && shown.is_some() && embedded.is_some() {
+            break;
+        }
+        if Instant::now() > deadline {
+            eprintln!("bench thumbnails {label}: not done after 300 s");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let seconds = |at: Option<Duration>| {
+        at.map_or_else(
+            || "never".to_owned(),
+            |at| format!("{:.2}", at.as_secs_f64()),
+        )
+    };
+    eprintln!(
+        "bench thumbnails {label}: {} photos; every shown tile has an image after {} s; \
+         every embedded thumbnail after {} s; {} developed; idle after {:.2} s",
+        library.borrow().photos().len(),
+        seconds(shown),
+        seconds(embedded),
+        library.borrow().developed_count(),
+        started.elapsed().as_secs_f64(),
+    );
+}
+
+/// Measures how soon thumbnails show on a real folder:
+/// `LYSARKIV_THUMBNAIL_BENCH=/path/to/folder cargo test --release -p lysarkiv \
+///  --test checks thumbnail_bench -- --ignored --nocapture`.
+/// A cold scan, then (with an edit on every photo, so each has a developed
+/// thumbnail) a reopen after the system emptied the cache, both from All
+/// Photos (no folder walk) and from a folder scan. The folder is only read.
+#[test]
+#[ignore = "a benchmark: needs LYSARKIV_THUMBNAIL_BENCH"]
+fn thumbnail_bench() {
+    crate::assert_test_mode();
+    let folder = PathBuf::from(
+        std::env::var_os("LYSARKIV_THUMBNAIL_BENCH").expect("LYSARKIV_THUMBNAIL_BENCH"),
+    );
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-thumbnail-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let cache = workspace.join("cache");
+    let store = library_index::ThumbnailStore::new(&cache);
+    let mut ui = Harness::start(&catalog);
+    let start = |ui: &Harness| {
+        let library = super::test_library(
+            ui,
+            library::LibraryPaths {
+                catalog: catalog.clone(),
+                cache_dir: cache.clone(),
+            },
+        );
+        browse::install_callbacks(&ui.app, &library, &ui.editor);
+        browse::show_grid(&ui.app, &library);
+        library
+    };
+
+    let library = start(&ui);
+    let started = Instant::now();
+    library.borrow_mut().open_folder(&folder).expect("open");
+    thumbnail_pass(&mut ui, &library, &store, started, "cold scan");
+    let ids = grid_ids(&library);
+    let mut edit = develop_settings::Adjustments::default();
+    edit.light.exposure_ev = 0.5;
+    edit.color.saturation = -40.0;
+    let transfer = develop_settings::SettingsTransfer::new(
+        edit,
+        [
+            develop_settings::Section::Light,
+            develop_settings::Section::Color,
+        ],
+    );
+    library
+        .borrow_mut()
+        .paste_settings(&ids, &transfer, "Paste Settings")
+        .expect("paste");
+    let pasted = Instant::now();
+    while !library.borrow().is_idle() {
+        assert!(
+            pasted.elapsed() < Duration::from_secs(900),
+            "the paste timed out"
+        );
+        library.borrow_mut().drain();
+        ui.render();
+        std::thread::sleep(Duration::from_millis(8));
+    }
+
+    for (label, scan) in [
+        ("emptied cache, All Photos", false),
+        ("emptied cache, folder scan", true),
+    ] {
+        library.borrow_mut().shutdown();
+        std::fs::remove_dir_all(&cache).expect("empty the cache");
+        quiesce();
+        let library = start(&ui);
+        let started = Instant::now();
+        if scan {
+            library.borrow_mut().open_folder(&folder).expect("open");
+        } else {
+            library
+                .borrow_mut()
+                .show_source(library::Source::All)
+                .expect("All Photos");
+        }
+        thumbnail_pass(&mut ui, &library, &store, started, label);
+        library.borrow_mut().shutdown();
+    }
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

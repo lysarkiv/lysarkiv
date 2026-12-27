@@ -24,6 +24,7 @@ mod listing;
 mod monitor;
 mod mounts;
 mod offline;
+mod rebuild;
 mod relink;
 mod service;
 mod thumbnail;
@@ -68,6 +69,7 @@ pub use offline::{
     LocalPreviewStatus, OfflineConfig, OfflinePreviews, OfflineStatus, PassActivity, PolicyCost,
     StoredView, VolumePreviewStatus, WantedPreview, free_bytes,
 };
+pub use rebuild::{Rebuilt, ThumbnailRebuilder, ThumbnailRequest};
 pub use relink::{
     Duplicate, Found, Mismatch, PLAN_WORKERS, PlanItem, PlanProgress, RelinkPlan, plan_relink,
 };

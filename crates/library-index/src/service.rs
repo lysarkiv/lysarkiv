@@ -360,6 +360,11 @@ impl ScanGate {
         self.0.busy()
     }
 
+    /// Waits until no foreground scan runs, or `stop` is set.
+    pub(crate) fn wait_idle(&self, stop: &AtomicBool) {
+        self.0.wait_idle(stop);
+    }
+
     /// Acts as a foreground scan until dropped: for tests of what waits
     /// for scans.
     #[doc(hidden)]
@@ -1293,23 +1298,23 @@ fn held_folder(library: &Library, path: &Path) -> Result<Option<Filed>, CatalogE
         }))
 }
 
-struct Job {
-    id: PhotoId,
-    path: PathBuf,
-    identity: FileIdentity,
-    previous_thumbnail: Option<String>,
+pub(crate) struct Job {
+    pub(crate) id: PhotoId,
+    pub(crate) path: PathBuf,
+    pub(crate) identity: FileIdentity,
+    pub(crate) previous_thumbnail: Option<String>,
     /// Whether that thumbnail came from Lightroom's previews (a photo
     /// imported while offline, #227 step 5): the photo is new here all
     /// the same.
-    previous_lightroom: bool,
+    pub(crate) previous_lightroom: bool,
     /// The EXIF orientation (1..=8) the catalog has for it, if indexed: an
     /// extractor that reads it differently (a CRW's CIFF rotation, #275)
     /// leaves its offline preview sideways, under the same key.
-    previous_orientation: Option<u16>,
+    pub(crate) previous_orientation: Option<u16>,
     /// Re-reads an indexed photo whose metadata an older extractor wrote. A
     /// failure is deferred rather than recorded, so a volume that goes away
     /// mid-scan leaves the photo indexed with what it had.
-    refresh: bool,
+    pub(crate) refresh: bool,
 }
 
 #[derive(Default)]
@@ -1378,7 +1383,7 @@ impl WorkQueue {
     }
 }
 
-enum WorkResult {
+pub(crate) enum WorkResult {
     Done {
         indexed: Box<IndexedPhoto>,
         replaced_thumbnail: Option<String>,
@@ -2073,7 +2078,7 @@ impl Worker<'_> {
     }
 }
 
-fn index_file(
+pub(crate) fn index_file(
     decoder: &RawDecoder,
     store: &ThumbnailStore,
     storage: Storage,

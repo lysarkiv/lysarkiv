@@ -73,7 +73,8 @@ use catalog_sqlite::{
 use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{
     IndexConfig, IndexEvent, IndexService, MountSource, OfflineConfig, OfflinePreviews,
-    ScanProgress, VolumeEvent, VolumeMonitor, VolumeQuestion, VolumeStatus, offline_message,
+    ScanProgress, ThumbnailRebuilder, ThumbnailRequest, VolumeEvent, VolumeMonitor, VolumeQuestion,
+    VolumeStatus, offline_message,
 };
 use lightroom_import::DeltaETask;
 use lightroom_import::thumbnails::LightroomThumbnails;
@@ -510,6 +511,9 @@ pub struct LibraryController {
     /// Thumbnails from Lightroom's previews for photos imported while
     /// their volume was not connected (#227 step 5).
     lightroom_thumbnails: Option<LightroomThumbnails>,
+    /// Makes embedded and Lightroom thumbnails again whose cached file is
+    /// gone (the system may empty the cache at any time).
+    rebuilder: Option<ThumbnailRebuilder>,
     /// The photo the last session had at the top of the grid (#315), until
     /// the grid has its size to scroll to it.
     resume_top: Option<PhotoId>,
@@ -594,6 +598,17 @@ impl LibraryController {
                         true,
                     )
                 });
+        let rebuilder = index
+            .as_ref()
+            .zip(catalog_path.as_ref())
+            .map(|(index, path)| {
+                ThumbnailRebuilder::new(
+                    path.clone(),
+                    index.thumbnails(),
+                    index.scan_gate(),
+                    Some(Arc::clone(&notify)),
+                )
+            });
         let reference = reference::ReferenceView::new(
             catalog.as_ref().ok().and(catalog_path.clone()),
             index.as_ref().map(IndexService::thumbnails),
@@ -698,6 +713,7 @@ impl LibraryController {
             offline,
             offline_view: offline_view::OfflineView::default(),
             lightroom_thumbnails,
+            rebuilder,
             resume_top: None,
             lightroom_delta_e: None,
             lightroom_delta_e_stopped: Vec::new(),
@@ -870,6 +886,7 @@ impl LibraryController {
             let photo = self.row_of.get(&decoded.photo).map(|&row| &self.rows[row]);
             changed |= self.looks.decoded(photo, decoded, self.renderer.as_ref());
         }
+        changed |= self.rebuild_missing_thumbnails();
         while let Some(rendered) = self
             .renderer
             .as_ref()
@@ -922,6 +939,9 @@ impl LibraryController {
                 (took / count).as_millis(),
             );
             self.developing = None;
+        }
+        if let Some(renderer) = &self.renderer {
+            renderer.set_held(self.making_embedded_thumbnails());
         }
         let app = self.app.upgrade();
         self.metadata.drain(app.as_ref(), &self.notify);
@@ -1388,6 +1408,9 @@ impl LibraryController {
         self.reindex();
         self.reload_stack_scope();
         self.load_framings();
+        if let Some(rebuilder) = &self.rebuilder {
+            rebuilder.check(self.rows.iter().filter_map(ThumbnailRequest::of));
+        }
     }
 
     /// Loads `photos` as the rows of `folder` without scanning it.
@@ -1484,6 +1507,8 @@ impl LibraryController {
                 adopt_descriptive(&mut photo, edits);
             }
             self.stacks.forget(&photo.id);
+            // A scan may have made its missing thumbnail meanwhile.
+            self.looks.rebuilt(&photo.id, true);
             match self.row_of.get(&photo.id) {
                 Some(&row) => self.rows[row] = photo,
                 None => {
@@ -2657,6 +2682,9 @@ impl LibraryController {
         if let Some(mut loader) = self.loader.take() {
             threads.extend(loader.stop_threads());
         }
+        if let Some(mut rebuilder) = self.rebuilder.take() {
+            threads.extend(rebuilder.stop_threads());
+        }
         if let Some(mut index) = self.index.take() {
             threads.extend(index.stop_threads());
         }
@@ -2757,6 +2785,10 @@ impl LibraryController {
                 .is_none_or(DevelopedRenderer::is_idle)
             && self.survey.is_idle()
             && !self.reference.loading()
+            && self
+                .rebuilder
+                .as_ref()
+                .is_none_or(ThumbnailRebuilder::is_idle)
             && self.smart.is_idle()
             && !self.trash_busy()
             && !self.sidecars_busy()
@@ -3430,6 +3462,50 @@ impl LibraryController {
 
     /// Shows the thumbnails taken from Lightroom's previews since the last
     /// drain. Returns whether a shown row changed.
+    /// Whether embedded thumbnails are being made: a scan or an import
+    /// indexing, or missing ones made again. Developed thumbnails wait.
+    fn making_embedded_thumbnails(&self) -> bool {
+        (matches!(self.status, ScanStatus::Scanning)
+            && self.progress.indexed < self.progress.queued)
+            || self.importing.indexing()
+            || self
+                .rebuilder
+                .as_ref()
+                .is_some_and(|rebuilder| !rebuilder.is_idle())
+    }
+
+    /// Asks for the thumbnails the decoders found gone, and takes those
+    /// made again: their tiles ask for them anew.
+    fn rebuild_missing_thumbnails(&mut self) -> bool {
+        let Some(rebuilder) = &self.rebuilder else {
+            return false;
+        };
+        let mut changed = false;
+        for id in std::mem::take(&mut self.looks.rebuild) {
+            match self.photo(&id).and_then(ThumbnailRequest::of) {
+                Some(request) => rebuilder.rebuild(request),
+                None => {
+                    self.looks.rebuilt(&id, false);
+                    changed = true;
+                }
+            }
+        }
+        let mut updated = Vec::new();
+        while let Some(rebuilt) = rebuilder.try_result() {
+            self.looks.rebuilt(&rebuilt.photo, rebuilt.made);
+            updated.extend(
+                rebuilt
+                    .updated
+                    .filter(|photo| self.row_of.contains_key(&photo.id)),
+            );
+            changed = true;
+        }
+        if !updated.is_empty() {
+            self.upsert(updated);
+        }
+        changed
+    }
+
     fn drain_lightroom_thumbnails(&mut self) -> bool {
         let Some(task) = &self.lightroom_thumbnails else {
             return false;

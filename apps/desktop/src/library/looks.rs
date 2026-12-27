@@ -74,6 +74,11 @@ pub(super) struct Looks {
     pub images: Lru<String, slint::Image>,
     /// Images that cannot be decoded or rendered.
     pub unreadable: HashSet<String>,
+    /// Embedded or Lightroom thumbnails whose cached file is gone, by
+    /// image key, while they are made again: not asked for meanwhile.
+    missing: HashMap<String, PhotoId>,
+    /// Photos whose thumbnail file was found gone, to make again.
+    pub rebuild: Vec<PhotoId>,
     /// The committed settings of photos read from the catalog (or changed
     /// in Develop). Others are unedited.
     settings: HashMap<PhotoId, DevelopSettings>,
@@ -102,6 +107,8 @@ impl Looks {
         Self {
             images: Lru::new(capacity),
             unreadable: HashSet::new(),
+            missing: HashMap::new(),
+            rebuild: Vec::new(),
             settings: HashMap::new(),
             shown: HashMap::new(),
             rendering: HashSet::new(),
@@ -116,6 +123,8 @@ impl Looks {
     /// Forgets the folder's photos (another folder opens).
     pub fn clear(&mut self) {
         self.unreadable.clear();
+        self.missing.clear();
+        self.rebuild.clear();
         self.settings.clear();
         self.rendering.clear();
         self.forget_versions();
@@ -183,7 +192,10 @@ impl Looks {
         let mut fall_back = unreadable;
         match &look {
             Look::Embedded { entry, frame } => {
-                if !unreadable && let Some(loader) = sources.loader {
+                if !unreadable
+                    && !self.missing.contains_key(&key)
+                    && let Some(loader) = sources.loader
+                {
                     loader.request(photo.id.clone(), entry.clone(), *frame);
                 }
             }
@@ -395,7 +407,10 @@ impl Looks {
         let mut fall_back = unreadable;
         match &look {
             Look::Embedded { entry, frame } => {
-                if !unreadable && let Some(loader) = sources.loader {
+                if !unreadable
+                    && !self.missing.contains_key(&key)
+                    && let Some(loader) = sources.loader
+                {
                     loader.request(photo.id.clone(), entry.clone(), *frame);
                 }
             }
@@ -453,9 +468,12 @@ impl Looks {
             return (Some(image.clone()), false);
         }
         let unreadable = self.unreadable.contains(&key);
-        if let (Look::Embedded { entry, frame }, false, Some(loader)) =
-            (look, unreadable, sources.loader)
-        {
+        if let (Look::Embedded { entry, frame }, false, false, Some(loader)) = (
+            look,
+            unreadable,
+            self.missing.contains_key(&key),
+            sources.loader,
+        ) {
             loader.request(photo.id.clone(), entry.clone(), *frame);
         }
         (None, unreadable)
@@ -481,6 +499,15 @@ impl Looks {
                 }
                 true
             }
+            // The cache was emptied (macOS may do so at any time): the
+            // thumbnail is made again from the original.
+            Err(_) if decoded.missing => {
+                if !self.missing.values().any(|photo| *photo == decoded.photo) {
+                    self.rebuild.push(decoded.photo.clone());
+                }
+                self.missing.insert(decoded.key, decoded.photo);
+                false
+            }
             Err(error) => {
                 eprintln!(
                     "library: thumbnail for {} unreadable: {error}",
@@ -488,6 +515,23 @@ impl Looks {
                 );
                 self.unreadable.insert(decoded.key);
                 true
+            }
+        }
+    }
+
+    /// `photo`'s thumbnail was made again (`made`), or cannot be: its
+    /// images are asked for again, or shown unreadable.
+    pub fn rebuilt(&mut self, photo: &PhotoId, made: bool) {
+        let keys: Vec<String> = self
+            .missing
+            .iter()
+            .filter(|(_, missing)| *missing == photo)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            self.missing.remove(&key);
+            if !made {
+                self.unreadable.insert(key);
             }
         }
     }

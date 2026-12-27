@@ -218,6 +218,79 @@ pub(super) fn developed_thumbnails_follow_edits_paste_undo_and_reset() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// The system may empty the thumbnail cache at any time: an archive
+/// reopened without it fills its grid again from the originals, with no
+/// folder scan, while a thumbnail file that is there but corrupt still
+/// shows as unreadable.
+#[test]
+fn missing_thumbnails_are_made_again_without_a_scan() {
+    crate::assert_test_mode();
+    let fixtures = three_fixtures();
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-rebuild-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let cache = workspace.join("cache");
+    let paths = || library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: cache.clone(),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = super::test_library(&ui, paths());
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let before: Vec<_> = (0..3).map(|index| tile_pixels(&ui.app, index)).collect();
+    let store = library_index::ThumbnailStore::new(&cache);
+    let files: Vec<PathBuf> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| store.entry_path(photo.thumbnail.as_ref().expect("a thumbnail")))
+        .collect();
+    library.borrow_mut().shutdown();
+    drop(library);
+
+    // The cache is emptied, but for one file that is there and corrupt.
+    let corrupt = std::fs::read(&files[2]).expect("thumbnail");
+    std::fs::remove_dir_all(&cache).expect("empty the cache");
+    std::fs::create_dir_all(files[2].parent().unwrap()).expect("shard");
+    std::fs::write(&files[2], vec![0xA5; corrupt.len()]).expect("corrupt");
+
+    let library = super::test_library(&ui, paths());
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library
+        .borrow_mut()
+        .show_source(library::Source::All)
+        .expect("All Photos");
+    browse::show_grid(&ui.app, &library);
+    wait_for(
+        &mut ui,
+        &library,
+        "the thumbnails made again",
+        |ui, library| {
+            library.is_idle()
+                && (0..2).all(|index| tile_pixels(&ui.app, index) == before[index as usize])
+        },
+    );
+    assert!(files[..2].iter().all(|file| file.is_file()));
+    assert!(
+        !tile_at(&ui.app, 2).has_image,
+        "a corrupt file is not made again"
+    );
+    assert_eq!(
+        std::fs::read(&files[2]).expect("left alone"),
+        vec![0xA5; corrupt.len()]
+    );
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// The mean and largest difference of 16 × 16 cell averages of two images
 /// (RGBA or RGB, of about the same size), per channel in 8-bit steps.
 fn coarse_difference(a: &[u8], a_size: (u32, u32), b: &[u8], b_size: (u32, u32)) -> (f64, f64) {

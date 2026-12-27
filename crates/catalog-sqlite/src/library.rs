@@ -1075,6 +1075,44 @@ impl Library {
         Ok(photos)
     }
 
+    /// Records `entry` as the thumbnail of `id`'s current version, made
+    /// again from its file because the cached one was gone. Applied only if
+    /// the photo still has that file: the same `identity` and the
+    /// fingerprint `entry` was made from. Returns the photo as it is now,
+    /// or `None` when nothing was recorded.
+    pub fn replace_thumbnail(
+        &mut self,
+        id: &PhotoId,
+        identity: &FileIdentity,
+        entry: &CacheEntry,
+    ) -> Result<Option<LibraryPhoto>, CatalogError> {
+        let transaction = self.connection.transaction()?;
+        let same_file = transaction
+            .query_row(
+                "SELECT 1 FROM photos
+                 WHERE id = ?1 AND byte_size = ?2 AND modified_ns = ?3 AND change_token = ?4
+                     AND fingerprint = ?5",
+                params![
+                    id.as_str(),
+                    i64::try_from(identity.byte_size)
+                        .map_err(|_| CatalogError::InvalidValue("byte_size"))?,
+                    identity.modified_ns,
+                    identity.change_token,
+                    entry.source_fingerprint,
+                ],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !same_file {
+            return Ok(None);
+        }
+        record_thumbnail(&transaction, id, Some(entry), unix_time_ms())?;
+        let photo = query_photo(&transaction, id)?;
+        transaction.commit()?;
+        Ok(photo)
+    }
+
     /// Records how `scan` ended and returns the photos that became missing.
     /// Same as [`Self::finish_scan_skipping`] with no unlisted folders.
     pub fn finish_scan(
