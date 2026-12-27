@@ -123,8 +123,8 @@ slow. What changed:
   dropping the older worker; a check's reload drops it too. The scan's
   own snapshot takes over when it arrives. Rows that change while either
   list is on its way (a thumbnail from Lightroom's preview, a photo
-  indexed) are kept over the list's older copies. Loading rows only as the user scrolls is a
-  separate issue.
+  indexed) are kept over the list's older copies. Loading rows only as
+  the user scrolls is #520.
 - **Thumbnails.** See *Thumbnails from Lightroom's previews* above. A
   batch now refreshes only the tiles, not the whole window.
 - **Header.** `LibraryState.background-work` shows the long background
