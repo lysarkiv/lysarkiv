@@ -23,7 +23,9 @@ or scan it. Film files aren't bundled with the app.
    Develop**, choose **Pack order**, **Name** or **Type** under **Sort
    films**. **Type** groups the films as Colour negative, Colour slide,
    Black and white negative, Black and white slide and Cine (motion picture
-   stocks such as Vision3 500T), by name, whatever the output. Drag
+   stocks such as Vision3 500T), by name, whatever the output. When more
+   than one pack has the same film, **Show each film once** (on at first)
+   lists it from one pack only; turn it off to see each pack's copy. Drag
    the grip below the list to resize it. Film and Presets remember their
    heights separately.
 4. Negatives start with their usual paper if installed; slides are scanned.
@@ -62,6 +64,7 @@ simulation is not available in your build, the controls still save.
 
 Use **Add Film File…** for one `.json` profile or a spectral table (`.npy`
 with its matching `.toml` next to it). A stock needs an installed spectral
-table. Settings and **About › Acknowledgements** show the pack and file
+table. A file that is already installed is not added again. Settings and
+**About › Acknowledgements** show the pack and file
 credits. For files without a
 confirmed licence, keep them for your own use.

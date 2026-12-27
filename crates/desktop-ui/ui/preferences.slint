@@ -697,6 +697,15 @@ export component SettingsView inherits Rectangle {
                                 }
                             }
                             Checkbox {
+                                text: "Show each film once";
+                                accessible-id: "settings.develop.film-distinct";
+                                checked: FilmBrowserState.distinct;
+                                toggled(on) => { Commands.run("develop.film.distinct", on ? "{\"enabled\":true}" : "{\"enabled\":false}"); }
+                            }
+                            OptionNote {
+                                text: "When more than one pack has the same film, list it from one pack only.";
+                            }
+                            Checkbox {
                                 text: "Match film brightness to the photo";
                                 accessible-id: "settings.develop.film-match";
                                 checked: FilmBrowserState.match-brightness;

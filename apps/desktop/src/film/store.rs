@@ -206,6 +206,15 @@ impl FilmStore {
                 );
             }
         };
+        // The same data in another pack would only add a second copy.
+        let hash = pack::hash(&contents[&primary]);
+        if let Some(pack) = self
+            .read()
+            .values()
+            .find(|pack| pack.entries.iter().any(|entry| entry.data.sha256 == hash))
+        {
+            return Err(format!("{name} is already installed (in {}).", pack.manifest.name).into());
+        }
         let mut files = contents;
         let manifest = Manifest {
             format: 1,
@@ -743,6 +752,23 @@ mod tests {
             .to_string();
         assert!(err.contains("conflicting descriptors"), "{err}");
         assert_eq!(listing(&film_dir(&temp)), ["one-1.0.0", "two-1.0.0"]);
+    }
+
+    #[test]
+    fn a_single_file_already_in_a_pack_is_not_added_again() {
+        let (temp, store) = store();
+        let pack = files("synthetic", "Flat");
+        store
+            .install(&folder(temp.path(), "synthetic-1.0.0", &pack))
+            .unwrap();
+        let profile = temp.path().join("synthetic.json");
+        fs::write(&profile, &pack["profiles/synthetic.json"]).unwrap();
+        let err = store.add_file(&profile).unwrap_err().to_string();
+        assert!(
+            err.starts_with("Synthetic 100 is already installed (in "),
+            "{err}"
+        );
+        assert_eq!(listing(&film_dir(&temp)), ["synthetic-1.0.0"]);
     }
 
     #[test]

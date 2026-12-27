@@ -77,14 +77,21 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
             .map(|row| row.name.to_string())
             .collect::<Vec<_>>()
     };
+    // Show each film once is on: the films both packs have show from
+    // the first pack only.
+    assert!(film.get_distinct());
     assert_eq!(
         names("pack:extra-1.0.0"),
         ["Kodak Gold 200", "Kodak Ektar 100"]
     );
-    assert_eq!(names("pack:starter-1.0.0").len(), 5);
+    let starter_names = names("pack:starter-1.0.0");
+    assert_eq!(starter_names.len(), 3, "{starter_names:?}");
+    assert!(!starter_names.iter().any(|name| name == "Kodak Gold 200"));
 
     run("app.settings", json!({"shown": true}));
     click_widget(&mut ui, "settings.nav.develop");
+    click_widget(&mut ui, "settings.develop.film-distinct");
+    assert!(!film.get_distinct());
     click_widget(&mut ui, "settings.develop.film-sort.name");
     run("app.settings", json!({"shown": false}));
     ui.render();
@@ -92,6 +99,7 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
         names("pack:extra-1.0.0"),
         ["Kodak Ektar 100", "Kodak Gold 200"]
     );
+    assert_eq!(names("pack:starter-1.0.0").len(), 5);
     click_widget(&mut ui, "develop.film.filter");
     type_text(&ui, "gold");
     ui.render();
@@ -122,11 +130,28 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
     let height = film.get_list_height();
     assert!(height > 0.0 && height < 264.0 && height != 176.0);
 
-    // Sort by type (#527): one group per film type, by name, and a film
-    // two packs share shows once, as the starred copy.
+    // Sort by type (#527): one group per film type, by name. With Show
+    // each film once off, a film both packs have shows twice.
     run("app.settings", json!({"shown": true}));
     click_widget(&mut ui, "settings.nav.develop");
     click_widget(&mut ui, "settings.develop.film-sort.type");
+    run("app.settings", json!({"shown": false}));
+    ui.render();
+    assert_eq!(
+        names("type:colour-negative"),
+        [
+            "Kodak Ektar 100",
+            "Kodak Ektar 100",
+            "Kodak Gold 200",
+            "Kodak Gold 200",
+            "Kodak Portra 400"
+        ]
+    );
+    // On again: each film once, as the starred copy.
+    run("app.settings", json!({"shown": true}));
+    click_widget(&mut ui, "settings.nav.develop");
+    click_widget(&mut ui, "settings.develop.film-distinct");
+    assert!(film.get_distinct());
     ui.snapshot("film-sort-settings");
     run("app.settings", json!({"shown": false}));
     ui.render();
@@ -174,6 +199,7 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
     assert!(names("type:colour-slide").is_empty());
     assert!(!headers()[2].1);
     film.set_list_height(height);
+    run("develop.film.distinct", json!({"enabled": false}));
 
     std::thread::scope(|scope| {
         scope
@@ -202,6 +228,7 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
                     176.0
                 );
                 assert_eq!(film.get_sort(), "type");
+                assert!(!film.get_distinct());
                 assert!(
                     film.get_rows()
                         .iter()

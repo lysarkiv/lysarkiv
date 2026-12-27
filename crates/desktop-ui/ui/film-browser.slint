@@ -21,6 +21,8 @@ export global FilmBrowserState {
     in property <[string]> favourites;
     // Settings › Develop: "pack", "name" or "type" (#527).
     in property <string> sort: "pack";
+    // Settings › Develop: a film that two packs have shows only once.
+    in property <bool> distinct: true;
     // Ids of the collapsed groups, kept with the panels.
     in property <[string]> collapsed-groups;
     // Settings › Develop: picking a film matches its exposure to the photo.

@@ -199,23 +199,45 @@ fn refresh(app: &AppWindow, editor: &Editor) {
             }));
         }
     };
+    // Settings, Develop, Show each film once: a film that more than one
+    // pack has shows from one pack only.
+    let kept: Option<BTreeSet<*const BrowserStock>> = state.get_distinct().then(|| {
+        distinct(&browser.packs, &favourites)
+            .into_iter()
+            .map(std::ptr::from_ref)
+            .collect()
+    });
+    let shown = |stock: &&BrowserStock| {
+        kept.as_ref()
+            .is_none_or(|kept| kept.contains(&std::ptr::from_ref(*stock)))
+    };
     let mut seen = BTreeSet::new();
     let starred = browser
         .packs
         .iter()
         .flat_map(|pack| &pack.stocks)
+        .filter(shown)
         .filter(|stock| favourites.contains(stock.id.as_str()) && seen.insert(stock.id.as_str()))
         .collect();
     add(FAVOURITES, "Favourites", starred);
     if sort == FilmSort::Type {
-        let stocks = distinct(&browser.packs, &favourites);
+        let stocks: Vec<_> = browser
+            .packs
+            .iter()
+            .flat_map(|pack| &pack.stocks)
+            .filter(shown)
+            .collect();
         for kind in FilmType::ALL {
             let group = stocks.iter().copied().filter(|stock| stock.kind == kind);
             add(kind.id(), kind.name(), group.collect());
         }
     } else {
         for pack in &browser.packs {
-            add(&pack.id, &pack.name, pack.stocks.iter().collect());
+            add(
+                &pack.id,
+                &pack.name,
+                pack.stocks.iter().filter(shown).collect(),
+            );
         }
     }
     let index = old
@@ -458,6 +480,7 @@ pub(super) fn inspect(app: &AppWindow) -> Value {
     json!({
         "filter": state.get_filter().as_str(),
         "sort": state.get_sort().as_str(),
+        "distinct": state.get_distinct(),
         "height": state.get_list_height(),
         "highlighted": state.get_highlighted(),
         "previewing": state.get_previewing(),
