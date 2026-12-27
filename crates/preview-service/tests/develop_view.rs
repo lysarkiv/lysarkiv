@@ -98,12 +98,28 @@ impl Harness {
         gpu_cache_bytes: u64,
         process: ProcessVersion,
     ) -> Option<Self> {
+        Self::open_configured(
+            compositor,
+            name,
+            gpu_cache_bytes,
+            process,
+            DevelopConfig::default(),
+        )
+    }
+
+    fn open_configured(
+        compositor: Arc<TiledCompositor>,
+        name: &str,
+        gpu_cache_bytes: u64,
+        process: ProcessVersion,
+        config: DevelopConfig,
+    ) -> Option<Self> {
         let edits = EditParameters::with_process(process, ExposureEv::new(0.0).unwrap());
         let mut view = DevelopView::open(
             fixture(name),
             SourceId(1),
             compositor,
-            DevelopConfig::default(),
+            config,
             gpu_cache_bytes,
             edits,
         )
@@ -3040,8 +3056,8 @@ fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
     assert_eq!(levels, [level_of(fits)], "after exposure");
     assert_eq!(harness.view.stats().gpu.refused, refused);
 
-    // A spot keeps one more plane per tile: planned afresh, refused again,
-    // and settled on a tiled level.
+    // A spot keeps one more plane per tile: planned afresh from 1:1,
+    // refused again, and stepped down one level at a time.
     let spot = image_domain::Spot {
         mode: image_domain::SpotMode::Heal,
         x: 0.5,
@@ -3057,9 +3073,32 @@ fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
         EditParameters::with_process(process, ExposureEv::new(0.5).unwrap())
             .with_spots(image_domain::Spots::new(&[spot]).unwrap()),
     );
-    let (frame, _) = settled_levels(&mut harness, "after a spot");
-    assert!(matches!(frame.report.target, LevelKey::Developed(_)));
+    let (frame, levels) = settled_levels(&mut harness, "after a spot");
+    assert_eq!(levels.first(), Some(&0), "after a spot: {levels:?}");
+    assert!(
+        levels.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "after a spot: levels {levels:?}"
+    );
     assert!(harness.view.stats().gpu.refused > refused);
+    // With the spot, 1:2 only just fits beside the fit plane and its own
+    // spot and spatial outputs: it fits until the tile under the spot has
+    // its spot output made too. So the view settles on 1:2 or on the
+    // plane, whichever fitted as its tiles arrived; a right budget, which
+    // counts that output, plans the plane. It is never coarser than that.
+    harness.view.set_planning_budget(None);
+    let right = harness.settle().report.target;
+    let scale = |key: LevelKey| {
+        harness
+            .view
+            .opened()
+            .and_then(|opened| opened.pyramid.level(key))
+            .map_or(0.0, |level| level.scale)
+    };
+    assert!(
+        scale(frame.report.target) >= scale(right),
+        "after a spot: settled on {:?}, a right budget plans {right:?}",
+        frame.report.target
+    );
     harness.view.shutdown();
 }
 
@@ -3395,4 +3434,131 @@ fn snapshots_of_the_develop_view_when_requested() {
         save(&mut harness, &brighter, "5-click-100-plus1ev");
         harness.view.shutdown();
     }
+}
+
+/// A wide, short crop (an XPan's 65:24) with a film look, in a GPU cache
+/// about as full at 1:1 as a laptop's: Fit shows 1:2 tiles, as it does for
+/// a 50 MP photo, and 1:1 needs about all the cache. Two things used to
+/// leave the view a draft for good (after #515):
+/// - At 1:1, a frame also drew whatever other tiles were resident (the 1:2
+///   tiles Fit left under the visible ones). Nothing protected them, so
+///   their stage outputs were evicted and made again under new ids, the
+///   film's input never repeated, and a film job started over at every
+///   compose: no frame after a film change was shown.
+/// - Gliding back to Fit, the landing tiles shared the cache with the 1:1
+///   tiles still drawn, were refused twice and never asked for again.
+#[test]
+fn a_wide_crop_with_a_film_settles_after_each_zoom() {
+    use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let viewport = (1800, 660);
+    let anchor = (900.0, 330.0);
+    // A small fit plane, so the crop's Fit reads 1:2 tiles.
+    let config = DevelopConfig {
+        fit_plane_max_pixels: 1_000_000,
+        ..DevelopConfig::default()
+    };
+    let geometry = Geometry {
+        crop: Some(CropRect::new(0.0, 0.22, 1.0, 0.56)),
+        ..Geometry::default()
+    };
+    let open = |budget_mib: u64| {
+        let mut harness = Harness::open_configured(
+            compositor.clone(),
+            "pentax-k10d-iso100.pef",
+            budget_mib * 1024 * 1024,
+            ProcessVersion::LATEST,
+            config,
+        )?;
+        harness.view.set_viewport(viewport.0, viewport.1);
+        harness.wait_opened();
+        let process = harness.view.process();
+        Some((harness, process))
+    };
+    let film = |process, key| {
+        EditParameters::with_process(process, ExposureEv::new(0.0).unwrap())
+            .with_geometry(geometry)
+            .with_film(Some(image_domain::FilmEdit { key }))
+    };
+    let settled = |harness: &mut Harness, what: &str| {
+        let frame = harness
+            .settle_or_stall(Duration::from_secs(3))
+            .unwrap_or_else(|report| {
+                panic!(
+                    "{what}: settled with {} of {} visible tiles; {:?}",
+                    report.visible_resident,
+                    report.visible_tiles,
+                    harness.view.stats().gpu
+                )
+            });
+        // The first settled frame can still lack a margin tile's stage
+        // output; the frame after it draws the whole plan.
+        let mut draws = frame.report.draws;
+        loop {
+            let pumped = harness.view.pump_wait(Duration::from_millis(20));
+            assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+            match harness.compose() {
+                Ok(next) if next.report.draws == draws => return next,
+                Ok(next) => draws = next.report.draws,
+                Err(ComposeOutcome::NotReady) => {}
+                Err(other) => panic!("{what}: unexpected {other:?}"),
+            }
+        }
+    };
+    install_film_renderer(Some(Arc::new(ReachingFilm { reach: 700 })));
+
+    // A cache where the 1:1 margin is read from 1:2 tiles. The same 1:1
+    // view, opened straight at 1:1, draws just its plan.
+    let (mut straight, process) = open(116).expect("GPU");
+    straight.set_edits(film(process, 7));
+    straight.view.toggle_at(anchor);
+    let planned = settled(&mut straight, "straight to 1:1").report;
+    assert_eq!(planned.target, LevelKey::FULL);
+    straight.view.shutdown();
+
+    let zoomed_in = |budget_mib: u64| {
+        let (mut harness, process) = open(budget_mib).expect("GPU");
+        harness.set_edits(film(process, 7));
+        let fit = settled(&mut harness, "fit").report;
+        assert_eq!(fit.target, LevelKey::Developed(1), "Fit reads 1:2 tiles");
+        harness
+            .view
+            .toggle_at_over(anchor, Duration::from_millis(150));
+        let full = settled(&mut harness, "1:1").report;
+        assert_eq!(full.target, LevelKey::FULL);
+        harness.set_edits(film(process, 8));
+        let changed = settled(&mut harness, "film changed at 1:1").report;
+        (harness, full, changed)
+    };
+    let (harness, full, changed) = zoomed_in(116);
+    assert_eq!(
+        full.film_margin,
+        FilmMargin::Tiles(LevelKey::Developed(1)),
+        "the margin should not fit at 1:1 here"
+    );
+    // Fit's tiles are still resident under the visible ones, but are not
+    // drawn: the film reads only what is planned and kept.
+    assert_eq!(full.draws, planned.draws, "after Fit");
+    assert_eq!(changed.draws, planned.draws, "after a film change");
+    harness.view.shutdown();
+
+    // A cache where 1:1 and its margin fit, but not beside the Fit tiles.
+    let (mut harness, ..) = zoomed_in(140);
+    let refused = harness.view.stats().gpu.refused;
+    harness
+        .view
+        .toggle_at_over(anchor, Duration::from_millis(150));
+    let back = settled(&mut harness, "back to Fit").report;
+    assert_eq!(back.target, LevelKey::Developed(1));
+    // The case under test: landing tiles were refused mid-glide.
+    assert!(
+        harness.view.stats().gpu.refused > refused,
+        "nothing was refused on the way back to Fit"
+    );
+    install_film_renderer(None);
+    harness.view.shutdown();
 }

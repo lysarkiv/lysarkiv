@@ -1894,6 +1894,14 @@ impl DevelopView {
         let (view, done) = zoom.ease.at(now.saturating_duration_since(zoom.started));
         if done {
             self.zoom_ease = None;
+            // Mid-glide the landing tiles share the cache with the tiles
+            // still drawn from where it started, so they can be refused
+            // twice and never asked for again: the view would stay a draft.
+            // Landed, those tiles are no longer protected, so ask again.
+            if !self.refused.is_empty() {
+                self.refused.clear();
+                self.resend = true;
+            }
         }
         self.changed_view(false, |current| *current = view);
     }
@@ -2288,19 +2296,39 @@ impl DevelopView {
     }
 
     /// The plane to draw for `source` after the keyed stages, running any
-    /// stage whose output is missing, and the correction to draw it with.
+    /// stage whose output is missing, the correction to draw it with, and
+    /// the key the GPU cache keeps that plane under (if it was kept).
     /// Identity stages are fused.
-    fn staged(&mut self, source: SourceKey) -> Option<(Arc<TilePlane>, Option<[f32; 9]>)> {
+    fn staged(
+        &mut self,
+        source: SourceKey,
+    ) -> Option<(Arc<TilePlane>, Option<[f32; 9]>, StageKey)> {
         let resident = self.gpu.get(&StageKey::Source(source))?.clone();
         let correction = self.correction(resident.white_balance);
         let (plane, spots) = self.spotted(source, &resident)?;
+        let spotted_key = if spots == 0 {
+            StageKey::Source(source)
+        } else {
+            StageKey::Spots(SpotKey {
+                develop: DevelopKey {
+                    source,
+                    white_balance: resident.white_balance,
+                },
+                spots,
+            })
+        };
         if self.params.linear.matrix_is_identity() && self.params.spatial.is_identity() {
-            return Some((plane, correction));
+            return Some((plane, correction, spotted_key));
         }
         let linear_key = LinearKey {
             white_balance: resident.white_balance,
             spots,
             ..self.params.linear_key(source)
+        };
+        let linear_held = if self.params.linear.matrix_is_identity() {
+            spotted_key
+        } else {
+            StageKey::Linear(linear_key)
         };
         let linear = if self.params.linear.matrix_is_identity() {
             plane
@@ -2320,7 +2348,7 @@ impl DevelopView {
             linear
         };
         if self.params.spatial.is_identity() {
-            return Some((linear, correction));
+            return Some((linear, correction, linear_held));
         }
         // Keyed by the white balance the plane was developed under: while a
         // white balance change settles, the filtered plane is drawn with the
@@ -2332,7 +2360,7 @@ impl DevelopView {
         // A mask or detail preview is grey, not colour to correct.
         let correction = correction.filter(|_| self.params.spatial.preview == SpatialPreview::Off);
         if let Some(spatial) = self.gpu.get(&spatial_key) {
-            return Some((spatial.plane.clone(), correction));
+            return Some((spatial.plane.clone(), correction, spatial_key));
         }
         // The kernel is resampled to the plane's level, so every zoom shows
         // the same look; ISO is a fact of the source, which the key names.
@@ -2360,7 +2388,7 @@ impl DevelopView {
         ));
         self.runs.spatial += 1;
         self.keep(spatial_key, &spatial, resident.white_balance);
-        Some((spatial, correction))
+        Some((spatial, correction, spatial_key))
     }
 
     /// Local Texture and Clarity's masks (#198) in the developed frame and
@@ -2664,7 +2692,7 @@ impl DevelopView {
             return Ok(());
         }
         self.film_base_attempted = true;
-        if let Some((plane, correction)) = self.staged(key) {
+        if let Some((plane, correction, _)) = self.staged(key) {
             self.compositor.warm_film_base(
                 &compose,
                 TileDraw {
@@ -3003,6 +3031,14 @@ impl DevelopView {
             }
             let drawn = film_area.unwrap_or(plan.visible_stored);
             for tile in level.tiles_covering(drawn, SAMPLE_REACH) {
+                // A complete frame draws only what is planned and protected.
+                // Other resident tiles (overscan, or 1:2 tiles left under the
+                // visible ones by Fit) would change the film's input whenever
+                // one is evicted and its stage output made again, and a film
+                // job would start over at every compose.
+                if target_complete && !plan.visible.contains(&tile) && !film_tiles.contains(&tile) {
+                    continue;
+                }
                 let key = self.source_key(tile);
                 if !self.gpu.contains(&StageKey::Source(key)) {
                     continue;
@@ -3044,13 +3080,20 @@ impl DevelopView {
             && (!self.params.spatial.has_clarity()
                 || self.has_clarity_base(self.current_white_balance()));
         let mut planes = Vec::with_capacity(layer_count);
+        let mut held = Vec::with_capacity(layer_count);
         self.needed_while_staging = Some(self.needed_stage_outputs());
         for (key, placement) in layers {
-            if let Some((plane, correction)) = self.staged(key) {
+            if let Some((plane, correction, kept_as)) = self.staged(key) {
                 planes.push((plane, placement, correction));
+                held.push(kept_as);
             }
         }
         self.needed_while_staging = None;
+        // A drawn plane the cache did not keep is made again, under a new
+        // id, at the next compose: the film's input would never repeat, so
+        // such a frame is not retained, and a running film job of the same
+        // layout is reused (#513) rather than started over.
+        let all_held = held.iter().all(|key| self.gpu.contains(key));
         if planes.is_empty() {
             return Ok(Err(ComposeOutcome::NotReady));
         }
@@ -3075,7 +3118,7 @@ impl DevelopView {
                 FilmCachePolicy {
                     scope: self.film_scope.id,
                     enabled: self.film_cache_enabled,
-                    retain: film_input_ready && draws.len() == layer_count,
+                    retain: film_input_ready && draws.len() == layer_count && all_held,
                     source_scale: target_level.map_or(0.0, |level| level.scale),
                     moving: self.edit_drag_at(started).is_none()
                         && !self.white_balance_settling(started),
