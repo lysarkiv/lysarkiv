@@ -367,7 +367,8 @@ still has the identity they were computed for.
 **Extractor versions.** `photo_metadata.extractor_version` records which
 version of the indexer's extraction wrote a row. When the indexer's version
 is newer (2 since #87 added the in-camera aspect, 3 since #191 added the
-read-only details), a scan that finds an
+read-only details, 7 since #519 stored the developed size without the
+margins some files keep around the image), a scan that finds an
 indexed photo online queues it again in the background, like a changed
 file, but the photo stays `indexed` and keeps showing its metadata and
 thumbnail until the new result replaces them. A re-read that fails (for
@@ -377,7 +378,7 @@ tried again on a later scan. Offline photos are re-read once they are back.
 **Metadata.** `photo_metadata` holds normalized capture time (camera-local
 `YYYY-MM-DDTHH:MM:SS`, so text order is time order) and UTC offset, make,
 model, lens, ISO, aperture, exposure time as a rational, focal length, EXIF
-orientation, stored dimensions, and the in-camera aspect ratio (RAF
+orientation, the developed dimensions (stored orientation), and the in-camera aspect ratio (RAF
 `RawImageAspectRatio`, in stored orientation; the default crop), with the
 extractor version. Capture time and camera are indexed.
 
