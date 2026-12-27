@@ -60,8 +60,12 @@ into durable crates (production code does not depend on `spikes/`):
   tiles, and the visible tiles keep their level. The overscan prefetch
   around the view is cut to what fits beside them, so it does not evict
   itself and get asked for again forever. If a visible tile is refused all
-  the same, that view is planned within half the budget, on a coarser
-  level that fits. Before this, at 1:1 in a wide 2x window on a 50 MP
+  the same, the next compose of that view plans just below the bytes of
+  the refused plan's visible tiles: one level coarser per compose, however
+  many tiles were refused, so the view settles on the finest level that
+  fits and only uses the plane when no tiled level does. A refusal only
+  counts for the view its plan was made for (a tile refused just after a
+  pan belongs to the view before it), and new edits plan afresh. Before this, at 1:1 in a wide 2x window on a 50 MP
   photo with a film look, the margin was 74 tiles beside 28 visible ones
   (about 526 MB of planes in a 256 MiB cache). A visible tile could then be
   refused twice, was never asked for again, and the badge stayed on Draft
