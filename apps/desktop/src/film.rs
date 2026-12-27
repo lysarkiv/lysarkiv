@@ -1,6 +1,6 @@
 use develop_settings::film::{FilmData, FilmLook, FilmStatus};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{AppWindow, Editor, FilmControlRow, FilmPackRow, FilmState};
 
@@ -198,21 +198,47 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
         tables.iter().map(|item| SharedString::from(&item.sha256)),
     ));
     state.set_table_index(table_index);
-    state.set_controls(model(look.cloned().into_iter().flat_map(|mut look| {
-        CONTROLS.iter().map(move |control| {
-            let (id, min, max) = FilmLook::RANGES[control.range];
-            FilmControlRow {
-                id: id.into(),
-                label: control.label.into(),
-                unit: control.unit.into(),
-                min,
-                max,
-                default_value: control.default,
-                value: *(control.value)(&mut look),
-                adjustable: !control.print || look.paper.is_some(),
-            }
+    let controls: Vec<FilmControlRow> = look
+        .cloned()
+        .into_iter()
+        .flat_map(|mut look| {
+            CONTROLS.iter().map(move |control| {
+                let (id, min, max) = FilmLook::RANGES[control.range];
+                FilmControlRow {
+                    id: id.into(),
+                    label: control.label.into(),
+                    unit: control.unit.into(),
+                    min,
+                    max,
+                    default_value: control.default,
+                    value: *(control.value)(&mut look),
+                    adjustable: !control.print || look.paper.is_some(),
+                }
+            })
         })
-    })));
+        .collect();
+    set_controls(&state, controls);
+}
+
+/// Changes only the rows that differ (#500). A new model would rebuild
+/// every slider after each edit, and the one just used, which has the
+/// keyboard focus, would go and take the keys with it.
+fn set_controls(state: &FilmState<'_>, rows: Vec<FilmControlRow>) {
+    let current = state.get_controls();
+    let Some(vec) = current.as_any().downcast_ref::<VecModel<FilmControlRow>>() else {
+        state.set_controls(model(rows));
+        return;
+    };
+    for (index, row) in rows.iter().enumerate() {
+        if index >= vec.row_count() {
+            vec.push(row.clone());
+        } else if vec.row_data(index).as_ref() != Some(row) {
+            vec.set_row_data(index, row.clone());
+        }
+    }
+    while vec.row_count() > rows.len() {
+        vec.remove(vec.row_count() - 1);
+    }
 }
 
 pub(crate) fn publish(app: &AppWindow, editor: &Editor) {

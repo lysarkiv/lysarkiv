@@ -289,6 +289,10 @@ impl Harness {
     }
 
     pub(super) fn dispatch(&self, event: WindowEvent) {
+        // As the window's own key presses do (src/window_session.rs).
+        if matches!(event, WindowEvent::KeyPressed { .. }) {
+            crate::key_focus::reclaim(&self.app);
+        }
         self.app.window().dispatch_event(event);
     }
 

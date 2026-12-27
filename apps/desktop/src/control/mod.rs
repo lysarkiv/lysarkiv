@@ -693,6 +693,10 @@ impl Host {
                     let Some((_, event)) = events.pop_front() else {
                         break;
                     };
+                    // As the window's own key presses do.
+                    if matches!(event, slint::platform::WindowEvent::KeyPressed { .. }) {
+                        crate::key_focus::reclaim(app);
+                    }
                     app.window().dispatch_event(event);
                     if let Some((delay, _)) = events.front() {
                         *next_at = now + *delay;
