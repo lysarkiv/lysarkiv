@@ -3056,8 +3056,8 @@ fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
     assert_eq!(levels, [level_of(fits)], "after exposure");
     assert_eq!(harness.view.stats().gpu.refused, refused);
 
-    // A spot keeps one more plane per tile: planned afresh, refused again,
-    // and settled on a tiled level.
+    // A spot keeps one more plane per tile: planned afresh from 1:1,
+    // refused again, and stepped down one level at a time.
     let spot = image_domain::Spot {
         mode: image_domain::SpotMode::Heal,
         x: 0.5,
@@ -3073,9 +3073,32 @@ fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
         EditParameters::with_process(process, ExposureEv::new(0.5).unwrap())
             .with_spots(image_domain::Spots::new(&[spot]).unwrap()),
     );
-    let (frame, _) = settled_levels(&mut harness, "after a spot");
-    assert!(matches!(frame.report.target, LevelKey::Developed(_)));
+    let (frame, levels) = settled_levels(&mut harness, "after a spot");
+    assert_eq!(levels.first(), Some(&0), "after a spot: {levels:?}");
+    assert!(
+        levels.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "after a spot: levels {levels:?}"
+    );
     assert!(harness.view.stats().gpu.refused > refused);
+    // With the spot, 1:2 only just fits beside the fit plane and its own
+    // spot and spatial outputs: it fits until the tile under the spot has
+    // its spot output made too. So the view settles on 1:2 or on the
+    // plane, whichever fitted as its tiles arrived; a right budget, which
+    // counts that output, plans the plane. It is never coarser than that.
+    harness.view.set_planning_budget(None);
+    let right = harness.settle().report.target;
+    let scale = |key: LevelKey| {
+        harness
+            .view
+            .opened()
+            .and_then(|opened| opened.pyramid.level(key))
+            .map_or(0.0, |level| level.scale)
+    };
+    assert!(
+        scale(frame.report.target) >= scale(right),
+        "after a spot: settled on {:?}, a right budget plans {right:?}",
+        frame.report.target
+    );
     harness.view.shutdown();
 }
 
