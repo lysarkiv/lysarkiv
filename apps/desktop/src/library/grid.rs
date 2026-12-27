@@ -85,6 +85,29 @@ impl GridLayout {
         (first_row * self.columns).min(count)..(last_row * self.columns).min(count)
     }
 
+    /// Photo indices just past [`Self::visible_range`] in the direction of
+    /// scrolling: one screen of rows, so their thumbnails can be made before
+    /// they come into view (#518).
+    pub fn ahead_range(
+        &self,
+        scroll_y: f32,
+        viewport_height: f32,
+        count: usize,
+        overscan: usize,
+        upward: bool,
+    ) -> Range<usize> {
+        let shown = self.visible_range(scroll_y, viewport_height, count, overscan);
+        if shown.is_empty() {
+            return 0..0;
+        }
+        let page = self.rows_per_page(viewport_height) * self.columns;
+        if upward {
+            shown.start.saturating_sub(page)..shown.start
+        } else {
+            shown.end..(shown.end + page).min(count)
+        }
+    }
+
     /// How many tile slots the grid needs at most for this viewport, so the
     /// tile model only changes length on resize.
     pub fn slot_count(&self, viewport_height: f32, overscan: usize) -> usize {
@@ -180,6 +203,27 @@ mod tests {
         assert!(range.len() <= layout.slot_count(2.0 * pitch, 1));
         // Nothing to show.
         assert_eq!(layout.visible_range(0.0, 500.0, 0, 1), 0..0);
+    }
+
+    #[test]
+    fn the_rows_ahead_follow_the_scroll_direction() {
+        let layout = four_columns();
+        let pitch = layout.row_pitch();
+        let count = 1_000;
+        // Rows 10 and 11 in view, one overscan row each side: 36..52.
+        let scroll = GAP + 10.0 * pitch;
+        let viewport = 2.0 * pitch;
+        assert_eq!(
+            layout.ahead_range(scroll, viewport, count, 1, false),
+            52..60
+        );
+        assert_eq!(layout.ahead_range(scroll, viewport, count, 1, true), 28..36);
+        // Nothing past either end.
+        assert_eq!(layout.ahead_range(0.0, viewport, count, 1, true), 0..0);
+        let end = layout.content_height(count) - viewport;
+        let ahead = layout.ahead_range(end, viewport, count, 1, false);
+        assert!(ahead.is_empty(), "{ahead:?}");
+        assert_eq!(layout.ahead_range(0.0, viewport, 0, 1, false), 0..0);
     }
 
     #[test]

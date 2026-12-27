@@ -446,6 +446,9 @@ pub struct LibraryController {
     layout: GridLayout,
     viewport: (f32, f32),
     scroll: f32,
+    /// Whether the grid last scrolled up, so thumbnails are made ahead of
+    /// it in that direction.
+    scrolling_up: bool,
     tiles: Rc<VecModel<LibraryTile>>,
     strip: StripLayout,
     strip_tiles: Rc<VecModel<FilmstripTile>>,
@@ -691,6 +694,7 @@ impl LibraryController {
             layout: GridLayout::for_width(0.0),
             viewport: (0.0, 0.0),
             scroll: 0.0,
+            scrolling_up: false,
             tiles,
             strip: StripLayout::default(),
             strip_tiles,
@@ -850,6 +854,7 @@ impl LibraryController {
             self.selection.clear();
             self.anchor = None;
             self.scroll = 0.0;
+            self.scrolling_up = false;
             self.strip.scroll = 0.0;
         }
         let source = Source::Folder(folder.clone());
@@ -1707,6 +1712,7 @@ impl LibraryController {
             }
         }
         if (scroll - self.scroll).abs() > 0.25 {
+            self.scrolling_up = scroll < self.scroll;
             self.scroll = scroll;
         }
         self.scroll_to_resumed_top();
@@ -1721,9 +1727,13 @@ impl LibraryController {
     }
 
     fn set_scroll(&mut self, scroll: f32) {
-        self.scroll = self
+        let scroll = self
             .layout
             .clamp_scroll(scroll, self.viewport.1, self.grid.len());
+        if scroll != self.scroll {
+            self.scrolling_up = scroll < self.scroll;
+        }
+        self.scroll = scroll;
         if let Some(app) = self.app.upgrade() {
             app.global::<LibraryState>().set_viewport_y(-self.scroll);
         }
@@ -3471,6 +3481,7 @@ impl LibraryController {
         self.looks.visible.clear();
         let grid_slots = self.update_grid_tiles(&mut wanted, &mut pending);
         let strip_slots = self.update_strip_tiles(&mut wanted, &mut pending);
+        self.note_offline_ahead(&mut pending);
         self.cache_removal_thumbnails(&mut wanted);
         self.looks.images.grow_to((grid_slots + strip_slots) * 3);
         if let Some(loader) = &self.loader {
@@ -3561,6 +3572,12 @@ impl LibraryController {
         false
     }
 
+    /// The photos whose thumbnails were last asked for first, in order: the
+    /// ones on screen, then the offline ones just ahead of the grid.
+    pub fn prioritized_photos(&self) -> &[PhotoId] {
+        &self.prioritized
+    }
+
     /// Long background work and how far it is, for the window's header, so
     /// the user can see what keeps the computer busy (#518). Empty when
     /// there is none.
@@ -3615,6 +3632,34 @@ impl LibraryController {
         self.lightroom_thumbnails
             .as_ref()
             .map(LightroomThumbnails::progress)
+    }
+
+    /// Adds the offline photos one screen ahead of the grid, in the
+    /// direction it scrolls, after the ones on screen: their thumbnails
+    /// from Lightroom's previews are made before they come into view (#518).
+    /// Online photos wait for the indexer as before.
+    fn note_offline_ahead(&self, pending: &mut Vec<PhotoId>) {
+        if self.viewport.1 <= 0.0 {
+            return;
+        }
+        let ahead = self.layout.ahead_range(
+            self.scroll,
+            self.viewport.1,
+            self.grid.len(),
+            OVERSCAN_ROWS,
+            self.scrolling_up,
+        );
+        let ahead: Vec<usize> = if self.scrolling_up {
+            ahead.rev().collect()
+        } else {
+            ahead.collect()
+        };
+        for index in ahead {
+            let photo = &self.rows[self.grid[index]];
+            if photo.availability == Availability::Offline {
+                note_pending(photo, pending);
+            }
+        }
     }
 
     fn update_grid_tiles(

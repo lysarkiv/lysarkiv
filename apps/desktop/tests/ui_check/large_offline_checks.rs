@@ -408,3 +408,75 @@ fn the_header_says_thumbnails_are_being_made_until_they_are_done() {
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// While the grid scrolls, the offline photos one screen ahead of it get
+/// their thumbnails from Lightroom's previews right after the ones on
+/// screen, nearest first, in whichever direction it scrolls.
+#[test]
+fn thumbnails_are_made_a_little_ahead_of_scrolling() {
+    let (mut ui, library, installed, fixture, workspace) = imported("ahead", 1_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    pump(&mut ui, &library, "the folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    // What was asked for, as grid positions, and the tiles on screen.
+    let asked = |ui: &Harness| {
+        let library = library.borrow();
+        let photos = library.photos();
+        let order: Vec<usize> = library
+            .prioritized_photos()
+            .iter()
+            .map(|id| {
+                photos
+                    .iter()
+                    .position(|photo| photo.id == *id)
+                    .expect("in the grid")
+            })
+            .collect();
+        let tiles = ui.app.global::<crate::LibraryState>().get_tiles();
+        let shown: Vec<usize> = slint::Model::iter(&tiles)
+            .filter(|tile| tile.shown)
+            .map(|tile| tile.index as usize)
+            .collect();
+        let first = *shown.iter().min().expect("tiles");
+        let last = *shown.iter().max().expect("tiles");
+        (order, first..=last, shown.len())
+    };
+    library.borrow_mut().viewport_changed(1_120.0, 700.0, 0.0);
+    library
+        .borrow_mut()
+        .viewport_changed(1_120.0, 700.0, 4_000.0);
+    ui.render();
+    let (order, shown, count) = asked(&ui);
+    let ahead = order.iter().position(|index| !shown.contains(index));
+    let ahead = ahead.expect("photos ahead");
+    assert!(order[..ahead].iter().all(|index| shown.contains(index)));
+    assert!(
+        order[ahead..].iter().all(|index| index > shown.end()),
+        "{order:?}"
+    );
+    assert!(order[ahead..].windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(order.len() - ahead <= count, "a screen at most: {order:?}");
+
+    library
+        .borrow_mut()
+        .viewport_changed(1_120.0, 700.0, 2_000.0);
+    ui.render();
+    let (order, shown, count) = asked(&ui);
+    let ahead = order.iter().position(|index| !shown.contains(index));
+    let ahead = ahead.expect("photos ahead");
+    assert!(order[..ahead].iter().all(|index| shown.contains(index)));
+    assert!(
+        order[ahead..].iter().all(|index| index < shown.start()),
+        "{order:?}"
+    );
+    assert!(order[ahead..].windows(2).all(|pair| pair[0] > pair[1]));
+    assert!(order.len() - ahead <= count, "a screen at most: {order:?}");
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
