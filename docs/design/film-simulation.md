@@ -548,7 +548,7 @@ flowchart LR
 - Filtration is the enlarger's Y and M shift from the neutral filter, in
   Kodak CC units.
 - The credit line names the stock's, paper's and table's sources.
-- Missing data: "Portra 400 (pack 'Negs stocks' 0.22.1) is not installed",
+- Missing data: "Portra 400 (pack 'Negs stocks' 0.23.0-1df3b85) is not installed",
   settings kept, photo rendered without the film stage.
 
 ## 9. Speed
@@ -633,7 +633,7 @@ pairs, and our three photos:
 repository (like `raw-samples` in #402) or elsewhere:
 
 ```
-negs-stocks-0.22.1/
+negs-stocks-0.23.0-1df3b85/
   pack.toml                 format = 1, name, version, model = "spektrafilm-28bf883"
   profiles/*.json           spektrafilm profile format
   presets/couplers.toml     per-stock DIR coupler values
@@ -672,9 +672,10 @@ repository's README (`lysarkiv/film-profiles`). In short:
 - A reader refuses a file that is not in `SOURCES.toml` or whose SHA-256
   differs.
 - Three packs so far: the starter pack (7.3 MB; 3.2 MB zipped),
-  spektrafilm's 31 profiles, and Negs 0.22.1's 90. Re-solving the starter
-  filters for Arctic moved them by at most 1.02 CC (Ektar 100 on Portra
-  Endura) and prints mid-grey with a\* and b\* at 0.00.
+  spektrafilm's 31 profiles, and the 90 that Negs ships (commit 1df3b85,
+  after 0.23.0). Re-solving the starter filters for Arctic moved them by
+  at most 1.02 CC (Ektar 100 on Portra Endura) and prints mid-grey with
+  a\* and b\* at 0.00.
 
 **Add from file.** Any spektrafilm profile (`.json`) or table (`.npy` and
 `.toml`) that people download themselves, like adding a LUT; also the way
