@@ -1,12 +1,12 @@
 # Design proposal: folders, volumes, offline originals and relinking (#227)
 
-**Status:** approved after Thomas's review on 2026-11-22 and 2026-11-23.
+**Status:** approved after review on 2026-11-22 and 2026-11-23.
 Steps 1 (Volumes, #232) to 5 (Lightroom roots and offline import) are
 implemented; see
 [technical-direction.md](../tech/folders-and-the-library-sidebar.md#folders-and-the-library-sidebar-227-step-2)
 for what step 2 deferred (Volume Info…, Remove from Archive…, Find Missing
 Folder…, the rows' ⋯ button and the sidebar's filter field) and its
-measurements. He took every recommended answer except
+measurements. Every recommended answer was taken except
 offline previews, which became a per-volume policy (see
 [Previews for offline photos](#previews-for-offline-photos)); its
 defaults, and the durable thumbnails, are **trial defaults** to revisit
@@ -16,10 +16,10 @@ The Library sidebar described here is shared with
 [Collections and the keyword hierarchy](collections-and-keywords.md)
 (#228), which adds its Collections and Keywords sections.
 
-Thomas, on #227: "Adding a 'folder' view would be nice too. And I for
+From #227: "Adding a 'folder' view would be nice too. And I for
 example, in my LR catalogue, have photos on disk and on my NAS (via SMB
 mount) too. Similarly it could be nice to have decent support for e.g. the
-NAS being offline/unavailable." His way of moving photos is: rsync a
+NAS being offline/unavailable." The workflow behind it: rsync a
 folder (or a selection) to the NAS, move the local copy to the Trash, and
 then point the catalogue at the new place.
 
@@ -105,33 +105,33 @@ archives (both remain the policy in
 
 ## User stories
 
-- *The folder tree.* Thomas opens the app. The sidebar lists "This Mac"
-  with his Pictures folders, "Samsung T7" with an archive, and "photo on
-  nas" with fifteen years of shoots. He clicks 2024 ▸ Rome and sees its
+- *The folder tree.* You open the app. The sidebar lists "This Mac"
+  with your Pictures folders, "Samsung T7" with an archive, and "photo on
+  nas" with fifteen years of shoots. You click 2024 ▸ Rome and see its
   photos, including those in subfolders.
-- *The NAS is off.* He is on the train. "photo on nas" is greyed with an
-  offline badge. He still browses his picks from 2019 at full-window size
+- *The NAS is off.* You are on the train. "photo on nas" is greyed with an
+  offline badge. You still browse your picks from 2019 at full-window size
   from their offline previews (the rest show their thumbnails, marked
-  "thumbnail only"), gives five photos a red label and adds keywords. Develop says
+  "thumbnail only"), give five photos a red label and add keywords. Develop says
   the original is needed to edit. Exporting 2019 says "40 photos skipped:
   the original is offline (photo on nas)". At home, the share mounts and
   everything is online again without a rescan of the whole share.
-- *rsync, trash, relink.* He rsyncs `~/Pictures/2024/Rome` to the share and
-  moves the local folder to the Trash. Next time he opens the app, Rome
+- *rsync, trash, relink.* You rsync `~/Pictures/2024/Rome` to the share and
+  move the local folder to the Trash. Next time you open the app, Rome
   under This Mac shows "412 missing", and a banner on it says "Moved to
-  photo on nas ▸ 2024 ▸ Rome? Review…". He reviews: 412 of 412 match by
-  name, size, content fingerprint and capture time. He clicks Relink. Rome
+  photo on nas ▸ 2024 ▸ Rome? Review…". You review: 412 of 412 match by
+  name, size, content fingerprint and capture time. You click Relink. Rome
   now lives under the NAS with its edits, picks and keywords, and its
   thumbnails did not need to be rebuilt.
-- *Locating by hand.* The share was not registered, or he renamed the
-  folder on the way. He right-clicks the missing folder, chooses Find
-  Missing Folder…, picks the new folder, sees the same review, and
-  relinks.
+- *Locating by hand.* The share was not registered, or you renamed the
+  folder on the way. You right-click the missing folder, choose Find
+  Missing Folder…, pick the new folder, see the same review, and
+  relink.
 - *A different mount name.* The share mounts as `/Volumes/photo-1` because
   something else took `/Volumes/photo`. The archive recognises the share
   by its URL and uses the new path; the other volume is not mistaken for
   it.
-- *Lightroom.* He imports his Lightroom catalog while the NAS is off. The
+- *Lightroom.* You import your Lightroom catalog while the NAS is off. The
   dry run says "photo on nas: not connected; 48,772 photos will be
   imported as offline". After the import, their thumbnails come from
   Lightroom's previews.
@@ -273,7 +273,7 @@ Archive…** (see [Removing photos from the archive](#removing-photos-from-the-a
 
 Under each volume, the **registered folders** (today's library roots) are
 the top level, shown by their path on the volume ("Pictures",
-"Archive 2019", or "Users/tk/Pictures" in the hover hint). Below them, the
+"Archive 2019", or "Users/someone/Pictures" in the hover hint). Below them, the
 tree holds every folder with photos, and the folders between them.
 Folders without supported photos anywhere below are not shown.
 
@@ -313,7 +313,7 @@ how to recognise that volume independently of where macOS mounts it.
 | Internal or external disk (APFS, HFS+) | The file system's volume UUID (`NSURLVolumeUUIDStringKey`) | Content probe | A reformatted disk gets a new UUID; the content probe and one question cover it |
 | FAT or exFAT card or disk | The UUID macOS derives from the volume serial number | Content probe, then name and size | Cards are often reformatted; photos on cards are usually imported elsewhere first |
 | SMB share | The **share URL**, normalised: `smb://host/share` with the user name and the default port removed, the host in lower case, the share name compared without case (SMB share names are case-insensitive) | Content probe, then a recorded alias (another host name for the same share) | Read from `NSURLVolumeURLForRemountingKey`, or from `statfs`'s mounted-from field (`//user@host/share`) |
-| Other network file systems (AFP, NFS) | The remount URL | Content probe | Not expected for Thomas; handled the same way |
+| Other network file systems (AFP, NFS) | The remount URL | Content probe | Not expected; handled the same way |
 
 **The mount path is not the identity.** It is only where the volume's
 folders currently start (`/Volumes/photo`). When the same share mounts at
@@ -337,7 +337,7 @@ they do, the app asks once:
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
-│ Is "photo on 192.168.1.20" the same as "photo on nas"?       │
+│ Is "photo on 192.0.2.20" the same as "photo on nas"?         │
 │                                                              │
 │ 8 of 8 sampled photos are there with the same size and       │
 │ content. 47,772 photos in this archive are on "photo on nas".│
@@ -576,7 +576,7 @@ offers "Keep the older photo's work" or "Leave both".
 
 ### Detecting moves automatically
 
-Thomas's workflow should not need Find Missing Folder at all when the
+The rsync workflow should not need Find Missing Folder at all when the
 destination is registered (for example, the whole share is a registered
 folder). Two events can reveal a move, in either order:
 
@@ -606,20 +606,20 @@ flowchart TD
   duplicates, not a move: nothing is proposed. Finding duplicates is a
   separate, later feature.
 
-### Thomas's workflow, step by step
+### The rsync workflow, step by step
 
-| He does | The app does |
+| You do | The app does |
 |---|---|
 | rsync `~/Pictures/2024/Rome` (or a selection) to the share | Nothing yet; if the share's folder is registered and shown, its next scan registers the new files as new photos |
-| Moves the local folder (or files) to the Trash | The next scan of `~/Pictures/2024` (when he shows it, or when a later FSEvents step notices) marks the files missing |
-| Opens the app | Matching name, size, fingerprint and capture time; one proposal "Rome moved to photo on nas ▸ 2024 ▸ Rome" |
-| Clicks Review…, then Relink 412 | One transaction; Rome is now under the NAS with all its work; the duplicate new rows are merged away |
-| (Or, if the share's folder is not registered) Find Missing Folder… → picks the NAS folder | The same plan and relink, and the NAS folder becomes registered |
+| Move the local folder (or files) to the Trash | The next scan of `~/Pictures/2024` (when you show it, or when a later FSEvents step notices) marks the files missing |
+| Open the app | Matching name, size, fingerprint and capture time; one proposal "Rome moved to photo on nas ▸ 2024 ▸ Rome" |
+| Click Review…, then Relink 412 | One transaction; Rome is now under the NAS with all its work; the duplicate new rows are merged away |
+| (Or, if the share's folder is not registered) Find Missing Folder… → pick the NAS folder | The same plan and relink, and the NAS folder becomes registered |
 
 ### Removing photos from the archive
 
 Nothing removes a photo from the archive automatically, whether it is
-offline or missing. Photos that Thomas deleted on purpose can be removed
+offline or missing. Photos that you deleted on purpose can be removed
 explicitly: **Remove from Archive…** on a photo selection, a folder, a
 volume, or on Missing Photos. It never touches files. The confirmation
 says what is lost ("412 photos with develop settings on 37, keywords on
@@ -666,7 +666,7 @@ archive's photos, and skips images found nowhere as missing. With volumes:
   unknown kind named after the `/Volumes/<name>` component. Lightroom's
   root folder table records an absolute path and a display name; no
   volume identifier was found in the columns studied so far. Step 5
-  re-checked a copy of Thomas's Lightroom catalog (read-only, by SQLite
+  re-checked a copy of a real Lightroom catalog (read-only, by SQLite
   introspection) and found none. `AgLibraryRootFolder` has only ids,
   `absolutePath`, `name` and `relativePathFromCatalog`. The
   `AgLibrary_volumeInfo` entry of `Adobe_variablesTable` has a name,
@@ -871,7 +871,7 @@ one. With many registered folders on several volumes it becomes a
 | Concern | Rule |
 |---|---|
 | UI thread | No file-system call on a registered volume, ever. Today Open Folder canonicalises the chosen path on the UI thread (`library/mod.rs`); that moves to the volume monitor's thread. The grid, sidebar, filter and counts read only the archive and the local cache |
-| Directory listing | On macOS, list with `getattrlistbulk`, which returns names, types, sizes and times for many entries per call, instead of a `stat` per file. Over SMB this turns a round trip per file into a round trip per batch. To be measured against `read_dir` + `metadata` on Thomas's share in step 2 |
+| Directory listing | On macOS, list with `getattrlistbulk`, which returns names, types, sizes and times for many entries per call, instead of a `stat` per file. Over SMB this turns a round trip per file into a round trip per batch. To be measured against `read_dir` + `metadata` on a real NAS share in step 2 |
 | Unchanged files | Cost one listing entry (size, modification time and change token compared in the archive), as today's one `stat` |
 | New files | Read only what indexing needs: the fingerprint's two 64 KiB reads, the metadata and the embedded preview |
 | Timeouts | Every volume read runs with a deadline on a per-volume I/O thread; a missed deadline makes the volume unresponsive and pauses its work, rather than hanging a worker indefinitely |
@@ -879,8 +879,8 @@ one. With many registered folders on several volumes it becomes a
 
 ### Budgets
 
-Targets for the implementation steps to measure, on Thomas's machines and
-share (and on a synthetic archive of 100,000 photos in 5,000 folders):
+Targets for the implementation steps to measure, on the test machines and
+a NAS share (and on a synthetic archive of 100,000 photos in 5,000 folders):
 
 | Operation | Budget |
 |---|---|
@@ -901,17 +901,17 @@ Today the cache holds 512 px thumbnails (embedded and developed) in
 Survey and Develop read the original (the stand-in is the RAW's embedded
 preview, read from the file, bounded to 2048 px). Offline browsing needs
 images that do not depend on the original, kept where the system will not
-throw them away. Thomas has more than 100,000 photos on the NAS (2.8 TB
+throw them away. The test NAS holds more than 100,000 photos (2.8 TB
 with some videos), so which photos get a large preview, and when, is a
 **setting per volume, with overrides per folder and per collection**
 (decision 2).
 
-The defaults below are a **trial** (decisions 13 to 18): Thomas would like
-previews for every photo, but is not yet sure the disk and the background
-work are worth it, so the first version starts small and makes changing
+The defaults below are a **trial** (decisions 13 to 18): previews for
+every photo would be nice, but it is not yet clear that the disk and the
+background work are worth it, so the first version starts small and makes changing
 course cheap. The [cost table](#cost-for-100000-photos-on-the-nas) is
 what that decision rests on, so Offline Previews… shows the same figures,
-for his own volumes, beside each choice; and
+for your own volumes, beside each choice; and
 [Changing the policy](#changing-the-policy) explains why switching a
 volume to *All*, or back, loses nothing.
 
@@ -996,7 +996,7 @@ and which are pinned, and a background pass brings the store in line.
   *All* halfway through stops making previews and leaves the ones made as
   unpinned.
 
-So Thomas can try *All* on the NAS for a month and go back to *Selected*
+So you can try *All* on the NAS for a month and go back to *Selected*
 without losing anything but the disk space it used, and the space comes
 back on its own.
 
@@ -1005,7 +1005,7 @@ back on its own.
 A photo with develop settings gets its offline
 preview from a render, not from the embedded preview, so that offline it
 looks as edited. Rendering needs the whole RAW (20 to 50 MB a file on
-Thomas's cameras), so it is done only for photos that have settings,
+the test cameras), so it is done only for photos that have settings,
 under the same policy: when viewed (the render is already on screen),
 or in the background for pinned ones. Changing settings online marks the
 preview stale and re-renders it in the background; changing them offline
@@ -1015,7 +1015,7 @@ is back.
 ### Cost for 100,000 photos on the NAS
 
 Estimates from the measurements above, for the step to confirm on
-Thomas's share: an embedded preview read of about 1.5 MB per photo, a
+a real NAS share: an embedded preview read of about 1.5 MB per photo, a
 RAW of about 40 MB, gigabit Ethernet at about 100 MB/s, Wi-Fi at about
 25 MB/s. "Network" is what is read from the NAS beyond what indexing
 reads anyway.
@@ -1032,18 +1032,18 @@ reads anyway.
 The surprise is that time is not the problem: the embedded previews are
 small, so even *All* is a background job of under an hour on Ethernet.
 **Disk** is the cost: about 85 GB for *All* against about 13 GB plus the
-viewed budget for the trial default. Thomas leans towards *All*; the trial
-default pins only what he has picked and keeps what he looks at within a
-budget, and switching is [cheap either way](#changing-the-policy). The numbers above use
-the encoder's quality 85; the step measures the real sizes on his photos
-and reports them in Offline Previews….
+viewed budget for the trial default. The owner leans towards *All*; the
+trial default pins only what you have picked and keeps what you look at
+within a budget, and switching is [cheap either way](#changing-the-policy).
+The numbers above use the encoder's quality 85; the step measures the
+real sizes on your photos and reports them in Offline Previews….
 
 *Measured in step 3* on a disk image standing in for the share (30
 Fujifilm RAFs, a heavily loaded laptop): 0.55 MB per embedded preview and
 0.6 MB per developed one, so *All* is nearer 55 GB than 80 GB per
 100,000 photos. Time is bound by the CPU rather than the network at the
 pass's low priority: 0.15 to 0.6 s per embedded preview (resizing and
-encoding dominate) and 2.75 s per developed one. Thomas's share:
+encoding dominate) and 2.75 s per developed one. On a real share:
 `cargo run --release -p library-index --example offline_previews --
 /Volumes/photo/<folder> [--edited N]`.
 
@@ -1068,8 +1068,8 @@ proxy of the video itself (decision 17).
 | Nothing (an offline import without Lightroom previews) | A grey tile with the file name, ⦸ ◌ | "No preview, original offline" | The same |
 
 The filter bar's availability menu gains **Available offline** and
-**Thumbnail only**, so Thomas can see what he can look at on the train
-before he leaves, and Offline Previews… shows per volume "61,200 of
+**Thumbnail only**, so you can see what you can look at on the train
+before you leave, and Offline Previews… shows per volume "61,200 of
 100,412 photos with an offline preview (49 GB)".
 
 ### Where it is stored
@@ -1227,12 +1227,12 @@ Back….
 
 ## Clean room
 
-Behaviour is described in our own words from Thomas's issue and general
+Behaviour is described in our own words from the issue and general
 knowledge of macOS and of photo organisers; no code, text or assets from
 other applications. Lightroom's catalog is read as data, read-only and
 immutable, as #212 does. What is still unknown about it (whether its root
 folder records carry a volume identifier) is learnt by inspecting the
-schema and rows of a **copy** of Thomas's Lightroom catalog with SQLite, never the
+schema and rows of a **copy** of a real Lightroom catalog with SQLite, never the
 original, and only the facts needed to map data are written down.
 
 ## Testing
@@ -1303,9 +1303,9 @@ flowchart LR
 |---|---|---|
 | 1. Volumes | `volumes` table and library v7 (folders and photos rebuilt, derived paths, offline vs missing); the volume monitor (`NSWorkspace` notifications, no-wait `getmntinfo` poll, wake, probes with deadlines); identity binding and the content-probe question; no-access handling; Open Folder's canonicalisation off the UI thread; `library.volume.*`; `ui.inspect` `volumes` | Unplugging the NAS greys its photos without writing a row; remounting under another name just works; a trashed photo says *missing*, not offline |
 | 2. Sidebar and Folders | The Library sidebar shell (ARCHIVE and FOLDERS; COLLECTIONS and KEYWORDS arrive with #228), the tree, counts, sources and the header label, Library ▸ Include Subfolders, Tab, Add Folder to Archive…, the Library menu, nested registered folders; the scan scheduler (per-volume walks, scopes, background sync on mount); `getattrlistbulk` listing and the SMB measurement; `library.source`, `library.folder.*`, `library.sidebar` | Every registered folder, grouped by volume, one click away |
-| 3. Offline previews | The durable store (all thumbnails of network and external photos, and offline previews); the `preview` kind (2048 px, embedded and developed); the per-volume policy and rules, the budget with least-recently-shown eviction and the low-disk guard, the background pass, Offline Previews…, Available Offline and Not Offline on folders (and on collections once #228 has them), `library.previews.*`; stand-ins from the store; the Loupe, Compare and Survey offline with the "thumbnail only" and "Lightroom preview" cases; the availability filter's new choices; Develop's read-only notice with Connect; the export dialog's skip report; ↻ badges for settings applied offline; measured sizes and times on Thomas's share | Browsing his picks on the train at full size, and every other photo as a thumbnail that says so |
+| 3. Offline previews | The durable store (all thumbnails of network and external photos, and offline previews); the `preview` kind (2048 px, embedded and developed); the per-volume policy and rules, the budget with least-recently-shown eviction and the low-disk guard, the background pass, Offline Previews…, Available Offline and Not Offline on folders (and on collections once #228 has them), `library.previews.*`; stand-ins from the store; the Loupe, Compare and Survey offline with the "thumbnail only" and "Lightroom preview" cases; the availability filter's new choices; Develop's read-only notice with Connect; the export dialog's skip report; ↻ badges for settings applied offline; measured sizes and times on a real NAS share | Browsing your picks on the train at full size, and every other photo as a thumbnail that says so |
 | 4. Missing and relinking | Find Missing Folder… and Locate…, the relink plan and sheet, merging duplicates, `move_candidates` and the banner, Missing Photos, Remove from Archive…, undo steps | rsync, trash, one click |
-| 5. Lightroom roots and offline import | Roots as registered folders on volumes, the dry run's "not connected" roots, offline rows, thumbnails from Lightroom's previews, re-checking a Lightroom catalog copy for volume ids (none found) | His Lightroom tree, NAS included, while the NAS is off |
+| 5. Lightroom roots and offline import | Roots as registered folders on volumes, the dry run's "not connected" roots, offline rows, thumbnails from Lightroom's previews, re-checking a Lightroom catalog copy for volume ids (none found) | Your Lightroom tree, NAS included, while the NAS is off |
 | Later | Move to… with its journal; FSEvents catch-up for local volumes; offline editing from stored proxies; choosing several folders as one source; duplicates | Each its own issue |
 
 Steps 1 to 5 have landed; only *Later* remains, each part as its own
@@ -1317,13 +1317,13 @@ joins it later.
 
 ## Decisions
 
-Thomas reviewed the first draft on 2026-11-22. He took the recommended
-answer to every question except 2 (offline previews), which he
+The first draft was reviewed on 2026-11-22. The recommended answer was
+taken for every question except 2 (offline previews), which was
 redirected: with more than 100,000 photos on the NAS (2.8 TB including
 some videos), rendering a large preview for every one at index time is
-too much up front, so it became a setting. On 2026-11-23 he answered the
-follow-up questions 13 to 18 that the redirection raised, all as **trial
-defaults** to revisit after real use; nothing in them is hard to change
+too much up front, so it became a setting. On 2026-11-23 the follow-up
+questions 13 to 18 that the redirection raised were answered, all as
+**trial defaults** to revisit after real use; nothing in them is hard to change
 later (see [Changing the policy](#changing-the-policy) and
 [Where it is stored](#where-it-is-stored)).
 
@@ -1331,7 +1331,7 @@ later (see [Changing the policy](#changing-the-policy) and
    offline preview (or the thumbnail) with an explanation and Connect.
    The Library can still paste, sync and apply presets to offline photos.
    Editable offline proxies are a later, opt-in step.
-2. **Previews for offline browsing.** *Thomas:* not all 100,000+ at index
+2. **Previews for offline browsing.** *Answer:* not all 100,000+ at index
    time; a setting for when and what to render, from "all" through "as
    shown" to something in between. *Now:* a **preview policy per network
    or external volume** (None, As viewed, Selected, All), rules for
@@ -1348,7 +1348,7 @@ later (see [Changing the policy](#changing-the-policy) and
    prove always right.
 4. **Syncing a volume when it comes online.** *Decided:* all its
    registered folders, in the background at low priority, interrupted by
-   anything Thomas does, with a spinner on the volume. For 100,000 photos
+   anything you do, with a spinner on the volume. For 100,000 photos
    in a few thousand folders this is a listing of the share (minutes over
    SMB, measured in step 2), not a re-read of the files.
 5. **Folders include subfolders.** *Decided:* yes, with counts that
@@ -1367,12 +1367,12 @@ later (see [Changing the policy](#changing-the-policy) and
 10. **Move to….** *Decided:* a later step, after relinking.
 11. **Lightroom photos on an offline share.** *Decided:* import them as
     offline, with thumbnails and references from Lightroom's previews.
-12. **Thomas's setup.** *Confirmed:* the share is mounted by Finder
+12. **The test setup.** *Confirmed:* the share is mounted by Finder
     (`smb://…`), reached over gigabit Ethernet at home, and Lightroom's
     root folders on it start with `/Volumes/<share>`. It holds more than
     100,000 photos (2.8 TB including some videos). Step 2 measures listing
     and reading on the share before choosing the per-volume limits.
-13. **The default preview policy for network volumes.** *Thomas:* "I
+13. **The default preview policy for network volumes.** *Answer:* "I
     think I'd like to keep previews for all. But I'm still not sure we
     should render/retain/background pass for [all]. Can we try with this
     and then change if needed?" *Decided, provisionally:* *Selected* with
@@ -1381,14 +1381,14 @@ later (see [Changing the policy](#changing-the-policy) and
     when less than 10 GB of the disk is free. For 100,000 NAS photos with
     one in ten picked, that is about 5 GB of thumbnails, 8 GB of pinned
     previews and up to 20 GB of viewed ones, and a one-off background read
-    of about 15 GB (3 minutes on Ethernet). He leans towards *All* (about
+    of about 15 GB (3 minutes on Ethernet). The owner leans towards *All* (about
     80 GB of previews, a 25-minute pass on Ethernet), so the
     [cost table](#cost-for-100000-photos-on-the-nas) stays prominent here
     and in Offline Previews…, and switching a volume to *All* or back is
     one click that loses nothing: the background pass catches up or the
     eviction pass trims ([Changing the policy](#changing-the-policy)).
     To revisit after a few weeks of real use, with the measured sizes.
-14. **Durable thumbnails.** *Thomas:* "Not sure about this either, but
+14. **Durable thumbnails.** *Answer:* "Not sure about this either, but
     let's try it." *Decided, provisionally:* the 512 px thumbnail of
     every photo on a network or external volume is kept in the durable
     store, outside `~/Library/Caches`, whatever the policy (about 5 GB per

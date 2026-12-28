@@ -594,7 +594,7 @@ mod tests {
             .collect()
     }
 
-    fn preset_249() -> ColourMixer {
+    fn moderate_mixer() -> ColourMixer {
         ColourMixer {
             hue: [8.0, -3.0, -6.0, 4.0, 0.0, 10.0, -12.0, 6.0],
             saturation: [-8.0, 4.0, 0.0, -12.0, 6.0, 0.0, 10.0, -20.0],
@@ -722,9 +722,9 @@ mod tests {
     }
 
     #[test]
-    fn a_hue_ramp_stays_continuous_under_the_249_preset_and_extremes() {
+    fn a_hue_ramp_stays_continuous_under_a_moderate_mixer_and_extremes() {
         let mixers = [
-            preset_249(),
+            moderate_mixer(),
             ColourMixer {
                 hue: [100.0, -100.0, 100.0, -100.0, 100.0, -100.0, 100.0, -100.0],
                 saturation: [100.0, -100.0, 100.0, -100.0, 100.0, -100.0, 100.0, -100.0],
@@ -894,7 +894,7 @@ mod tests {
 
     #[test]
     fn black_white_turns_the_mixer_off() {
-        let mixer = preset_249();
+        let mixer = moderate_mixer();
         let uniform = colour_uniform(&mixer, &Calibration::NEUTRAL, true);
         assert_eq!(&uniform[32..36], &[0.0; 4]);
         let uniform = colour_uniform(&mixer, &Calibration::NEUTRAL, false);

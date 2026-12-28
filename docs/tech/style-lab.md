@@ -1,7 +1,7 @@
 ## The style lab (#260)
 
 The Develop UI overhaul (#158) chooses its component styles from a
-gallery. Thomas picks each from screenshots. `apps/style-lab` (binary
+gallery. The owner picks each from screenshots. `apps/style-lab` (binary
 `lysarkiv-style-lab`, run through `cargo xtask style-lab`) draws candidate
 variants A, B and C side by side, A always being today's look:
 

@@ -190,7 +190,7 @@ fn has_settings(workspace: &Workspace, id: &PhotoId) -> bool {
         .contains_key(id)
 }
 
-/// Thomas's workflow: Trip (with Day 2) is culled, developed and collected
+/// A typical workflow: Trip (with Day 2) is culled, developed and collected
 /// locally, rsynced to a catalogued NAS folder, and trashed.
 struct Trip {
     workspace: Workspace,

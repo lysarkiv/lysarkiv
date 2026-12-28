@@ -85,8 +85,8 @@ pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
     // On a 13" MacBook (1440x900 less the title bar) the histogram (#144),
     // the Presets section (#188; open, here with no presets) and the
     // first sections show above the filmstrip, and the rest scroll beneath
-    // it: sections B (#264) are roomy, and Thomas: "we don't need to
-    // squeeze everything in on 13"". With every section open, each heading
+    // it: sections B (#264) are roomy, and (from the review) "we don't
+    // need to squeeze everything in on 13"". With every section open, each heading
     // scrolls into view and opens, nothing in the panel spills past its
     // sides or runs into the next part of its row, and the panel scrolls
     // down to its last control. All of it holds with Larger Text (#264).

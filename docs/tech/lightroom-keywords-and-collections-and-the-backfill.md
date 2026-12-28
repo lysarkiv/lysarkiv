@@ -65,7 +65,7 @@ existing JSON columns carry it.
   Control: `lightroom.unused {include}` and `lightroom.backfill {apply?}`;
   `ui.inspect`'s `lightroom` gains `backfill`, `tree`, `unused_label`,
   `include_unused` and `details`.
-- **Cost.** On a copy of Thomas's 1.3 GB catalog (laptop, release):
+- **Cost.** On a copy of a real 1.3 GB catalog (laptop, release):
   reading 2.6 s as before, the plan 0.1 s; the import with 482 keywords,
   226 sets and 439 collections 12 ms, undo 13 ms, a re-import 4 ms. The
   backfill reads the tree in 18 ms.

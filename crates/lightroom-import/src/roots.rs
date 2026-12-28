@@ -9,7 +9,7 @@
 //! ids. The volume is found from the path: a catalog volume whose mount
 //! path contains it, or else the `/Volumes/<name>` it names, which the
 //! import creates as a volume of unknown kind. Lightroom records no volume
-//! identifier with its roots (Thomas's catalog: `AgLibraryRootFolder` has
+//! identifier with its roots (a real catalog: `AgLibraryRootFolder` has
 //! only paths and names, and the `AgLibrary_volumeInfo` entry of
 //! `Adobe_variablesTable` only a name, sizes and an offline flag per mount
 //! path), so the volume monitor binds the

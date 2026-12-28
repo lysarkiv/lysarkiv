@@ -125,7 +125,7 @@ fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
         medium.heights,
         large.heights
     );
-    // Thomas's steps: 11, 14 and 18 px, so clearly bigger each time.
+    // The intended steps: 11, 14 and 18 px, so clearly bigger each time.
     let (medium_step, large_step) = (
         medium.heights.1 / small.heights.1,
         large.heights.1 / small.heights.1,

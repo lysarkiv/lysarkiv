@@ -507,7 +507,7 @@ fn the_first_scan_after_the_share_mounts_adopts_the_offline_photos() {
     let mounts = Arc::new(FakeMounts::default());
     mounts.0.lock().expect("mounts").push(Mount {
         path: share.clone(),
-        source: "//tk@NAS/Archive".to_owned(),
+        source: "//user@NAS/Archive".to_owned(),
         fs_type: "smbfs".to_owned(),
         read_only: false,
         local: false,

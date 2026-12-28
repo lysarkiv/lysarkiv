@@ -34,7 +34,7 @@ look of every edited CRW.
   `ShotInfo` ISO renders process 15's bytes exactly, as does every other
   file. Measured on full-size default renders, flat areas: the CC0 10D
   CRW at ISO 200 loses 22 % of its 9×9 chroma noise and keeps its
-  luminance; four of Thomas's 10D CRWs lose 21 % (ISO 200), 32–43 % (ISO
+  luminance; four local 10D CRWs lose 21 % (ISO 200), 32–43 % (ISO
   800) and 62 % (ISO 1600) of it, with the sharpened luminance noise down
   12–16 % at ISO 800 and 23 % at ISO 1600; the corpus's ISO 100 CRW is
   byte-identical. The wider chroma kernel costs what it costs any camera

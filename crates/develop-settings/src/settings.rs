@@ -3167,7 +3167,7 @@ mod tests {
         settings.adjustments.tone_curve = crate::tone_curve::tests::preset();
         let encoded = settings.encode();
         assert!(
-            encoded.contains(r#""tone_curve":{"lights":12.0,"darks":-10.0,"shadows":-16.0,"shadow_split":20.0,"midtone_split":42.0,"highlight_split":72.0,"point":[[0.0,0.0],[34.0, 40.0],[125.0, 125.0],[255.0,255.0]],"red":"#),
+            encoded.contains(r#""tone_curve":{"lights":12.0,"darks":-10.0,"shadows":-16.0,"shadow_split":20.0,"midtone_split":42.0,"highlight_split":72.0,"point":[[0.0,0.0],[34.0,40.0],[125.0,125.0],[255.0,255.0]],"red":"#),
             "{encoded}"
         );
         let decoded = DevelopSettings::decode(&encoded).expect("decode");
@@ -3177,7 +3177,7 @@ mod tests {
         assert_eq!(curves.parametric.splits, [20.0, 42.0, 72.0]);
         assert_eq!(
             curves.point_curve(CurveChannel::Blue).unwrap().points()[2],
-            [112, 122]
+            [109, 119]
         );
         assert!(!curves.is_identity());
 

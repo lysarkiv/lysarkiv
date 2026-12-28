@@ -165,7 +165,7 @@ fn a_library_v6_catalog_migrates_to_volumes_losslessly() {
     drop(edits);
     drop(library);
 
-    // As a v6 catalog would hold them after Thomas's history: b deleted from
+    // As a v6 catalog would hold them after this history: b deleted from
     // the local disk; on the share, "trashed" not found by a completed scan
     // that found the others, and everything offline after the share was
     // unmounted (a root-offline scan); the card offline with no scan after.
@@ -527,10 +527,10 @@ fn identities_aliases_refusals_labels_and_probe_samples() {
         )
         .expect("bind");
     library
-        .add_volume_alias(volume, "smb://192.168.1.20/photo")
+        .add_volume_alias(volume, "smb://192.0.2.20/photo")
         .expect("alias");
     library
-        .add_volume_alias(volume, "smb://192.168.1.20/photo")
+        .add_volume_alias(volume, "smb://192.0.2.20/photo")
         .expect("alias twice");
     library
         .add_volume_refusal(volume, "smb://other/photo")
@@ -539,9 +539,9 @@ fn identities_aliases_refusals_labels_and_probe_samples() {
         .rename_volume(volume, Some("Home NAS"))
         .expect("rename");
     let bound = library.volume(volume).unwrap().unwrap();
-    assert_eq!(bound.aliases, ["smb://192.168.1.20/photo"]);
+    assert_eq!(bound.aliases, ["smb://192.0.2.20/photo"]);
     assert!(bound.answers_to("smb://nas/photo"));
-    assert!(bound.answers_to("smb://192.168.1.20/photo"));
+    assert!(bound.answers_to("smb://192.0.2.20/photo"));
     assert!(!bound.answers_to("smb://other/photo"));
     assert!(bound.refuses("smb://other/photo"));
     assert_eq!(bound.display_name(), "Home NAS");

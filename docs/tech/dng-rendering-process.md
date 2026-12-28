@@ -18,7 +18,7 @@ Apple's own preview.
   in the whole-frame develop and regions (bit-identical, pinned) and binned
   levels (gain at the block's centre).
 - **Baseline under a map.** The SDK's exposure ramp is linear. With #279's
-  roll-off on top of the map, Thomas's 13 Pro files (BaselineExposure
+  roll-off on top of the map, local iPhone 13 Pro files (BaselineExposure
   +2.3 to +4.5 EV) had their highlights compressed twice and sat low
   against Apple's preview; with a plain gain the 95th percentiles land
   within 0.03 of it on 8 of 9. Without a map the roll-off stays.
@@ -40,8 +40,8 @@ Apple's own preview.
   | File | Process 13 | Process 14 |
   |---|---|---|
   | CC0 iPhone 12 Pro (corpus) | 0.950, +0.01 EV | 0.996, +0.01 EV |
-  | Thomas's iPhone 13 Pro, 8 of 9 | 0.915–0.988, +0.30 to +0.66 EV | 0.993–0.998, −0.07 to +0.09 EV |
-  | Thomas's iPhone 13 Pro, the 9th | 0.945, +0.22 EV | 0.980, −0.44 EV (Core Image: −0.45 EV) |
+  | Local iPhone 13 Pro, 8 of 9 | 0.915–0.988, +0.30 to +0.66 EV | 0.993–0.998, −0.07 to +0.09 EV |
+  | Local iPhone 13 Pro, the 9th | 0.945, +0.22 EV | 0.980, −0.44 EV (Core Image: −0.45 EV) |
 
 - **Not covered.** Under process 14 a JPEG XL-compressed ProRAW is
   decoded tone-mapped by rawler/jxl-oxide, so neither stage binds for it

@@ -125,7 +125,7 @@ pub struct VolumeQuestion {
     pub volume: VolumeId,
     /// Its name ("photo on nas").
     pub known: String,
-    /// The mounted volume's name ("photo on 192.168.1.20").
+    /// The mounted volume's name ("photo on 192.0.2.20").
     pub found: String,
     /// The mounted volume's identity, recorded as an alias or a refusal.
     pub identity: String,
@@ -1060,7 +1060,7 @@ mod tests {
             fs_type: Some("smbfs".to_owned()),
             volume_uuid: None,
             share_url: Some("smb://nas/photo".to_owned()),
-            aliases: vec!["smb://192.168.1.20/photo".to_owned()],
+            aliases: vec!["smb://192.0.2.20/photo".to_owned()],
             refused: Vec::new(),
             mount_path: PathBuf::from("/Volumes/photo"),
             state: VolumeState::Offline,
@@ -1072,7 +1072,7 @@ mod tests {
             name: Some("photo".to_owned()),
             fs_type: Some("smbfs".to_owned()),
             volume_uuid: None,
-            share_url: Some("smb://192.168.1.20/photo".to_owned()),
+            share_url: Some("smb://192.0.2.20/photo".to_owned()),
         };
         assert_eq!(binding(&volume, &same), None);
         let unknown = Volume {
@@ -1084,6 +1084,6 @@ mod tests {
         };
         let bound = binding(&unknown, &same).unwrap();
         assert_eq!(bound.kind, Some(VolumeKind::Network));
-        assert_eq!(bound.share_url.as_deref(), Some("smb://192.168.1.20/photo"));
+        assert_eq!(bound.share_url.as_deref(), Some("smb://192.0.2.20/photo"));
     }
 }

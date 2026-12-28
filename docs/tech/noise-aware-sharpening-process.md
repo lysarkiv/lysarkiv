@@ -44,7 +44,7 @@ Texture's gate (#172).
   `ℓ`): on the K10D and GFX 50R fixtures (ISO 100), noise ×1.19/1.19 →
   ×1.01/1.03 at ISO 400, ×1.50/1.49 → ×1.005/1.01 at 1600 and ×1.62/1.61
   → ×1.005/1.008 at 3200, keeping 99–100 % of the edges' sharpening. On
-  Thomas's photos at their own ISOs (GFX 50R 100–640, X-Pro2 400, XF10
+  local photos at their own ISOs (GFX 50R 100–640, X-Pro2 400, XF10
   200) process 11 lifts noise ×1.00–1.06 where process 10 lifts it
   ×1.01–1.18, edges keep 99–100 %. Fine, low-contrast detail near the
   noise is the trade: at a simulated ISO 3200 two GFX photos whose

@@ -25,8 +25,8 @@
 //! validated without a fixture in the repository (#281); a test holds every
 //! body to one or the other. `--also LIST` adds local
 //! files (one path per line, `#` comments), which are only read and have no
-//! expectation: Thomas's own samples go through the same checks without
-//! leaving his machine.
+//! expectation: your own samples go through the same checks without
+//! leaving your machine.
 //!
 //! Each file is inspected (metadata and embedded preview, as a Library scan
 //! does), decoded, and binned at the layout's coarsest factor (a whole-frame

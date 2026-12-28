@@ -154,7 +154,7 @@ for it (`ProcessVersion::applies_dng_rendering`):
 
 Process 13 and earlier render these files exactly as before (the V13
 develop is pinned, `0xc308dd8f8be0265a`; V14 `0x391a98146cb21c62`). On the
-CC0 iPhone 12 Pro corpus file and Thomas's iPhone 13 Pro ProRAWs the
+CC0 iPhone 12 Pro corpus file and local iPhone 13 Pro ProRAWs the
 render's luminance correlates 0.98–0.998 with Apple's embedded preview,
 mean within ±0.1 EV (one file −0.44 EV, as Core Image itself renders it),
 against 0.915–0.988 and up to +0.66 EV under process 13.

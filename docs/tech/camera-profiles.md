@@ -130,12 +130,11 @@ map, with a curve and no maps, and without a curve and one 3D sRGB-encoded
 map whose value scale differs from 1, at several exposures and with a LUT.
 No profile is bit-identical to before (no process bump, schema 21).
 
-**Measured** (private, `~/Desktop/pwl-quality-check/p254`): a separate
-implementation of steps 1–2 written from the spec reproduces
-`ProfileStage::scene` to four decimals on the GFX 50R's Adobe Standard.
-Against Lightroom's previews of DSCF1659 and DSCF1577 (Thomas's settings
-and VSCO preset, Adobe Standard, L*-matched) ΔE00 moves from 5.90 to 5.93
-and 9.07 to 9.37: Adobe Standard's scene colour is close to Lysarkiv's own, and
+**Measured** locally: a separate implementation of steps 1–2 written
+from the spec reproduces `ProfileStage::scene` to four decimals on the
+GFX 50R's Adobe Standard. Against Lightroom's previews of DSCF1659 and
+DSCF1577 (a local develop setting and third-party preset, Adobe
+Standard, L*-matched) ΔE00 moves from 5.90 to 5.93 and 9.07 to 9.37: Adobe Standard's scene colour is close to Lysarkiv's own, and
 the remaining gap is Lightroom's own default tone curve and process.
 
 **Lightroom and presets.** `CameraProfile` maps to the Profile section by

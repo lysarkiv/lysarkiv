@@ -1,15 +1,15 @@
 # Design proposal: collections and the keyword hierarchy, with Lightroom import (#228)
 
-**Status:** approved after Thomas's review on 2026-11-22 and 2026-11-23.
+**Status:** approved after review on 2026-11-22 and 2026-11-23.
 Steps 1 to 5 of the [Phasing](#phasing) are implemented; only "Later"
-remains. He took every recommended answer,
+remains. Every recommended answer was taken,
 including the follow-up raised by #227's offline previews (as a trial
 default); they are recorded under [Decisions](#decisions).
 The Library sidebar these sections live in is designed once, in
 [Folders, volumes, offline originals and relinking](folders-and-volumes.md#the-library-sidebar)
 (#227).
 
-Thomas, on #228: "I think we should consider implementing the
+From #228: "I think we should consider implementing the
 tags/collections part - and adding import support for that too."
 
 Today keywords are a flat list per photo (#209), the Lightroom import
@@ -84,31 +84,31 @@ listed under [Later](#phasing).
 
 ## User stories
 
-- *Picking for a book.* Thomas culls Rome in the grid and presses **B** on
-  the twelve photos he wants in the book; a small dot appears on each. In
-  the sidebar, Quick Collection shows 12. Later he chooses New Collection…
-  (Cmd-N) inside the set "Books", ticks "Add the Quick Collection's
-  photos", names it "Rome 2024", and clears the Quick Collection.
-- *A target collection.* He right-clicks "Rome 2024" and chooses Set as
+- *Picking for a book.* You cull Rome in the grid and press **B** on the
+  twelve photos you want in the book; a small dot appears on each. In
+  the sidebar, Quick Collection shows 12. Later you choose New Collection…
+  (Cmd-N) inside the set "Books", tick "Add the Quick Collection's
+  photos", name it "Rome 2024", and clear the Quick Collection.
+- *A target collection.* You right-click "Rome 2024" and choose Set as
   Target Collection. Now **B** adds to and removes from it, in the grid,
-  the Loupe and Develop, until he sets another target.
-- *Keywords as a tree.* In Edit Metadata (or Cmd-K, Add Keywords…), he
-  types `Places > Denmark > Copenhagen`. The tree under KEYWORDS gains
+  the Loupe and Develop, until you set another target.
+- *Keywords as a tree.* In Edit Metadata (or Cmd-K, Add Keywords…), you
+  type `Places > Denmark > Copenhagen`. The tree under KEYWORDS gains
   Places › Denmark › Copenhagen. Clicking Denmark shows all photos in
   Copenhagen and Aarhus. In the sidebar, the selection's keywords have
   ticks; ticking Aarhus adds it to the selection.
 - *Export.* Exporting for the web writes `Copenhagen`, `Denmark` and
   `Places` as keywords and the full path for apps that read paths.
   Exporting for a stock site with "Leaves only" writes just `Copenhagen`.
-- *Lightroom, already imported.* He imported his catalog last week. Now he
-  chooses Library ▸ Apply Lightroom Collections and Keywords…; a dry run
+- *Lightroom, already imported.* You imported your catalog last week. Now
+  you choose Library ▸ Apply Lightroom Collections and Keywords…; a dry run
   says "38 collections in 6 sets, 9,812 memberships; 214 keywords will
   move under their parents". One click, one undo step.
 - *Lightroom, a new import.* The dry run lists collections, sets, the
   keyword tree, and "Smart collections: 4 imported, 2 skipped (a rule on
   'has GPS' has no equivalent here)".
 - *A smart collection.* (Phase 2.) "Five stars, last 12 months" updates
-  by itself as he rates.
+  by itself as you rate.
 
 ## Collections
 
@@ -427,7 +427,7 @@ The import keeps its dry run and its single undo step, and gains:
   with Lightroom's paths; *Keep ours* leaves photos that differ alone.
   Keywords already in the tree (same path, case-insensitive) are reused.
   Synonyms and export flags are imported if the Lightroom catalog has them
-  (to be verified by studying a copy of Thomas's catalog, see
+  (to be verified by studying a copy of a real catalog, see
   [Clean room](#clean-room)). Unused Lightroom keywords are not imported
   unless "Also import unused keywords (N)" is ticked.
 - **Collections and sets.** All of Lightroom's sets and collections are
@@ -497,7 +497,7 @@ without reading the Lightroom catalog:
 
 Re-importing the Lightroom catalog (with the same policy) does everything the
 backfill does, plus empty collections, smart collections and synonyms,
-so the backfill is a convenience for Thomas's archive as imported today,
+so the backfill is a convenience for archives as imported today,
 and for when the `.lrcat` is not at hand.
 
 ### Import undo
@@ -762,15 +762,15 @@ Develop. The step's description in the Photo menu says what it will undo.
 
 ## Clean room
 
-Everything here is described in our own words from Thomas's issue and
+Everything here is described in our own words from the issue and
 general knowledge of how photo organisers behave; no code, text or
 assets from other applications. The Lightroom catalog is read as data,
 read-only, as #212 does: anything still unknown about it (where it keeps
 keyword synonyms and export flags, how smart-collection rules are stored)
-is learnt by inspecting the schema and rows of a **copy** of Thomas's
+is learnt by inspecting the schema and rows of a **copy** of a real
 Lightroom catalog with SQLite, never the original, and only the facts needed to map
 data are written down. The rule names in the dry run's "skipped" list are
-shown as the Lightroom catalog stores them, so Thomas can recognise them.
+shown as the Lightroom catalog stores them, so you can recognise them.
 
 ## Testing
 
@@ -827,8 +827,8 @@ flowchart LR
 | 1. Collections | `collections` and `collection_photos` (library v8, with the keyword tables created empty so the version is not split), the COLLECTIONS section and ARCHIVE's Quick Collection, sets, New Collection… (Cmd-N), the target collection, B and Shift-B in every view, the ● badge, Delete in a collection source, Add to Collection…, the Info panel's Collections row, undo steps, `library.collection.*` | Picking a book's photos with one key |
 | 2. Keyword tree | The keyword migration (effective keywords into the tree), the file-or-archive ownership, the KEYWORDS section with counts and checkboxes, Edit Metadata and Cmd-K with paths, rename, move, merge, delete, purge, synonyms and export flags (Edit Keyword…), filtering in SQL with subtrees, `library.keyword.*` | Places › Denmark › Copenhagen, and clicking Denmark |
 | 3. Export | The Keywords choice, `lr:hierarchicalSubject`, the flags, shortening order. *Implemented:* see [technical direction](../tech/exporting-keywords-with-their-hierarchy.md#exporting-keywords-with-their-hierarchy-228-step-3); paths are dropped first, then the caption is cut, then flat keywords | Exports that other apps file under the right keywords |
-| 4. Lightroom | The import's keyword tree and collections (including empty ones and the Quick Collection), merge by path, `lightroom_items`, structured paths in the links, the dry run's new section, import undo; the backfill command with its dry run; re-checking a copy of Thomas's Lightroom catalog for synonyms, export flags and smart-collection rules | His Lightroom collections and keywords, also for what he already imported |
-| 5. Smart collections (**done**) | Rules JSON and its SQL translation, the editor sheet, live counts, Lightroom smart collections imported when every rule maps | "Five stars, last 12 months" keeps itself up to date; 11 of Thomas's 15 Lightroom smart collections import |
+| 4. Lightroom | The import's keyword tree and collections (including empty ones and the Quick Collection), merge by path, `lightroom_items`, structured paths in the links, the dry run's new section, import undo; the backfill command with its dry run; re-checking a copy of a real Lightroom catalog for synonyms, export flags and smart-collection rules | Your Lightroom collections and keywords, also for what you already imported |
+| 5. Smart collections (**done**) | Rules JSON and its SQL translation, the editor sheet, live counts, Lightroom smart collections imported when every rule maps | "Five stars, last 12 months" keeps itself up to date; 11 of the test catalog's 15 Lightroom smart collections import |
 | Later | Custom order of collections and of photos in a collection; drag and drop onto the sidebar; keyword sets (a palette of nine keywords on number keys in a mode); writing keywords to XMP sidecars (#171) | Each its own issue |
 
 If collections are wanted before #227's step 2, step 1 can bring the
@@ -838,10 +838,10 @@ v7 and #227's rebuild v8. Neither migration depends on the other.
 
 ## Decisions
 
-Thomas reviewed the first draft on 2026-11-22 and took the recommended
-answer to every question. On 2026-11-23 he answered question 16, raised
-by the offline previews of [#227's design](folders-and-volumes.md#decisions),
-as a trial default.
+The first draft was reviewed on 2026-11-22 and the recommended answer
+was taken for every question. On 2026-11-23 question 16, raised by the
+offline previews of [#227's design](folders-and-volumes.md#decisions),
+was answered as a trial default.
 
 1. **Smart collections.** *Decided:* later, as step 5. Until then the
    Lightroom import lists smart collections as skipped.

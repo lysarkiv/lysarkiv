@@ -66,7 +66,7 @@ under process 14 because they would apply on top.
   gets them only for a linear frame.
 - **Accuracy.** At 1024 px, cube-root luminance correlation and mean
   ratio on the CC0 iPhone 15 Pro, the only JPEG XL ProRAW available
-  (Thomas has none):
+  (no local one exists):
 
   | Reference | Process 14 | Process 15 |
   |---|---|---|

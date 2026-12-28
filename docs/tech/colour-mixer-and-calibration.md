@@ -45,7 +45,7 @@ previews against ours on DSCF1577 and DSCF1659, see the PR).
   per-pixel path (DSCF1577 with #249's preset: CPU final pass 29 s → 24 s
   summed over workers).
 - All-neutral values skip both, so default output is bit-identical:
-  `pwl render` of DSCF1577 and DSCF1659 at defaults and with Thomas's
+  `pwl render` of DSCF1577 and DSCF1659 at defaults and with a local set of
   basic values gives byte-identical PNGs on main and this branch.
 - **No process bump**: no existing photo changes. Settings schema 20, on
   top of the Tone Curve's 19 (#248): the migrations chain 18 → 19 → 20.

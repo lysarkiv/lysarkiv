@@ -1,6 +1,6 @@
 ### Hue-preserving highlight reconstruction, process 13 (#213)
 
-On Thomas's DSCF1753 (GFX 50R) lowering Exposure and Highlights turned a
+On a local DSCF1753 (GFX 50R) lowering Exposure and Highlights turned a
 band of bright blue sky cyan, globally and with masks alike. Bisected by
 stage on the 1:1 render (Exposure 0/−1/−2 × Highlights 0/−50/−100, hue as
 the saturation-weighted mean over the band and over the clear sky above):

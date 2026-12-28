@@ -593,23 +593,26 @@ mod tests {
             &share,
             &mut identity,
             Resources {
-                remount_url: Some("afp://thomas@NAS.local/photo".to_owned()),
+                remount_url: Some("afp://user@NAS.example/photo".to_owned()),
                 ..Resources::default()
             },
         );
-        assert_eq!(identity.share_url.as_deref(), Some("afp://nas.local/photo"));
+        assert_eq!(
+            identity.share_url.as_deref(),
+            Some("afp://nas.example/photo")
+        );
         assert_eq!(identity.kind, Some(VolumeKind::Network));
     }
 
     #[test]
     fn an_smb_share_keeps_the_url_from_its_mount_entry() {
-        let share = mount("/Volumes/photo-1", "//thomas@nas/photo", "smbfs", false);
+        let share = mount("/Volumes/photo-1", "//user@nas/photo", "smbfs", false);
         let mut identity = identity_from_mount(&share);
         apply_resources(
             &share,
             &mut identity,
             Resources {
-                remount_url: Some("smb://thomas@192.168.1.20/photo".to_owned()),
+                remount_url: Some("smb://user@192.0.2.20/photo".to_owned()),
                 name: Some("photo-1".to_owned()),
                 ..Resources::default()
             },

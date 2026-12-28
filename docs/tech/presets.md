@@ -145,7 +145,7 @@ sections' (`presets`, second in `edits::panel_headings`, after the
 histogram), so `develop.section` collapses it and the layout file keeps
 it; the section is placed in one spot in `adjustments.slint`, and its key
 (**L**, `develop.preset.focus`) is one `DEVELOP_KEYS` entry, both
-provisional until Thomas settles them. The rows are groups then their
+provisional until they are settled. The rows are groups then their
 presets; which groups are closed is kept in the archive's layout file as
 `presets.collapsed=A/B` (`develop.preset.group`). Rust owns the state
 (`PresetState`): it publishes the rows when the presets, the filter, the

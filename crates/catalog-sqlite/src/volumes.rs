@@ -883,13 +883,16 @@ mod tests {
     #[test]
     fn paths_derive_from_mount_and_relative_path() {
         assert_eq!(derive_path("/", ""), "/");
-        assert_eq!(derive_path("/", "Users/tk"), "/Users/someone");
+        assert_eq!(derive_path("/", "Users/someone"), "/Users/someone");
         assert_eq!(derive_path("/Volumes/photo", ""), "/Volumes/photo");
         assert_eq!(
             derive_path("/Volumes/photo", "2024/a"),
             "/Volumes/photo/2024/a"
         );
-        assert_eq!(relative_to("/", "/Users/someone").as_deref(), Some("Users/tk"));
+        assert_eq!(
+            relative_to("/", "/Users/someone").as_deref(),
+            Some("Users/someone")
+        );
         assert_eq!(relative_to("/", "/").as_deref(), Some(""));
         assert_eq!(
             relative_to("/Volumes/photo", "/Volumes/photo").as_deref(),

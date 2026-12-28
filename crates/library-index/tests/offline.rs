@@ -45,7 +45,7 @@ impl FakeMounts {
     fn mount(&self, path: &Path) {
         self.table.lock().unwrap().push(Mount {
             path: path.to_path_buf(),
-            source: "//tk@NAS/photo".to_owned(),
+            source: "//user@NAS/photo".to_owned(),
             fs_type: "smbfs".to_owned(),
             read_only: false,
             local: false,

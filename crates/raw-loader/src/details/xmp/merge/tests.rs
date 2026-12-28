@@ -19,8 +19,8 @@ fn ours() -> Descriptive {
         caption: Some("Line one\nline <two> with \"quotes\" — æøå".into()),
         keywords: vec!["harbour".into(), "Copenhagen".into(), "boats".into()],
         hierarchical_keywords: vec!["Places|Denmark|Copenhagen".into(), "Subjects|boats".into()],
-        creators: vec!["Thomas Kjær".into()],
-        copyright: Some("© 2026 Thomas Kjær".into()),
+        creators: vec!["Ada Bjørn".into()],
+        copyright: Some("© 2026 Ada Bjørn".into()),
         creator_contact: None,
         location: Location {
             sublocation: Some("Nyhavn".into()),
