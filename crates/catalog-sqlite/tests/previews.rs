@@ -1,5 +1,5 @@
-//! Offline previews in the catalog, the library v10 migration (#227,
-//! step 3) and the v21 one (#526: *As viewed* by default).
+//! Offline previews in the catalog and the library v10 migration (#227,
+//! step 3).
 
 mod common;
 
@@ -217,8 +217,7 @@ use PreviewNeed::{Never, Pinned, Viewed};
 
 /// A drive added since #526 keeps the previews of photos as they are
 /// viewed; *Selected*'s rules still start with Picked for when it is
-/// chosen. Drives added before move to it too unless they were changed
-/// (see the v20 migration test).
+/// chosen. Drives added before keep their policy (see the v9 migration).
 #[test]
 fn a_new_volume_keeps_viewed_photos_by_default() {
     let workspace = Workspace::new("defaults");
@@ -638,96 +637,16 @@ fn a_library_v9_catalog_gains_offline_previews() {
         library.library_component_version().unwrap(),
         LIBRARY_COMPONENT_VERSION
     );
-    // v10's trial default, Selected with Picked only, then v21's As
-    // viewed (#526); the rules stay for when Selected is chosen.
     let settings = settings_of(&library, volume);
-    assert_eq!(settings.policy, PreviewPolicy::Viewed);
+    assert_eq!(settings.policy, PreviewPolicy::Selected);
     assert_eq!(settings.rules, PreviewRules::default());
     // Thumbnails made before stay where they were: in the cache.
     let usage = library.preview_usage().unwrap();
     assert_eq!(usage[&volume].cached_thumbnails, 5);
     assert_eq!(usage[&volume].durable_thumbnails, 0);
-    assert_eq!(needs(&library, volume, &ids), [Viewed; 5]);
+    assert_eq!(
+        needs(&library, volume, &ids),
+        [Pinned, Viewed, Viewed, Viewed, Viewed]
+    );
     assert!(library.folder_marks().unwrap().is_empty());
-}
-
-/// Library v21 (#526): a drive still on the trial default, *Selected* with
-/// its rules never changed, moves to *As viewed*. A drive whose rules were
-/// changed in the sheet, or whose policy is another one, keeps it. Its
-/// previews stay.
-#[test]
-fn a_library_v20_catalog_moves_untouched_drives_to_viewed() {
-    let workspace = Workspace::new("v20");
-    let (mut library, untouched, ids) = catalog(&workspace);
-    let mut add = |name: &str| {
-        let mount = workspace.0.join(name);
-        fs::create_dir_all(&mount).expect("mount");
-        library
-            .add_volume(
-                &VolumeIdentity {
-                    kind: Some(VolumeKind::Network),
-                    name: Some(name.to_owned()),
-                    share_url: Some(format!("smb://nas/{name}")),
-                    ..VolumeIdentity::default()
-                },
-                &mount,
-                VolumeState::Online,
-            )
-            .expect("volume")
-    };
-    let (ruled, all, none) = (add("ruled"), add("all"), add("none"));
-    let rated = PreviewRules {
-        min_rating: Some(3),
-        ..PreviewRules::default()
-    };
-    library
-        .set_preview_policy(ruled, PreviewPolicy::Selected, Some(&rated))
-        .unwrap();
-    library
-        .set_preview_policy(all, PreviewPolicy::All, None)
-        .unwrap();
-    library
-        .set_preview_policy(none, PreviewPolicy::None, None)
-        .unwrap();
-    library
-        .set_flag(std::slice::from_ref(&ids[0]), Flag::Picked)
-        .unwrap();
-    library
-        .record_preview(
-            &ids[0],
-            &entry(PreviewKind::Preview, "kept", &fingerprint(10), 1_500_000),
-            false,
-        )
-        .unwrap();
-    drop(library);
-    // Back to v20: the untouched drive on v10's trial default.
-    let raw = Connection::open(workspace.catalog()).expect("raw");
-    raw.execute(
-        "UPDATE volumes SET preview_policy = 'selected', preview_rules_json = '{\"picked\":true}'
-         WHERE id = ?1",
-        [untouched.value()],
-    )
-    .expect("trial default");
-    raw.execute_batch("UPDATE catalog_components SET version = 20 WHERE component = 'library';")
-        .expect("downgrade");
-    drop(raw);
-
-    let library = Library::open(&workspace.catalog()).expect("migrate");
-    assert_eq!(
-        library.library_component_version().unwrap(),
-        LIBRARY_COMPONENT_VERSION
-    );
-    let policy = |volume| settings_of(&library, volume).policy;
-    assert_eq!(policy(untouched), PreviewPolicy::Viewed);
-    assert_eq!(
-        settings_of(&library, untouched).rules,
-        PreviewRules::default()
-    );
-    assert_eq!(policy(ruled), PreviewPolicy::Selected);
-    assert_eq!(settings_of(&library, ruled).rules, rated);
-    assert_eq!(policy(all), PreviewPolicy::All);
-    assert_eq!(policy(none), PreviewPolicy::None);
-    // The picked photo's preview stays, now one the budget may evict.
-    assert!(library.stored_preview(&ids[0]).unwrap().is_some());
-    assert_eq!(needs(&library, untouched, &ids), [Viewed; 5]);
 }

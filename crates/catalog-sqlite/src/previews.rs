@@ -97,9 +97,8 @@ pub enum PreviewPolicy {
     /// Thumbnails only.
     None,
     /// Photos shown large (the Loupe, Compare, Survey, Develop), within
-    /// the budget. The default for every drive since #526: library v21
-    /// moves a drive still on the old trial default (*Selected*, its rules
-    /// never changed) here.
+    /// the budget. The default for drives added since #526; older ones
+    /// keep what they had (the trial default, *Selected*).
     #[default]
     Viewed,
     /// As viewed, plus every photo the volume's rules pin.

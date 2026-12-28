@@ -453,7 +453,7 @@ pub(crate) fn insert_volume(
             (state == VolumeState::Online).then_some(now),
             now,
             // The column's default is the old one, *Selected*: drives
-            // start on *As viewed* (#526; see the v21 migration).
+            // added since #526 start on *As viewed*.
             crate::PreviewPolicy::default().as_str()
         ],
     )?;

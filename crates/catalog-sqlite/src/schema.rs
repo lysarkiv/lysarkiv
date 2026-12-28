@@ -122,12 +122,6 @@
 //!   every change to a table smart collection rules read, so the smart
 //!   counts follow those changes and not every commit (#518). See
 //!   [`crate::rule_inputs`]. Schema only.
-//! - `library` v21: *As viewed* is the default preview policy for every
-//!   drive (#526). A volume still on the trial default (*Selected* with
-//!   its rules never changed from Picked only) moves to `viewed`; a volume
-//!   whose policy or rules were changed keeps them. Nothing is deleted:
-//!   previews Picked pinned stay, now within the budget. See
-//!   [`library_v21_viewed_by_default`].
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -142,7 +136,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 21;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 20;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -283,12 +277,6 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 20,
         apply: crate::rule_inputs::migrate,
-        rebuilds_tables: false,
-    },
-    Migration {
-        component: LIBRARY_COMPONENT,
-        version: 21,
-        apply: library_v21_viewed_by_default,
         rebuilds_tables: false,
     },
 ];
@@ -1528,19 +1516,6 @@ impl<'a> V7Volumes<'a> {
         self.folders.insert(key, new_id);
         Ok(new_id)
     }
-}
-
-/// The `library` v21 migration (#526): *As viewed* becomes the default for
-/// every drive. Only a volume still on v10's trial default moves: its
-/// policy is `selected` and its rules are still the column default, which
-/// is never written again once the rules are changed in the sheet.
-fn library_v21_viewed_by_default(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
-    transaction.execute(
-        "UPDATE volumes SET preview_policy = 'viewed'
-         WHERE preview_policy = 'selected' AND preview_rules_json = '{\"picked\":true}'",
-        [],
-    )?;
-    Ok(())
 }
 
 /// The `library` v10 migration (#227, step 3): offline previews. Every
