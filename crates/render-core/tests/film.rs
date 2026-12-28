@@ -1,5 +1,5 @@
 //! The film stage (#479) in renders, with real film data: the starter film
-//! pack (`tkjaer/film-profiles`, `starter-1.0.0`) unpacked in the folder
+//! pack (`lysarkiv/film-profiles`, `starter-1.0.0`) unpacked in the folder
 //! `FILM_PACKS` names (or that folder itself). Without it the tests print a
 //! note and pass, unless `FILM_MODEL_REQUIRE_DATA=1`; without a GPU adapter
 //! they do too, unless `FILM_GPU_REQUIRE_ADAPTER=1`.

@@ -33,7 +33,7 @@ const REFERENCE: [(&str, Input); 5] = [
     ),
     ("X-Pro2 (synthetic bias)", Input::SyntheticBias),
 ];
-/// SHA-256s of the starter pack's files (`tkjaer/film-profiles`,
+/// SHA-256s of the starter pack's files (`lysarkiv/film-profiles`,
 /// `packs/starter-1.0.0/SOURCES.toml`); the table by its `.npy`.
 const STARTER_PORTRA_400: &str = "eb8b733fd8f79223b93ee389f1f32774378ea1905364ed658e4ce1d46ec1c069";
 const STARTER_ENDURA: &str = "e3450fd941155c88e63060dcf202542ccb6da151e9ab6c56c295d7b2d4837969";
@@ -143,7 +143,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
 
 /// Installs the film stage (#479) over the film packs in the folder
 /// `FILM_PACKS` names (for example the starter pack, downloaded with `gh
-/// release download starter-1.0.0 -R tkjaer/film-profiles`). Without it
+/// release download starter-1.0.0 -R lysarkiv/film-profiles`). Without it
 /// the film recipe's rows say why the film did not render.
 fn install_film_stage() {
     let Some(root) = std::env::var_os("FILM_PACKS").filter(|root| !root.is_empty()) else {

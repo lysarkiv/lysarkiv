@@ -155,7 +155,7 @@ pinned by hash. Its row's `film_not_rendered` says why the film stage
 did not run (no film stage in the build, or the data not installed), or
 is `null` when it did. The report finds the film data in the folder that
 `FILM_PACKS` names (#479), for example the starter pack downloaded with
-`gh release download starter-1.0.0 -R tkjaer/film-profiles -D
+`gh release download starter-1.0.0 -R lysarkiv/film-profiles -D
 packs/starter-1.0.0`. Without it the row renders like `typical` and says
 so.
 

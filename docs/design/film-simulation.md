@@ -653,7 +653,7 @@ development-time default. `pack.toml` names the profile format version it
 was written for.
 
 *The format as built (#476).* The full description is in the profiles
-repository's README (`tkjaer/film-profiles`). In short:
+repository's README (`lysarkiv/film-profiles`). In short:
 
 - Every file except `pack.toml` and `SOURCES.toml` keeps spektrafilm's own
   path and file format, so the same loader reads spektrafilm's data folder
