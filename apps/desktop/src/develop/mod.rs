@@ -583,6 +583,7 @@ pub fn frame_size(pixels: u32) -> i32 {
 /// Told the open photo's view after each presented frame (the crop overlay).
 type ViewListener = Rc<dyn Fn(&ViewState)>;
 type DecodedListener = Rc<dyn Fn(&Path, &Arc<raw_loader::MosaicSource>)>;
+type ReadingListener = Rc<dyn Fn(Option<&Path>)>;
 
 /// Slint frames rendered so far (to the window or offscreen) and how long
 /// each took, from `BeforeRendering` to `AfterRendering`.
@@ -782,6 +783,10 @@ pub struct DevelopController {
     /// Told the open photo's decoded mosaic once its first frame is shown:
     /// its developed thumbnail renders from it (#291 review).
     decoded_listener: RefCell<Option<DecodedListener>>,
+    /// Told when Develop starts or stops reading the open photo's RAW
+    /// (#526), and the photo it last said it reads.
+    reading_listener: RefCell<Option<ReadingListener>>,
+    reading: RefCell<Option<PathBuf>>,
     /// Headless checks have no GPU and so no pool: a stand-in photo
     /// (stored size, orientation, in-camera crop, viewport) whose Fit view
     /// is derived from the edits like the real one.
@@ -859,6 +864,8 @@ impl DevelopController {
             held_histogram: Cell::new(None),
             view_listener: RefCell::new(None),
             decoded_listener: RefCell::new(None),
+            reading_listener: RefCell::new(None),
+            reading: RefCell::new(None),
             test_photo: Cell::new(None),
             test_view: Cell::new(None),
             restore_zoom: Cell::new(None),
@@ -1943,6 +1950,34 @@ impl DevelopController {
         *self.decoded_listener.borrow_mut() = Some(Rc::new(listener));
     }
 
+    /// Calls `listener` with the open photo's path when its RAW starts
+    /// being read, and with `None` once that read ends: its first frame is
+    /// shown, it failed, or another photo or none is open (#526).
+    pub fn set_reading_listener(&self, listener: impl Fn(Option<&Path>) + 'static) {
+        *self.reading_listener.borrow_mut() = Some(Rc::new(listener));
+    }
+
+    /// Tells the reading listener when the open photo's read starts or
+    /// ends.
+    fn report_reading(&self) {
+        let path = self.path();
+        let reading = path.filter(|path| {
+            !self.offline.get()
+                && !self.presented.get()
+                && self.pool.borrow().as_ref().is_some_and(|pool| {
+                    pool.current_path() == Some(path.as_path()) && pool.current_read_started()
+                })
+        });
+        if *self.reading.borrow() == reading {
+            return;
+        }
+        self.reading.replace(reading.clone());
+        let listener = self.reading_listener.borrow().clone();
+        if let Some(listener) = listener {
+            listener(reading.as_deref());
+        }
+    }
+
     fn start(&self, graphics_api: &slint::GraphicsAPI<'_>) {
         let compositor = slint_render_bridge::shared_wgpu_context(graphics_api)
             .map_err(|error| error.to_string())
@@ -2088,6 +2123,7 @@ impl DevelopController {
             Some(pool) => pool.pump(Instant::now()),
             None => return,
         };
+        self.report_reading();
         if let Some(error) = pumped.failed {
             set_unavailable_because(
                 &self.app,

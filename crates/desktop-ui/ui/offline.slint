@@ -80,6 +80,13 @@ export global OfflinePreviewsState {
     in property <string> about: "";
     // The volume whose Selected rules show.
     in-out property <int> expanded: -1;
+    // Render Previews for This Folder (#526): its bar along the bottom of
+    // the window, "Rendering previews for 2024: 12 of 80", how far (0 to
+    // 1), and whether it is still running (Stop) or has ended (Dismiss).
+    in property <bool> render-visible;
+    in property <bool> render-running;
+    in property <string> render-label;
+    in property <float> render-progress;
 }
 
 // A chip over the photo: "Original offline", "Thumbnail only · original
@@ -514,6 +521,65 @@ export component OfflinePreviewsSheet inherits Rectangle {
                         clicked => { OfflinePreviewsState.open = false; }
                     }
                 }
+            }
+        }
+    }
+}
+
+// Render Previews for This Folder (#526), along the bottom of the window:
+// how far it is, with Stop; once it ends, what it did, with Dismiss. It is
+// always there, with no height while hidden: an `if` would add to the
+// generated UI's size, and it has one use.
+export component PreviewRenderStatus inherits Rectangle {
+    visible: OfflinePreviewsState.render-visible;
+    height: self.visible ? Metrics.bar-height : 0px;
+    background: Palette.panel;
+    border-width: Metrics.divider-width;
+    border-color: Palette.border;
+    accessible-role: groupbox;
+    accessible-label: OfflinePreviewsState.render-label;
+    accessible-id: "previews.render";
+
+    HorizontalLayout {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
+        padding-top: Metrics.space-xs;
+        padding-bottom: Metrics.space-xs;
+        spacing: Metrics.space-md;
+        Text {
+            text: OfflinePreviewsState.render-label;
+            color: Palette.text;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            visible: OfflinePreviewsState.render-running;
+            width: self.visible ? DialogMetrics.progress-width : 0px;
+            accessible-role: progress-indicator;
+            accessible-label: "Preview Progress";
+            accessible-value: round(clamp(OfflinePreviewsState.render-progress, 0, 1) * 100) + "%";
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: DialogMetrics.progress-height;
+                border-radius: DialogMetrics.progress-height / 2;
+                background: Palette.border;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(OfflinePreviewsState.render-progress, 0, 1);
+                    height: parent.height;
+                    border-radius: DialogMetrics.progress-height / 2;
+                    background: Palette.accent;
+                }
+            }
+        }
+        Button {
+            text: OfflinePreviewsState.render-running ? "Stop" : "Dismiss";
+            accessible-label: OfflinePreviewsState.render-running ? "Stop Rendering Previews" : "Dismiss";
+            accessible-id: OfflinePreviewsState.render-running ? "previews.render.stop" : "previews.render.dismiss";
+            clicked => {
+                Commands.run(OfflinePreviewsState.render-running ? "library.previews.render_stop" : "library.previews.render_dismiss", "");
             }
         }
     }

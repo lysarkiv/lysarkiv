@@ -9,7 +9,8 @@ on).
 
 - **Schema (library v10).** `volumes.preview_policy` (`none`, `viewed`,
   `selected`, `all`; the column defaults to `selected`, but volumes added
-  since #526 are written `viewed`) and `preview_rules_json`
+  since #526 are written `viewed`, and library v21 moved the volumes
+  still on `selected` to `viewed`, keeping their rules) and `preview_rules_json`
   (`{"picked":true}` by default; `rating`, `months`, `collection`);
   `folders.offline` (`pin`, `exclude` or null); `preview_cache.store`
   (`cache` or `durable`), `last_shown_unix_ms` and `stale`, with an
@@ -76,6 +77,34 @@ on).
   (`StandinRequest::stored_only`) and shows it, when current, in place
   of the developed thumbnail; a change of edits drops it from the
   stand-ins (`Standins::forget_developed`).
+- **Render Previews for This Folder (#526).** `render_folder(folder,
+  subfolders)` (`library.previews.render_folder`, Archive menu; the
+  source's folder, with its subfolders when Include Subfolders is on, or a
+  whole volume) makes the developed look of every photo in the folder
+  whose saved preview doesn't show it yet: missing ones, camera previews,
+  stale or out of date ones. It ignores the drive's policy (the user asked
+  for them); they are kept like viewed ones, within the budget, unless
+  the policy pins them. It runs on the pass's thread, one photo at a time
+  and ahead of the policy's work, handling shown and edited photos
+  between two photos. Each photo is read from the catalog again just
+  before it is made, so one made meanwhile is not made twice. A photo
+  Develop is reading goes last, and the job waits for that read (which
+  makes its preview), so its RAW is read once. Develop says when it reads
+  (`set_develop_reading`, from the pool's visible read starting until its
+  first frame, a failure or another photo); the Loupe, which holds its
+  read, never makes the job wait. The wait ends after 10 s at most
+  (`DEVELOP_WAIT_LIMIT`, `OfflineConfig::develop_wait_limit` in tests),
+  and then the file is read. `FolderRender` counts the photos it waited
+  for (`develop_waits`) and the waits that hit the limit
+  (`develop_waits_given_up`). Going back to the grid clears the develop
+  photo (`develop_closed`). `stop_folder_render` cancels the render under way
+  (`folder_cancel`) and keeps what was made. It also ends when the drive
+  is not connected, five photos in a row can't be read, the disk is
+  nearly full (`FREE_SPACE_FLOOR`), or unpinned previews fill the budget.
+  `folder_render()` (and `OfflineStatus::folder`) has its progress; the
+  desktop shows it in a bar along the bottom of the window
+  (`PreviewRenderStatus`, Stop, then Dismiss) and in `ui.inspect`'s
+  `library.folder_render`. A new pass plans when it ends.
 - **Eviction.** Unpinned previews (viewed, or no longer qualifying) share
   the budget, least recently shown first; previews of an offline volume
   are never evicted, pinned or not. `free_space_now` (Free Space Now)

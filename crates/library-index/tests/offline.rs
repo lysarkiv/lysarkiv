@@ -20,9 +20,9 @@ use catalog_sqlite::{
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 use library_index::{
-    IndexConfig, IndexEvent, IndexService, MonitorOptions, Mount, MountSource, OfflineConfig,
-    OfflinePreviews, PREVIEW_LONG_EDGE, PassActivity, Reach, RefreshReason, ThumbnailStore,
-    VolumeEvent, VolumeMonitor, identity_from_mount, probe_directory,
+    FolderRenderState, IndexConfig, IndexEvent, IndexService, MonitorOptions, Mount, MountSource,
+    OfflineConfig, OfflinePreviews, PREVIEW_LONG_EDGE, PassActivity, Reach, RefreshReason,
+    ThumbnailStore, VolumeEvent, VolumeMonitor, identity_from_mount, probe_directory,
 };
 
 const FIXTURES: [&str; 3] = [
@@ -32,6 +32,9 @@ const FIXTURES: [&str; 3] = [
 ];
 
 const SETTLE: Duration = Duration::from_secs(120);
+/// A wait for Develop's read that never ends within a test: a job that
+/// waits when it should not never settles.
+const NO_WAIT_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Default)]
 struct FakeMounts {
@@ -196,9 +199,20 @@ impl Setup {
     }
 
     fn previews(&self, free_space: fn(&Path) -> Option<u64>) -> OfflinePreviews {
+        self.previews_waiting(free_space, library_index::DEVELOP_WAIT_LIMIT)
+    }
+
+    /// With `develop_wait_limit` as the longest Render Previews for This
+    /// Folder waits for Develop's read of a photo.
+    fn previews_waiting(
+        &self,
+        free_space: fn(&Path) -> Option<u64>,
+        develop_wait_limit: Duration,
+    ) -> OfflinePreviews {
         let mut config = OfflineConfig::new(self.catalog(), self.store.clone());
         config.scans = Some(self.service.scan_gate());
         config.free_space = free_space;
+        config.develop_wait_limit = develop_wait_limit;
         OfflinePreviews::start(config).unwrap()
     }
 
@@ -1089,4 +1103,260 @@ fn a_photo_without_an_embedded_preview_keeps_its_last_thumbnail_while_away() {
         .offline_thumbnail(&photo.path)
         .expect("the new one stands in");
     assert_eq!(entry.cache_key, new);
+}
+
+/// Render Previews for This Folder (#526): makes each photo's developed
+/// look at the screen's size, whatever the drive's policy, skips photos
+/// whose preview is current, and makes stale ones again.
+#[test]
+fn render_previews_for_a_folder_makes_missing_and_stale_ones() {
+    require_raw_fixtures!(FIXTURES);
+    let setup = Setup::new("render-folder");
+    let previews = setup.previews(plenty);
+    previews.set_long_edge(1024);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 0, "as viewed: none made yet");
+    let folder = setup.share.join("2024");
+    save_exposure(&setup, &setup.photos[0], 0.5);
+
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!(render.state, FolderRenderState::Finished, "{render:?}");
+    assert_eq!((render.photos, render.total), (3, 3));
+    assert_eq!((render.done, render.made, render.failed), (3, 3, 0));
+    let library = setup.library();
+    for photo in &setup.photos {
+        let stored = library.stored_preview(&photo.id).unwrap().expect("made");
+        assert_eq!(stored.entry.origin, PreviewOrigin::Developed);
+        assert_eq!(stored.entry.width.max(stored.entry.height), 1024);
+        assert!(!stored.stale);
+        assert!(previews.stored_view(&photo.path).expect("view").current);
+    }
+    assert_eq!(setup.preview_files(), 3);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 3, "kept within the budget");
+
+    // Again: every preview is current, nothing to make.
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!(render.state, FolderRenderState::Finished);
+    assert_eq!((render.photos, render.total, render.made), (3, 0, 0));
+
+    // An edit makes one out of date (the pass has not planned since):
+    // only that one is made again.
+    let photo = &setup.photos[1];
+    let before = library.stored_preview(&photo.id).unwrap().expect("kept");
+    save_exposure(&setup, photo, -0.5);
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!((render.total, render.made), (1, 1), "{render:?}");
+    let after = library.stored_preview(&photo.id).unwrap().expect("made");
+    assert!(!after.stale);
+    assert_ne!(after.entry.cache_key, before.entry.cache_key);
+
+    previews.dismiss_folder_render();
+    assert_eq!(previews.status().folder, None);
+}
+
+/// Render Previews for This Folder stops when asked, keeps what it made,
+/// and goes on from there when asked again. A drive that is not connected
+/// ends it with a message.
+#[test]
+fn render_previews_for_a_folder_can_be_stopped() {
+    require_raw_fixtures!(FIXTURES);
+    let setup = Setup::new("render-folder-stop");
+    let previews = setup.previews(plenty);
+    previews.set_long_edge(1024);
+    settle(&previews);
+    let folder = setup.share.join("2024");
+
+    previews.render_folder(&folder, false);
+    let deadline = std::time::Instant::now() + SETTLE;
+    while previews
+        .folder_render()
+        .is_none_or(|render| render.made == 0)
+    {
+        assert!(std::time::Instant::now() < deadline, "the first preview");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    previews.stop_folder_render();
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!(render.state, FolderRenderState::Stopped, "{render:?}");
+    assert!(render.made < 3, "{render:?}");
+    assert_eq!(
+        setup.preview_files() as u64,
+        render.made,
+        "what it made stays"
+    );
+
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let rest = previews.status().folder.expect("progress");
+    assert_eq!(rest.state, FolderRenderState::Finished);
+    assert_eq!((rest.total, rest.made), (3 - render.made, 3 - render.made));
+    assert_eq!(setup.preview_files(), 3);
+
+    setup.unplug();
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let away = previews.status().folder.expect("progress");
+    assert_eq!(away.state, FolderRenderState::Ended);
+    assert!(
+        away.message
+            .as_deref()
+            .is_some_and(|message| message.ends_with("is not connected.")),
+        "{away:?}"
+    );
+    setup.plug_back();
+}
+
+/// Render Previews for This Folder and a photo Develop is reading (#526):
+/// the other photos go first, then the job waits for that read, which
+/// makes the preview, and neither renders it again nor reads its file.
+#[test]
+fn render_previews_for_a_folder_waits_for_develops_read() {
+    require_raw_fixtures!(FIXTURES);
+    let setup = Setup::new("render-folder-develop");
+    let previews = setup.previews_waiting(plenty, NO_WAIT_LIMIT);
+    previews.set_long_edge(1024);
+    settle(&previews);
+    let made = previews.status().made;
+    let folder = setup.share.join("2024");
+    let photo = &setup.photos[0];
+    let camera = raw_loader::RawDecoder.decode(&photo.path).expect("decode");
+    let process = DevelopSettings::default()
+        .to_edit_parameters()
+        .expect("edits")
+        .process;
+    let mosaic = Arc::new(raw_loader::MosaicSource::for_process(camera, process).expect("mosaic"));
+    // Develop opens it and reads it; nothing reads the file from here on.
+    previews.set_develop_photo(Some(&photo.path));
+    previews.set_develop_reading(Some(&photo.path));
+    let away = setup.base.join("away.raf");
+    fs::rename(&photo.path, &away).unwrap();
+
+    previews.render_folder(&folder, false);
+    let deadline = std::time::Instant::now() + SETTLE;
+    while previews
+        .folder_render()
+        .is_none_or(|render| render.done < 2)
+    {
+        assert!(std::time::Instant::now() < deadline, "the other photos");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let waiting = previews.folder_render().expect("progress");
+    assert_eq!(waiting.state, FolderRenderState::Running, "{waiting:?}");
+    assert_eq!((waiting.done, waiting.made, waiting.failed), (2, 2, 0));
+    assert!(setup.library().stored_preview(&photo.id).unwrap().is_none());
+
+    previews.develop_decoded(&photo.path, &mosaic);
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!(render.state, FolderRenderState::Finished, "{render:?}");
+    assert_eq!((render.done, render.made, render.failed), (3, 2, 0));
+    assert_eq!(
+        (render.develop_waits, render.develop_waits_given_up),
+        (1, 0),
+        "{render:?}"
+    );
+    let stored = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("made from Develop's read");
+    assert_eq!(stored.entry.origin, PreviewOrigin::Developed);
+    assert!(!stored.stale);
+    assert_eq!(previews.status().made, made + 3, "each made once");
+    fs::rename(&away, &photo.path).unwrap();
+}
+
+/// Render Previews for This Folder never waits on a photo Develop is not
+/// reading (#526): one open in the Loupe, which holds its read, is made
+/// from its file at once, and so is one whose read is reported as ended
+/// without a decode (as when it fails). One Develop says it reads but
+/// never hands over is made from its file once the wait limit is reached.
+/// The counts of waits show this, whatever the machine's speed: where the
+/// job must not wait the limit is a day, so a wrong wait never settles.
+#[test]
+fn render_previews_for_a_folder_waits_only_for_a_read_under_way() {
+    require_raw_fixtures!(FIXTURES);
+    let setup = Setup::new("render-folder-no-read");
+    let folder = setup.share.join("2024");
+    let last = &setup.photos[2];
+    let finish = |previews: &OfflinePreviews, what: &str| {
+        assert!(previews.wait_settled(SETTLE), "{what}");
+        let render = previews.status().folder.expect("progress");
+        assert_eq!(
+            render.state,
+            FolderRenderState::Finished,
+            "{what}: {render:?}"
+        );
+        assert_eq!((render.made, render.failed), (3, 0), "{what}: {render:?}");
+        render
+    };
+    let discard = |previews: &OfflinePreviews| {
+        previews.discard(catalog_sqlite::PreviewScope::Volume(setup.volume()));
+        assert!(previews.wait_settled(SETTLE));
+        assert_eq!(setup.preview_files(), 0);
+    };
+
+    let previews = setup.previews_waiting(plenty, NO_WAIT_LIMIT);
+    previews.set_long_edge(1024);
+    settle(&previews);
+
+    // The Loupe holds its read: the photo is open, nothing reads it.
+    previews.set_develop_photo(Some(&last.path));
+    previews.render_folder(&folder, false);
+    let render = finish(&previews, "the Loupe's photo");
+    assert_eq!(
+        (render.develop_waits, render.develop_waits_given_up),
+        (0, 0),
+        "the Loupe's photo: {render:?}"
+    );
+
+    // Develop's read starts, the job waits, and the read ends without a
+    // decode: the job stops waiting and reads the file.
+    discard(&previews);
+    previews.set_develop_reading(Some(&last.path));
+    previews.render_folder(&folder, false);
+    let deadline = std::time::Instant::now() + SETTLE;
+    while previews
+        .folder_render()
+        .is_none_or(|render| render.develop_waits < 1)
+    {
+        assert!(std::time::Instant::now() < deadline, "the wait");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let waiting = previews.folder_render().expect("progress");
+    assert_eq!(waiting.state, FolderRenderState::Running, "{waiting:?}");
+    assert_eq!(waiting.done, 2, "{waiting:?}");
+    previews.set_develop_reading(None);
+    let render = finish(&previews, "a read that ended");
+    assert_eq!(
+        (render.develop_waits, render.develop_waits_given_up),
+        (1, 0),
+        "a read that ended: {render:?}"
+    );
+    drop(previews);
+
+    // Develop says it reads and never hands over: at the limit, the file
+    // is read.
+    let previews = setup.previews_waiting(plenty, Duration::from_millis(200));
+    previews.set_long_edge(1024);
+    settle(&previews);
+    discard(&previews);
+    previews.set_develop_photo(Some(&last.path));
+    previews.set_develop_reading(Some(&last.path));
+    previews.render_folder(&folder, false);
+    let render = finish(&previews, "a read never handed over");
+    assert_eq!(
+        (render.develop_waits, render.develop_waits_given_up),
+        (1, 1),
+        "a read never handed over: {render:?}"
+    );
 }

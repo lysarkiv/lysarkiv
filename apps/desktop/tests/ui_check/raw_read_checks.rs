@@ -522,3 +522,57 @@ fn an_edited_compare_candidate_never_shows_its_camera_preview() {
     drop((library, ui));
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+/// Render Previews for This Folder with the folder's last photo open in
+/// the Loupe (#526): the Loupe holds its read, so the job doesn't wait for
+/// one and reads the file itself; the Loupe still reads nothing.
+#[test]
+fn render_previews_for_this_folder_finishes_with_the_loupe_open() {
+    require_raw_fixtures!(@three);
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-render-loupe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let Some(Setup { ui, library, .. }) = setup(&workspace) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    // The job makes the photos in path order: the last one comes last.
+    let last = library
+        .borrow()
+        .photos()
+        .iter()
+        .max_by(|a, b| a.path.cmp(&b.path))
+        .map(|photo| photo.id.clone())
+        .expect("photos");
+    library.borrow_mut().select_id(&last);
+    ui.key('e');
+    assert!(lysarkiv::loupe::active(&ui.app));
+    pump_for(&ui, &library, Duration::from_millis(300));
+    assert!(ui.editor.develop.read_held());
+
+    ui.editor
+        .commands
+        .execute("library.previews.render_folder", &serde_json::Value::Null)
+        .expect("render");
+    wait(&ui, &library, "the folder's previews", &|| {
+        library.borrow().folder_render_report(&ui.app)["state"] == "finished"
+    });
+    let report = library.borrow().folder_render_report(&ui.app);
+    assert_eq!(
+        (report["made"].as_u64(), report["failed"].as_u64()),
+        (Some(3), Some(0)),
+        "{report}"
+    );
+    assert_eq!(
+        report["develop_waits"], 0,
+        "never waited on the Loupe: {report}"
+    );
+    assert!(ui.editor.develop.read_held());
+    assert_eq!(pool(&ui).raw_reads, 0, "the Loupe read nothing");
+
+    ui.editor.develop.shutdown();
+    library.borrow_mut().shutdown();
+    drop((library, ui));
+    let _ = std::fs::remove_dir_all(&workspace);
+}

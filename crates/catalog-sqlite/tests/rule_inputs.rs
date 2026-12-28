@@ -158,7 +158,7 @@ fn a_v19_archive_migrates_to_v20_keeping_its_photos() {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 20);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 21);
     assert!(
         catalog_backups(&workspace.catalog())
             .expect("backups")

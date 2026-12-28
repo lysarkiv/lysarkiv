@@ -89,6 +89,7 @@ pub(in crate::control) fn add(
         // The open photo's chip and notice, the candidate's chip and
         // Previews… as shown (#227 step 3, #526).
         report["offline_view"] = library.offline_view_report(app);
+        report["folder_render"] = library.folder_render_report(app);
         // Missing Photos, the detected moves and the relink sheet
         // (#227 step 4).
         if let (Some(report), Value::Object(relink)) =
