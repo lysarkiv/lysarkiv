@@ -9,10 +9,11 @@ include!(concat!(
 ));
 
 const RAW_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/raw");
+const RAW_FIXTURE_SUMS: &str = include_str!("../../fixtures/raw/SHA256SUMS");
 
 #[test]
 fn cli_reports_drift_for_every_recipe_on_one_camera() {
-    require_raw_fixtures!(@in_dir Path::new(RAW_FIXTURES), ["pentax-k10d-iso100.pef"]);
+    require_raw_fixtures!(@in_dir Path::new(RAW_FIXTURES), RAW_FIXTURE_SUMS, ["pentax-k10d-iso100.pef"]);
     // Process 4 added the base tone curve, so this comparison must measure drift.
     let report = report_for("3", "4", "K10D");
     assert_eq!(report["old_process"], 3);
@@ -23,7 +24,7 @@ fn cli_reports_drift_for_every_recipe_on_one_camera() {
 
 #[test]
 fn cli_detects_process_18_exposure_bias_correction() {
-    require_raw_fixtures!(@in_dir Path::new(RAW_FIXTURES), ["fujifilm-x-pro2-iso500-compressed.raf"]);
+    require_raw_fixtures!(@in_dir Path::new(RAW_FIXTURES), RAW_FIXTURE_SUMS, ["fujifilm-x-pro2-iso500-compressed.raf"]);
     let camera = "X-Pro2 (synthetic bias)";
     let report = report_for("17", "18", camera);
     assert_drift(&report, camera, 6000, 4000);

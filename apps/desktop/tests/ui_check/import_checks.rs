@@ -407,12 +407,7 @@ fn files_under(folder: &Path) -> Vec<String> {
 
 #[test]
 fn import_copy_copies_verified_never_over_a_file_and_knows_what_it_imported() {
-    require_raw_fixtures!([
-        "fujifilm-gfx-50r-iso100-compressed.raf",
-        "fujifilm-x-pro2-iso500-compressed.raf",
-        "pentax-k10d-iso100.pef",
-        "pentax-k10d-iso100-1.pef"
-    ]);
+    require_raw_fixtures!(@three);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")
