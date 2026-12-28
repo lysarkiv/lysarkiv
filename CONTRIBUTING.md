@@ -2,9 +2,9 @@
 
 Thanks for your interest. Here's how this project works, so you don't spend time on something that goes nowhere.
 
-## I'm not accepting pull requests or issues
+## I'm not accepting pull requests or issues at this time
 
-This is a personal project, shared as-is. Issues are turned off, and only the project's collaborators can open pull requests. Nothing is wrong with your idea; I just don't review incoming work.
+This is a personal project, shared as-is. For now, issues are turned off and only the project's collaborators can open pull requests. Nothing is wrong with your idea; I just don't have time to review incoming work.
 
 ## Fork it instead
 

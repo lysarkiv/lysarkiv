@@ -1,8 +1,9 @@
 <h1><img src="docs/img/lysarkiv-stack.svg" width="84" align="left" hspace="10" alt="">Lysarkiv<br><sub><sub>Sort, keep and develop your photos</sub></sub></h1>
 
-A fast, nondestructive RAW photo organiser and developer, written in Rust
+A digital photo archive with a nondestructive RAW editor, written in Rust
 with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 
+> [!NOTE]
 > **Early development, macOS only.** Lysarkiv is shared as-is (see
 > [Project status](#project-status)). There are no signed builds, and the
 > archive and develop formats can still change. The project code is
@@ -10,20 +11,19 @@ with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 
 ![The grid: RAW thumbnails with flags, star ratings and colour labels](docs/img/grid.jpg)
 
-Open a folder of RAW files and the grid shows the first thumbnails within a
-fraction of a second, from the files' embedded previews. Cull from the keyboard, look at photos large in
-the Loupe, develop them on the GPU, and export JPEGs. Edits, ratings and flags
-live in a local SQLite archive, not in the originals. In **Photo ▸ Delete
-Rejected Photos…** or **Remove Photo…**, you can explicitly move originals
-to Trash (or a holding folder on a share), or confirm permanent deletion.
+Lysarkiv is a digital photo archive with a RAW editor built in. It keeps
+track of your photos wherever they live: on the internal disk, an external
+drive or a share. You can sort and cull them, develop RAW and other photos,
+and export the results. Your originals stay as they are. Ratings, edits and
+collections live in a local archive file, so you can always change your mind.
 
-- **Fast browsing.** Thumbnails come from embedded previews, then are
-  replaced by developed ones; folders index in the background.
-- **Keyboard culling.** Flags, stars and colour labels, a filter bar,
-  side-by-side Compare and an N-up Survey; **B** gathers photos into
-  collections.
-- **GPU develop.** A draft appears first, then full-quality tiles for only
-  what is on screen, and slider drags update the photo live.
+- **Import and organise.** Bring photos in from a card or a folder, where
+  they are or copied to a destination. Folders, collections and keywords
+  keep them findable.
+- **Cull from the keyboard.** Flags, stars and colour labels, a filter bar,
+  side-by-side Compare and an N-up Survey.
+- **Develop RAW files on the GPU.** Light, colour, detail, lens
+  corrections, crop and film looks, with live sliders.
 - **Nondestructive edits.** Every change is one undo step, kept per photo
   with its history. Edits name the process version that renders them, so
   an update never silently changes an edited photo.
@@ -35,15 +35,15 @@ to Trash (or a holding folder on a share), or confirm permanent deletion.
 
 ## Why this exists
 
-Photo editing software I used to buy upgrades for became a monthly fee, and
-I wanted something local that I own: no account, no cloud, no subscription.
-Lysarkiv is that tool, built around how I organise and develop my own
-photos.
+The photo software I used to buy upgrades for became a subscription. I
+ended up paying every month just to be able to see my own photos, even when
+my camera sat unused for months. I wanted something local that I own: no
+account, no cloud, no subscription. Lysarkiv is that tool, built around how I
+organise and develop my own photos.
 
-It was built with AI coding agents. I described what I wanted and how it
-should work, and tested the result; I didn't write the code by hand. The
-project's provenance and dependency policies in [`docs/legal`](docs/legal)
-apply to that code just as they would to human-written code.
+I also wanted to see whether one person with AI coding agents could build
+something like this. I decide what it should do, agents write the code, and
+every change is reviewed and tested before it's merged.
 
 ## Project status
 
@@ -51,7 +51,7 @@ I built Lysarkiv for my own use and am sharing it in case it helps someone
 else.
 
 It comes as-is: no support, no roadmap, and no promises about what happens
-next. I'm not taking issues, pull requests, feature requests or questions
+next. At this time I'm not taking issues, pull requests, feature requests or questions
 about how to use it, in any channel. That's a limit on my time, not a
 judgement of you or your idea; it's how I keep this a hobby rather than a
 second job.
@@ -83,7 +83,7 @@ cd lysarkiv
 # Download the sample RAW files for the example below:
 cargo xtask fetch-fixtures
 
-# Open a folder in the grid, with a throwaway archive:
+# Show the sample folder in the grid, with a throwaway archive:
 cargo run --release --locked -p lysarkiv -- \
   --catalog /tmp/try.lysarkiv fixtures/raw
 
@@ -102,12 +102,13 @@ See [Development](docs/development.md) for tests, bundling and benchmarks.
 
 ## The workflow
 
-**Grid → Loupe → Develop → Export.** The header's **Grid**, **Loupe**
+**Import → Grid → Loupe → Develop → Export.** The header's **Grid**, **Loupe**
 and **Develop** buttons switch views; so do the keys.
 
 | Step | What you do | Keys |
 |---|---|---|
-| **Grid** | Open a folder and select photos in the grid. Narrow it with the filter bar. | Arrows, Shift to extend, Cmd-A; Esc keeps one photo |
+| **Import** | Bring photos in from a card or a folder, where they are or copied to a destination. | **Shift-Cmd-I** |
+| **Grid** | Select photos in the grid. Narrow it with the filter bar. | Arrows, Shift to extend, Cmd-A; Esc keeps one photo |
 | **Cull** (any view) | Pick, reject, rate and label. With **Photo ▸ Auto Advance** the next photo follows. Put photos in the target collection. | **P** pick, **X** reject, **U** unflag, **0**–**5** stars, **6**–**9** labels, **B** collection |
 | **Loupe** | Look at one photo large, with its metadata. Compare two or survey several. | **E**, Space or Enter, **I** info, **C** compare, **N** survey, ← → step |
 | **Develop** | Adjust white balance, light, colour, detail, lens and effects. Crop, straighten and remove dust. | **D**, **R** crop, **Q** spots, **W** white balance, **J** clipping, **Y** before/after |
