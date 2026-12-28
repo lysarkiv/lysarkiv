@@ -31,9 +31,9 @@ fn cpu_time() -> Duration {
     Duration::from_secs_f64(seconds)
 }
 
-/// This process's memory: the heap in use (what is allocated now, not
-/// what the allocator keeps for later) and the resident size, in MB.
-fn memory() -> String {
+/// The heap in use, in bytes: what is allocated now, not what the
+/// allocator keeps for later.
+fn heap_in_use() -> f64 {
     let mut stats = libc::malloc_statistics_t {
         blocks_in_use: 0,
         size_in_use: 0,
@@ -42,6 +42,11 @@ fn memory() -> String {
     };
     // SAFETY: a null zone asks for every zone's totals, written to `stats`.
     unsafe { libc::malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+    stats.size_in_use as f64
+}
+
+/// This process's memory: the heap in use and the resident size, in MB.
+fn memory() -> String {
     let output = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
         .output()
@@ -52,7 +57,7 @@ fn memory() -> String {
         .unwrap_or(0.0);
     format!(
         "heap in use {:.0} MB, resident {:.0} MB",
-        stats.size_in_use as f64 / 1e6,
+        heap_in_use() / 1e6,
         rss / 1e3
     )
 }
@@ -297,8 +302,57 @@ fn large_offline_bench() {
         started.elapsed().as_millis()
     );
 
+    // All the Lightroom thumbnail task holds, there since the import: its
+    // queue, the preview index, its catalog connection and its sets (#520).
+    let queued = library
+        .borrow()
+        .lightroom_thumbnail_progress()
+        .map_or(0, |progress| progress.queued);
+    let before = heap_in_use();
+    library.borrow_mut().stop_lightroom_thumbnails();
+    let held = before - heap_in_use();
+    eprintln!(
+        "bench518: Lightroom thumbnail task with {queued} queued held {:.1} MB",
+        held / 1e6
+    );
+
     installed.shutdown();
     library.borrow_mut().shutdown();
+
+    // The Lightroom thumbnail task's work list and the preview index it
+    // looks the photos up in (#520), read once every thread has stopped so
+    // nothing else changes the heap. The smallest of three reads is kept.
+    let db = catalog_sqlite::Library::open(&catalog).expect("catalog");
+    let (mut work_bytes, mut index_bytes) = (f64::MAX, f64::MAX);
+    let (mut photos, mut images) = (0, 0);
+    for _ in 0..3 {
+        let before = heap_in_use();
+        let work = db.lightroom_thumbnail_work().expect("work");
+        let listed = heap_in_use();
+        let index = lightroom_import::previews::PreviewIndex::read(&fixture.catalog);
+        work_bytes = work_bytes.min(listed - before);
+        index_bytes = index_bytes.min(heap_in_use() - listed);
+        (photos, images) = (work.len(), index.len());
+    }
+    eprintln!(
+        "bench518: Lightroom thumbnail work list of {photos} photos {:.1} MB, preview index of {images} {:.1} MB",
+        work_bytes / 1e6,
+        index_bytes / 1e6,
+    );
+    // Each photo had its own copy of the catalog path: about 230 bytes a
+    // photo. Small fixtures are left out, as fixed costs count too much
+    // there. The index has no limit: the heap it shows moves by several MB
+    // between reads of the same index (17 to 24 MB as a sorted list, 23 to
+    // 26 MB as a map), more than the change.
+    if offline >= 50_000 {
+        let per_photo = work_bytes / photos as f64;
+        assert!(
+            per_photo < 185.0,
+            "the Lightroom thumbnail work list holds {per_photo:.0} bytes a photo"
+        );
+    }
+    drop(db);
+
     drop(library);
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);

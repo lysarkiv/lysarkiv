@@ -337,6 +337,11 @@ fn offline_photos_get_thumbnails_from_lightrooms_previews() {
     let work = library.lightroom_thumbnail_work().expect("work");
     assert_eq!(work.len(), 3, "the offline photos, not the one on disk");
     assert!(work.iter().all(|item| item.offline_capable));
+    assert!(
+        work.iter()
+            .all(|item| std::sync::Arc::ptr_eq(&item.catalog_path, &work[0].catalog_path)),
+        "the photos of one catalog share its path, not a copy each"
+    );
 
     let store = workspace.store();
     let run = thumbnails::run(&mut library, &store, 2, true).expect("run");
