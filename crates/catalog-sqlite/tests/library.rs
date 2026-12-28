@@ -1507,10 +1507,10 @@ fn restoring_culling_undoes_a_batch_including_the_review_state() {
 }
 
 #[test]
-fn spike_catalogs_still_migrate_through_both_components() {
-    let workspace = Workspace::new("spike");
+fn legacy_catalogs_still_migrate_through_both_components() {
+    let workspace = Workspace::new("legacy");
     let catalog = workspace.catalog();
-    let connection = Connection::open(&catalog).expect("spike");
+    let connection = Connection::open(&catalog).expect("legacy");
     connection
         .execute_batch(
             "CREATE TABLE assets (
@@ -1521,14 +1521,14 @@ fn spike_catalogs_still_migrate_through_both_components() {
                  asset_id TEXT PRIMARY KEY REFERENCES assets(id),
                  exposure_ev REAL NOT NULL, updated_unix_ms INTEGER NOT NULL
              ) WITHOUT ROWID;
-             INSERT INTO assets VALUES ('spike-id', '/old/root/x.pef', 0);
-             INSERT INTO edit_state VALUES ('spike-id', 0.75, 1);",
+             INSERT INTO assets VALUES ('legacy-id', '/old/root/x.pef', 0);
+             INSERT INTO edit_state VALUES ('legacy-id', 0.75, 1);",
         )
         .expect("spike schema");
     drop(connection);
     let library = Library::open(&catalog).expect("migrate");
     let photo = library
-        .photo(&PhotoId::from_catalog("spike-id"))
+        .photo(&PhotoId::from_catalog("legacy-id"))
         .expect("query")
         .expect("imported");
     assert_eq!(photo.format, "pef");

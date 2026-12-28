@@ -53,8 +53,8 @@ impl WorkingLinearRgb {
     /// A deterministic FNV-1a checksum over every channel's little-endian
     /// IEEE-754 bit pattern, in row-major, RGB-interleaved order.
     ///
-    /// This is bit-for-bit compatible with the `raw-color` spike's checksum,
-    /// so historical reference values remain valid across the promotion.
+    /// This is bit-for-bit compatible with an earlier RAW/colour
+    /// experiment's checksum, so historical reference values remain valid.
     pub fn checksum(&self) -> u64 {
         fnv1a(
             self.pixels
@@ -121,8 +121,8 @@ mod tests {
     }
 
     #[test]
-    fn checksum_matches_known_spike_value_for_single_pixel() {
-        // Cross-checked against the raw-color spike's fnv1a-over-le-bytes
+    fn checksum_matches_known_value_for_single_pixel() {
+        // Cross-checked against an earlier experiment's fnv1a-over-le-bytes
         // implementation for the same single-pixel input.
         let image = WorkingLinearRgb::new(dimensions(1, 1), vec![[0.0, 0.0, 0.0]])
             .expect("valid working image");

@@ -210,7 +210,7 @@ fn busy(attempt: i32) -> bool {
 }
 
 /// A stable catalog photo identity. New photos receive a random UUID; photos
-/// imported from the catalog/preview spike keep that catalog's asset id.
+/// imported from an earlier catalog/preview experiment keep its asset id.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct PhotoId(String);
 
