@@ -147,6 +147,11 @@ fn photo_named<'a>(catalog: &'a [catalog_sqlite::LibraryPhoto], name: &str) -> &
 
 #[test]
 fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
+    require_raw_fixtures!([
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "pentax-k10d-iso100.pef"
+    ]);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")

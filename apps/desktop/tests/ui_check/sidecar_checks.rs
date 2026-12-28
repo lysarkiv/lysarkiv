@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn info_panel_refreshes_sidecar_state() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     crate::assert_test_mode();
     let workspace =
         std::env::temp_dir().join(format!("desktop-sidecar-check-{}", std::process::id()));

@@ -341,6 +341,7 @@ fn tone_curve_editor_drags_points_regions_and_splits_one_step_each() {
 /// as one step, and hovering marks that tone on the plot.
 #[test]
 fn the_target_tool_moves_the_curve_where_the_photo_tone_falls() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     // The window and the Develop controller together outgrow a test
     // thread's 2 MB stack in a debug build.
     let check = std::thread::Builder::new()

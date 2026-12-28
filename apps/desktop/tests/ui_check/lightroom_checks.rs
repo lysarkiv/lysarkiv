@@ -298,6 +298,11 @@ fn lightroom_info(library: &RefCell<LibraryController>, label: &str) -> Option<S
 /// spots; its beach an AI Subject mask, which is never carried.
 #[test]
 fn lightroom_develop_settings_import_with_policy_report_and_undo() {
+    require_raw_fixtures!([
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "pentax-k10d-iso100.pef"
+    ]);
     use catalog_sqlite::{EditCatalog, PhotoId};
 
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
@@ -842,6 +847,11 @@ fn lightroom_reference_shows_beside_develop(
 /// `.lrcat` and its lock file are never changed. The dialog fits the
 /// harness window and a 13" screen.
 pub(super) fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() {
+    require_raw_fixtures!([
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "pentax-k10d-iso100.pef"
+    ]);
     use crate::control::widgets;
     use lightroom_import::synthetic;
     use serde_json::{Value, json};
@@ -1289,6 +1299,11 @@ pub(super) fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() 
 /// photos to Lightroom's collections as one archive undo step; a second
 /// run finds nothing to do. The dialog fits a 13" screen.
 pub(super) fn lightroom_backfill_dry_runs_applies_and_undoes_as_one_step() {
+    require_raw_fixtures!([
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "pentax-k10d-iso100.pef"
+    ]);
     use crate::control::widgets;
     use catalog_sqlite::KeywordTarget;
     use lightroom_import::synthetic;

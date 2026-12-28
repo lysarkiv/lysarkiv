@@ -80,6 +80,12 @@ run just after its first creation; a second no-op build should be cached.
 The extracted UI is still a large compilation unit; isolation removes its
 duplicate test compile but does not by itself bring its peak below 3 GB.
 
+If you do not have the RAW test files, run `cargo xtask fetch-fixtures`.
+It uses `curl` to download the nine CC0 samples from RawDB and checks each
+file's size and SHA-256 before installing it in `fixtures/raw`. It leaves
+existing files alone and reports any mismatch. Tests that need a missing
+file skip and print the fetch command (pass `--nocapture` to see the message).
+
 The reviewed fixtures are the Pentax K10D PEF (Bayer), the Fujifilm X-Pro2
 RAF (X-Trans), the Fujifilm GFX 50R RAF (Bayer), the Nikon Z 50's 12-
 and 14-bit lossless NEFs (Bayer), and the Canon EOS 5D Mark II's and EOS 5D's

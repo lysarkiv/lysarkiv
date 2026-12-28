@@ -1,15 +1,16 @@
 use super::*;
 
+const SESSION_FIXTURES: [&str; 2] = [
+    "pentax-k10d-iso100.pef",
+    "fujifilm-x-pro2-iso500-compressed.raf",
+];
+
 /// A folder of `count` photos: hard links to (or copies of) the fixtures.
 fn many_photos(folder: &Path, count: usize) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
-    let sources = [
-        "pentax-k10d-iso100.pef",
-        "fujifilm-x-pro2-iso500-compressed.raf",
-    ];
     std::fs::create_dir_all(folder).expect("folder");
     for index in 0..count {
-        let source = fixtures.join(sources[index % sources.len()]);
+        let source = fixtures.join(SESSION_FIXTURES[index % SESSION_FIXTURES.len()]);
         let extension = source.extension().expect("extension");
         let link = folder
             .join(format!("photo-{index:03}"))
@@ -21,6 +22,7 @@ fn many_photos(folder: &Path, count: usize) {
 }
 
 pub(super) fn library_round_trip_keeps_the_scroll_position_and_selection() {
+    require_raw_fixtures!(SESSION_FIXTURES);
     let workspace =
         std::env::temp_dir().join(format!("desktop-library-scroll-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -111,6 +113,7 @@ const SESSION_PHOTOS: usize = 120;
 ///
 /// [`open_files::BUDGET`]: crate::open_files::BUDGET
 pub(super) fn a_long_library_session_stays_within_the_open_file_budget() {
+    require_raw_fixtures!(SESSION_FIXTURES);
     let mut command = std::process::Command::new(std::env::current_exe().expect("the test binary"));
     command.args([
         "ui_check::long_library_session",
@@ -243,6 +246,7 @@ pub(super) fn a_hanging_child_fails_within_its_limit() {
 /// opened in Develop and back, and an edit pasted onto them, which
 /// develops their thumbnails; then the app shuts the Library down.
 pub(super) fn long_library_session() {
+    require_raw_fixtures!(SESSION_FIXTURES);
     use crate::open_files;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -383,6 +387,11 @@ pub(super) fn long_library_session() {
 /// leave the catalog consistent: every photo is either indexed, with its
 /// thumbnail on disk, or still pending for the next scan.
 pub(super) fn library_shutdown_during_indexing_joins_promptly_and_keeps_the_catalog_consistent() {
+    require_raw_fixtures!([
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "pentax-k10d-iso100.pef"
+    ]);
     use catalog_sqlite::{Availability, IndexState, Library, PhotoFilter};
 
     const COPIES: usize = 16;

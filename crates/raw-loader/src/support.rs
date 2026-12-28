@@ -306,10 +306,6 @@ mod tests {
                     .unwrap_or_else(|| panic!("{fixture} is not an accepted format"));
                 assert_eq!(format.extension, body.format, "{fixture}");
                 assert!(
-                    root.join(fixture).is_file(),
-                    "{fixture} is not in fixtures/raw"
-                );
-                assert!(
                     sums.lines()
                         .any(|line| line.ends_with(&format!("  {fixture}"))),
                     "{fixture} is not in SHA256SUMS"

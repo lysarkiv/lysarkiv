@@ -68,6 +68,7 @@ fn photo_menu_library(
 
 #[test]
 fn right_click_opens_the_photo_menu_in_every_view() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     let (mut ui, library, workspace) = photo_menu_library("views", &three_fixtures());
     let app = ui.app.clone_strong();
@@ -269,6 +270,7 @@ fn right_click_opens_the_photo_menu_in_every_view() {
 /// the status line says why, and nothing applies to the open photo.
 #[test]
 fn a_photo_that_cannot_open_gets_no_menu() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     let folder = std::env::temp_dir().join(format!(
         "desktop-photo-menu-originals-{}",
@@ -333,6 +335,7 @@ fn a_photo_that_cannot_open_gets_no_menu() {
 /// and in Compare Versions makes its side the active one.
 #[test]
 fn another_version_of_the_photo_is_another_target() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     let (mut ui, library, workspace) = photo_menu_library("versions", &three_fixtures());
     let app = ui.app.clone_strong();

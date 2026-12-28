@@ -13,6 +13,7 @@ use crate::{CullState, LibraryState, browse};
 
 #[test]
 fn flags_toggle_off_on_one_photo_and_a_batch_as_one_undo_step() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-flag-toggle-check-{}", std::process::id()));

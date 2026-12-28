@@ -30,6 +30,12 @@
 //!   most one of them and wait while a tile on screen waits. Reading a file
 //!   marks it recently used.
 
+#[cfg(test)]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -644,6 +650,7 @@ mod tests {
 
     #[test]
     fn a_sharpen_only_edit_is_developed_and_shows() {
+        require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
         let mut sharpened = DevelopSettings::default();
         sharpened.adjustments.detail.sharpen_amount = 100.0;
         assert!(shows_develop_edits(&sharpened), "Detail is a develop edit");
@@ -671,6 +678,7 @@ mod tests {
 
     #[test]
     fn a_texture_or_clarity_edit_is_developed_and_shows() {
+        require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
         let photo = PhotoId::from_catalog("a");
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
@@ -707,6 +715,7 @@ mod tests {
 
     #[test]
     fn a_black_white_only_edit_is_developed_grey() {
+        require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
         let mut grey = DevelopSettings::default();
         grey.adjustments.black_white = develop_settings::BlackWhiteAdjustments::with_filter(
             develop_settings::BlackWhiteFilter::Red,
@@ -862,6 +871,7 @@ mod tests {
 
     #[test]
     fn develops_decoded_open_photo_like_the_file() {
+        require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
         let mut settings = DevelopSettings::default();

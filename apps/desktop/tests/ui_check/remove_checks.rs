@@ -100,6 +100,7 @@ fn files_in(folder: &Path) -> Vec<String> {
 
 #[test]
 fn delete_rejected_and_move_to_trash_are_undoable() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
@@ -589,6 +590,7 @@ impl Drop for DeleteWorkspace {
 
 #[test]
 fn photo_deletion_permanent_uses_the_confirmed_file_identities() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let workspace = DeleteWorkspace::new("permanent", &["a.pef", "b.pef", "shared.pef"]);
     let shoot = &workspace.shoot;
     std::fs::write(shoot.join("a.JPG"), b"jpeg").unwrap();
@@ -674,6 +676,7 @@ fn photo_deletion_permanent_uses_the_confirmed_file_identities() {
 
 #[test]
 fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let workspace = DeleteWorkspace::new("holding", &["a.pef", "b.pef"]);
     let share = workspace.shoot.parent().unwrap();
     std::fs::write(workspace.shoot.join("a.xmp"), b"sidecar").unwrap();
@@ -974,6 +977,7 @@ fn change_saved_share_ids(path: &Path) {
 
 #[test]
 fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let workspace = DeleteWorkspace::new(
         "stuck",
         &[
@@ -1153,6 +1157,7 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
 /// the file name is one plain colour.
 #[test]
 fn photo_removal_review_captions_sit_below_the_thumbnail() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let workspace = DeleteWorkspace::new("captions", &["a.pef"]);
     let mut ui = Harness::start(&workspace.paths.catalog);
     let library = super::test_library(&ui, workspace.paths.clone());
@@ -1200,6 +1205,7 @@ fn photo_removal_review_captions_sit_below_the_thumbnail() {
 
 #[test]
 fn photo_removal_review_toggles_fit_with_even_padding() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let workspace = DeleteWorkspace::new("toggle-padding", &["a.pef", "b.pef"]);
     std::fs::write(workspace.shoot.join("a.JPG"), b"jpeg").unwrap();
     std::fs::write(workspace.shoot.join("a.xmp"), b"sidecar").unwrap();

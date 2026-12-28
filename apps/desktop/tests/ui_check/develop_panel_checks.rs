@@ -962,6 +962,7 @@ pub(super) fn luts_panel_previews_applies_renames_moves_and_deletes() {
 /// Pick button follows (#113). Picking needs the opened photo, so this runs
 /// the develop pool on a headless GPU adapter and passes without one.
 pub(super) fn white_balance_pick_button_follows_a_pick_on_the_photo() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     const PICK: &str = "develop.white_balance.pick";
     let Some(compositor) = headless_compositor() else {
         eprintln!("no GPU adapter; skipping");
@@ -1043,6 +1044,7 @@ pub(super) fn white_balance_pick_button_follows_a_pick_on_the_photo() {
 /// `PHOTO_WORKFLOW_UI_SNAPSHOT` set it saves the window picking and
 /// previewing, and prints how long each previewed pointer move takes.
 pub(super) fn white_balance_preview_follows_the_pointer_while_option_is_held() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use crate::control::widgets;
 
     let Some(compositor) = headless_compositor() else {

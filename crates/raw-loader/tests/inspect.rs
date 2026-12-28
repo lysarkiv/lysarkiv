@@ -1,3 +1,8 @@
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::path::{Path, PathBuf};
 
 use raw_loader::{ExifOrientation, InspectOptions, MosaicSource, RawDecodeError, RawDecoder};
@@ -14,6 +19,13 @@ const WITH_PREVIEW: InspectOptions = InspectOptions {
 
 #[test]
 fn reviewed_fixtures_report_capture_metadata_and_embedded_previews() {
+    require_raw_fixtures!([
+        "pentax-k10d-iso100.pef",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "nikon-z-50-iso250-12bit-lossless.nef",
+        "nikon-z-50-iso250-14bit-lossless.nef"
+    ]);
     for (name, make, model, expected) in [
         ("pentax-k10d-iso100.pef", "Pentax", "K10D", (640, 428)),
         (
@@ -73,6 +85,12 @@ fn reviewed_fixtures_report_capture_metadata_and_embedded_previews() {
 
 #[test]
 fn inspection_dimensions_match_a_full_decode() {
+    require_raw_fixtures!([
+        "pentax-k10d-iso100.pef",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "nikon-z-50-iso250-12bit-lossless.nef"
+    ]);
     for name in [
         "pentax-k10d-iso100.pef",
         "fujifilm-x-pro2-iso500-compressed.raf",
@@ -105,6 +123,7 @@ fn inspection_dimensions_match_a_full_decode() {
 
 #[test]
 fn unsupported_and_malformed_files_fail_without_panicking() {
+    require_raw_fixtures!(["fujifilm-x-pro2-iso500-compressed.raf"]);
     let directory = std::env::temp_dir().join(format!("raw-loader-inspect-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("directory");
     let jpeg = directory.join("photo.jpg");
@@ -137,6 +156,13 @@ fn unsupported_and_malformed_files_fail_without_panicking() {
 /// a black box) reports it.
 #[test]
 fn reviewed_fixtures_report_full_exif_and_the_recipe() {
+    require_raw_fixtures!([
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "pentax-k10d-iso100.pef",
+        "nikon-z-50-iso250-12bit-lossless.nef",
+        "nikon-z-50-iso250-14bit-lossless.nef"
+    ]);
     use photo_metadata::{FujifilmRecipe, LensSpecification, NikonPictureControl, labels};
 
     let details = |name: &str| {

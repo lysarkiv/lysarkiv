@@ -76,6 +76,7 @@ pub(super) fn close(workspace: PathBuf, ui: Harness, library: Rc<RefCell<Library
 
 #[test]
 fn grid_return_keeps_position_and_reveals_the_current_photo() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let (workspace, mut ui, library) = open_grid("grid-return");
     let app = ui.app.clone_strong();
     let state = app.global::<LibraryState>();
@@ -182,6 +183,7 @@ fn bottom_of(ui: &Harness, id: &str) -> f32 {
 // last row and the current photo stay fully above them.
 #[test]
 fn grid_stays_above_the_status_bars() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let (workspace, mut ui, library) = open_grid("grid-status-bars");
     let app = ui.app.clone_strong();
     app.global::<ExportState>().set_status_visible(true);

@@ -37,16 +37,17 @@ fn one_heavy_test_at_a_time() -> MutexGuard<'static, ()> {
     HEAVY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 fn fixture(name: &str) -> Option<PathBuf> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/raw")
-        .join(name);
-    if path.is_file() {
-        Some(path)
-    } else {
-        eprintln!("SKIPPED: fixture {} is absent", path.display());
-        None
-    }
+    require_raw_fixtures!(@available [name]).then(|| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/raw")
+            .join(name)
+    })
 }
 
 fn edits(process: ProcessVersion, exposure_ev: f32) -> EditParameters {

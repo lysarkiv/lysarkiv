@@ -15,6 +15,11 @@
 //! - binned levels must be deterministic, region-composable and inside the
 //!   #33 draft gates against the reference box-reduced on the same grid.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::path::{Path, PathBuf};
 
 use image_domain::{ProcessVersion, WorkingLinearRgb};
@@ -31,6 +36,7 @@ fn fixture(file_name: &str) -> PathBuf {
 
 #[test]
 fn pentax_k10d_region_and_binning_contract() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     check_fixture(
         "pentax-k10d-iso100.pef",
         ProcessVersion::LATEST,
@@ -41,6 +47,7 @@ fn pentax_k10d_region_and_binning_contract() {
 
 #[test]
 fn fujifilm_x_pro2_region_and_binning_contract() {
+    require_raw_fixtures!(["fujifilm-x-pro2-iso500-compressed.raf"]);
     check_fixture(
         "fujifilm-x-pro2-iso500-compressed.raf",
         ProcessVersion::LATEST,
@@ -51,6 +58,7 @@ fn fujifilm_x_pro2_region_and_binning_contract() {
 
 #[test]
 fn fujifilm_x_pro2_process_2_region_and_binning_contract() {
+    require_raw_fixtures!(["fujifilm-x-pro2-iso500-compressed.raf"]);
     check_fixture(
         "fujifilm-x-pro2-iso500-compressed.raf",
         ProcessVersion::V2,
@@ -61,6 +69,7 @@ fn fujifilm_x_pro2_process_2_region_and_binning_contract() {
 
 #[test]
 fn fujifilm_x_pro2_dr200_region_and_binning_contract() {
+    require_raw_fixtures!(["fujifilm-x-pro2-iso500-compressed.raf"]);
     let file_name = "fujifilm-x-pro2-iso500-compressed.raf";
     let mut bytes = std::fs::read(fixture(file_name)).expect("read fixture");
     raw_loader::set_development_dynamic_range(&mut bytes, 200).expect("maker notes");
@@ -84,6 +93,7 @@ fn fujifilm_x_pro2_dr200_region_and_binning_contract() {
 
 #[test]
 fn fujifilm_gfx_50r_region_and_binning_contract() {
+    require_raw_fixtures!(["fujifilm-gfx-50r-iso100-compressed.raf"]);
     check_fixture(
         "fujifilm-gfx-50r-iso100-compressed.raf",
         ProcessVersion::LATEST,
@@ -94,6 +104,7 @@ fn fujifilm_gfx_50r_region_and_binning_contract() {
 
 #[test]
 fn nikon_z_50_12_bit_region_and_binning_contract() {
+    require_raw_fixtures!(["nikon-z-50-iso250-12bit-lossless.nef"]);
     check_fixture(
         "nikon-z-50-iso250-12bit-lossless.nef",
         ProcessVersion::LATEST,
@@ -104,6 +115,7 @@ fn nikon_z_50_12_bit_region_and_binning_contract() {
 
 #[test]
 fn nikon_z_50_14_bit_region_and_binning_contract() {
+    require_raw_fixtures!(["nikon-z-50-iso250-14bit-lossless.nef"]);
     check_fixture(
         "nikon-z-50-iso250-14bit-lossless.nef",
         ProcessVersion::LATEST,
@@ -116,6 +128,7 @@ fn nikon_z_50_14_bit_region_and_binning_contract() {
 /// with its own `BaselineExposure` applied.
 #[test]
 fn apple_proraw_region_and_binning_contract() {
+    require_raw_fixtures!(["apple-iphone-16-pro-max-proraw.dng"]);
     let file_name = "apple-iphone-16-pro-max-proraw.dng";
     let camera = RawDecoder
         .decode(fixture(file_name))
@@ -415,6 +428,7 @@ fn check_binning(
 
 #[test]
 fn unsupported_bin_factors_are_rejected() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let camera = RawDecoder
         .decode(fixture("pentax-k10d-iso100.pef"))
         .expect("reviewed RAW decodes");

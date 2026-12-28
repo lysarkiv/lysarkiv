@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn culling_keys_badges_undo_auto_advance_and_relaunch() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-culling-check-{}", std::process::id()));

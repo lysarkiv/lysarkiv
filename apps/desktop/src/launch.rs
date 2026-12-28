@@ -105,6 +105,10 @@ fn redirect_output_to_log() -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/raw_test_guard.rs"
+    ));
     use super::*;
 
     #[test]
@@ -127,6 +131,11 @@ mod tests {
     #[test]
     fn a_bundled_launch_never_falls_back_to_the_checkout_fixture() {
         assert_eq!(default_raw_path(true), None);
+    }
+
+    #[test]
+    fn a_checkout_launch_falls_back_to_the_checkout_fixture() {
+        require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
         let fixture = default_raw_path(false).expect("checkout fixture");
         assert!(fixture.ends_with("fixtures/raw/pentax-k10d-iso100.pef"));
     }

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn smart_folder_picker_and_legacy_paths_survive_offline_remount() {
+    require_raw_fixtures!(@three);
     let workspace =
         std::env::temp_dir().join(format!("smart-folder-picker-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);

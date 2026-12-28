@@ -1,6 +1,11 @@
 //! Quitting during the offline pass's thumbnail moves (#234). In a test
 //! binary of its own: closing the process's write gate is for good.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -85,6 +90,7 @@ fn rows_match_files(catalog: &Path, store: &ThumbnailStore, root: &Path) -> (usi
 
 #[test]
 fn quitting_during_thumbnail_moves_leaves_every_row_naming_its_file() {
+    require_raw_fixtures!(FIXTURES);
     let base = std::env::temp_dir().join(format!("pwl234-offline-quit-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();

@@ -6,6 +6,7 @@ use super::*;
 /// merge, delete and purge as undo steps, Danish-aware names, the
 /// sidebar's filter and the 13" fit.
 pub(super) fn keyword_tree_sidebar_dialogs_and_undo() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
     use serde_json::{Value, json};
 

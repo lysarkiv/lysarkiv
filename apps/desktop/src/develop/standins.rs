@@ -11,6 +11,12 @@
 //! (#87); a window that asks for a photo under a different geometry (it was
 //! cropped since) drops the old stand-in and decodes it anew.
 
+#[cfg(test)]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -162,6 +168,10 @@ mod tests {
 
     #[test]
     fn keeps_only_the_window_and_reports_the_wanted_arrival() {
+        require_raw_fixtures!([
+            "pentax-k10d-iso100.pef",
+            "fujifilm-x-pro2-iso500-compressed.raf"
+        ]);
         let (k10d, x_pro2) = (
             fixture("pentax-k10d-iso100.pef"),
             fixture("fujifilm-x-pro2-iso500-compressed.raf"),

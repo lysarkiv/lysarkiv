@@ -37,6 +37,7 @@ fn workspace(name: &str) -> (PathBuf, PathBuf, library::LibraryPaths) {
 
 #[test]
 fn export_quality_can_undo_after_it_is_clamped() {
+    require_raw_fixtures!(@three);
     let (workspace, catalog, paths) = workspace("export");
     let mut ui = Harness::start(&catalog);
     let library = super::test_library(&ui, paths);
@@ -83,6 +84,7 @@ fn export_quality_can_undo_after_it_is_clamped() {
 
 #[test]
 fn info_fields_can_undo_after_commit_and_cancel() {
+    require_raw_fixtures!(@three);
     let (workspace, catalog, paths) = workspace("info");
     let mut ui = Harness::start(&catalog);
     let library = super::test_library(&ui, paths);
@@ -132,6 +134,7 @@ fn info_fields_can_undo_after_commit_and_cancel() {
 
 #[test]
 fn the_search_field_can_undo_after_esc_clears_it() {
+    require_raw_fixtures!(@three);
     let (workspace, catalog, paths) = workspace("search");
     let mut ui = Harness::start(&catalog);
     let library = super::test_library(&ui, paths);
@@ -174,6 +177,7 @@ fn the_search_field_can_undo_after_esc_clears_it() {
 
 #[test]
 fn the_preset_filter_can_undo_after_esc_clears_it() {
+    require_raw_fixtures!(@three);
     let (workspace, catalog, paths) = workspace("presets");
     let mut ui = Harness::start(&catalog);
     let library = super::test_library(&ui, paths);

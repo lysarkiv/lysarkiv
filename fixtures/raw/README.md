@@ -7,6 +7,10 @@ requires submitters to own their images and license every sample set under CC0.
 The set records do not identify the uploaders, so this repository makes no more
 specific authorship claim.
 
+Run `cargo xtask fetch-fixtures` from the workspace to fetch missing files.
+The command uses `SHA256SUMS` and the set records below to verify the size
+and SHA-256 of each download. It leaves existing files unchanged.
+
 | Local file | RawDB set/path | Published size | Published SHA-256 |
 |---|---|---:|---|
 | `pentax-k10d-iso100.pef` | [`Pentax/K10D`](https://rawdb.dnglab.org/api/sets/Pentax/K10D): `raw_modes/PENTAX K10D_RAW_ISO_100.PEF` | 9,561,139 | `e35ae4154a468be3154f5f462e884ba5941f010d3e8f23d347fbec14809f44d3` |

@@ -1,3 +1,9 @@
+#[cfg(test)]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 pub mod develop;
 pub mod standin;
 
@@ -847,6 +853,7 @@ mod tests {
 
     #[test]
     fn every_reviewed_raw_reaches_a_current_gpu_frame_off_thread() {
+        require_raw_fixtures!(@three);
         let Some((device, queue)) = headless_device() else {
             eprintln!("skipping preview-service integration: no compatible adapter");
             return;

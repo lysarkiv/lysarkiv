@@ -326,6 +326,7 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
 /// Fujifilm files), takes its width from the grid and fits a 13" screen;
 /// `ui.inspect`'s `info` reports what it shows, also while hidden.
 pub(super) fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_screen() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
 
     let fixtures = three_fixtures();
@@ -501,6 +502,7 @@ pub(super) fn info_panel_shows_the_current_photos_metadata_and_fits_a_13_inch_sc
 /// keywords and filters on keywords; the Loupe edits its own photo; and it
 /// all fits a 13" screen.
 pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_searches_it() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
 
     let fixtures = three_fixtures();
@@ -839,6 +841,7 @@ pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_search
 
 #[test]
 fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     use super::preferences_checks::click_setting;
     use serde_json::json;
@@ -1001,6 +1004,7 @@ fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
 /// when the library starts again.
 #[test]
 fn a_waiting_sidecar_is_saved_after_a_restart() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     use serde_json::json;
     use std::fs;

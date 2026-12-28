@@ -30,6 +30,11 @@ use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize};
 
 use super::*;
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 // Keep existing fully qualified test names (including --exact callers).
 // New checks can use a regular #[test] in their own area.
 macro_rules! legacy_checks {

@@ -107,6 +107,10 @@ fn heading_ink(ui: &Harness, section: &str, ink: (u8, u8, u8)) -> u32 {
 
 #[test]
 fn sidebar_carets_read_and_sections_stand_apart_in_both_themes() {
+    require_raw_fixtures!([
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "fujifilm-x-pro2-iso500-compressed.raf"
+    ]);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
         std::env::temp_dir().join(format!("desktop-sidebar-check-{}", std::process::id()));

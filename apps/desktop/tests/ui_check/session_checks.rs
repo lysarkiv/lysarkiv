@@ -143,6 +143,7 @@ fn open_three(
 
 #[test]
 fn a_relaunch_compares_the_same_versions_and_keeps_the_survivor_if_one_is_deleted() {
+    require_raw_fixtures!(@three);
     let workspace = workspace("session-compare");
     let catalog = workspace.join("catalog.sqlite3");
     let (mut ui, library) = launch(&catalog);
@@ -211,6 +212,7 @@ fn a_relaunch_compares_the_same_versions_and_keeps_the_survivor_if_one_is_delete
 
 #[test]
 fn a_relaunch_leaves_compare_when_the_saved_filter_hides_the_candidate() {
+    require_raw_fixtures!(@three);
     let workspace = workspace("session-filtered-compare");
     let catalog = workspace.join("catalog.sqlite3");
     let (mut ui, library) = launch(&catalog);
@@ -239,6 +241,7 @@ fn a_relaunch_leaves_compare_when_the_saved_filter_hides_the_candidate() {
 
 #[test]
 fn a_relaunch_surveys_the_same_photos_and_preserves_the_others_if_one_is_gone() {
+    require_raw_fixtures!(@three);
     let workspace = workspace("session-survey");
     let catalog = workspace.join("catalog.sqlite3");
     let folder = workspace.join("photos");
@@ -279,11 +282,13 @@ fn a_relaunch_surveys_the_same_photos_and_preserves_the_others_if_one_is_gone() 
 
 #[test]
 fn a_relaunch_restores_develop_zoom_only_for_the_same_photo_and_shape() {
+    require_raw_fixtures!(@three);
     check_zoom_relaunch("develop", 'd');
 }
 
 #[test]
 fn a_relaunch_restores_loupe_zoom_only_for_the_same_photo_and_shape() {
+    require_raw_fixtures!(@three);
     check_zoom_relaunch("loupe", 'e');
 }
 
@@ -510,6 +515,7 @@ fn window_state_round_trips_and_falls_back_on_the_primary_screen() {
 
 #[test]
 fn a_relaunch_reopens_develop_on_the_photo_in_the_filtered_collection() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace = workspace("session-reopen-check");
     let catalog = workspace.join("catalog.sqlite3");
@@ -627,6 +633,7 @@ fn a_relaunch_reopens_develop_on_the_photo_in_the_filtered_collection() {
 
 #[test]
 fn a_relaunch_falls_back_to_all_photos_when_the_folder_is_offline_or_gone() {
+    require_raw_fixtures!(@three);
     let workspace = workspace("session-offline-check");
     let folder = workspace.join("photos");
     std::fs::create_dir_all(&folder).expect("folder");
@@ -717,6 +724,7 @@ fn a_relaunch_falls_back_to_all_photos_when_the_folder_is_offline_or_gone() {
 
 #[test]
 fn a_relaunch_does_not_wait_on_a_folder_whose_disk_is_stuck() {
+    require_raw_fixtures!(@three);
     let workspace = std::fs::canonicalize(workspace("session-stuck-check")).expect("workspace");
     let folder = workspace.join("photos");
     std::fs::create_dir_all(&folder).expect("folder");

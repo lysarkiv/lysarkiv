@@ -8,6 +8,7 @@ use super::*;
 /// `PHOTO_WORKFLOW_UI_SNAPSHOT=/path/prefix cargo test --release -p
 /// lysarkiv -- --ignored ui_rollout_screenshots`.
 pub(super) fn ui_rollout_screenshots() {
+    require_raw_fixtures!(@three);
     use i_slint_core::window::WindowInner;
     use serde_json::{Value, json};
 

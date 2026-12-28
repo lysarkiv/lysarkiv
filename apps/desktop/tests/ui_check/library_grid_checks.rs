@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn library_indexes_navigates_opens_develop_and_returns_by_id() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-library-check-{}", std::process::id()));
@@ -150,6 +151,7 @@ pub(super) fn library_indexes_navigates_opens_develop_and_returns_by_id() {
 /// say "Camera not validated" in Info and the validated bodies (the Canon
 /// CR2s among them) say nothing; D opens the 14-bit NEF in Develop.
 pub(super) fn the_library_indexes_every_fixture_format_nefs_included() {
+    require_raw_fixtures!(@all);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
         std::env::temp_dir().join(format!("desktop-library-formats-{}", std::process::id()));
@@ -349,6 +351,7 @@ fn synthetic_photos(folder: &Path, count: usize) -> Vec<catalog_sqlite::LibraryP
 }
 
 pub(super) fn filter_bar_filmstrip_and_filtered_sequence() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-filter-check-{}", std::process::id()));

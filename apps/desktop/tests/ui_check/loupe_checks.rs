@@ -41,6 +41,7 @@ fn loupe_library(
 /// and N to Survey. Space in the Loupe toggles the zoom, Fit and 100 % or
 /// the last zoom used (#196).
 pub(super) fn the_loupe_is_entered_and_left_from_every_view() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
 
     let (mut ui, library, workspace, ids) = loupe_library("views");
@@ -254,6 +255,7 @@ pub(super) fn the_loupe_is_entered_and_left_from_every_view() {
 /// Library's step, and the develop keys do nothing. Develop keeps the
 /// keys, with a toast instead of the chip.
 pub(super) fn the_loupe_culls_and_steps_in_the_grids_order() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
 
     let (mut ui, library, workspace, ids) = loupe_library("culling");
@@ -496,6 +498,7 @@ fn film_kept(ui: &Harness, stage: &str, expected: bool) {
 /// first frames are the binned draft and then a part of the tiles. Needs a
 /// GPU adapter; passes without one.
 pub(super) fn a_step_shows_the_stand_in_until_the_photo_is_complete() {
+    require_raw_fixtures!(@three);
     let Some(compositor) = headless_compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -596,6 +599,7 @@ pub(super) fn a_step_shows_the_stand_in_until_the_photo_is_complete() {
 /// the Info panel and the filmstrip fit, every info row shows, and the
 /// Loupe keeps its own panels apart from Develop's (#106, #160).
 pub(super) fn the_loupe_fits_a_13_inch_screen_and_keeps_its_own_panels() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
 
     let (mut ui, library, workspace, _) = loupe_library("fit");

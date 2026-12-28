@@ -2,6 +2,11 @@
 //! (validated) NEF, PEF and RAF fixtures, and the refusals that make a file
 //! unsupported rather than broken (#275).
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -215,6 +220,7 @@ fn temp_path(case: &str, file_name: &str) -> PathBuf {
 
 #[test]
 fn reviewed_fixtures_match_exact_bytes_metadata_and_development_references() {
+    require_raw_fixtures!(FIXTURES.iter().map(|fixture| fixture.file_name));
     let _heavy = one_heavy_test_at_a_time();
     for fixture in &FIXTURES {
         let path = fixture_path(fixture);
@@ -313,6 +319,7 @@ fn reviewed_fixtures_match_exact_bytes_metadata_and_development_references() {
 /// Bayer develop is the same under both.
 #[test]
 fn earlier_processes_keep_their_development() {
+    require_raw_fixtures!([FIXTURES[0].file_name, FIXTURES[1].file_name]);
     let x_pro2 = &FIXTURES[1];
     let camera = RawDecoder
         .decode(fixture_path(x_pro2))
@@ -356,6 +363,7 @@ fn earlier_processes_keep_their_development() {
 /// illumination `v`. Files without a profile develop exactly as process 4.
 #[test]
 fn process_five_corrects_embedded_vignetting() {
+    require_raw_fixtures!(FIXTURES[..5].iter().map(|fixture| fixture.file_name));
     let _heavy = one_heavy_test_at_a_time();
     // (fixture, profile samples, first and last illumination, process 5 checksum)
     let cases = [
@@ -452,6 +460,7 @@ fn process_five_corrects_embedded_vignetting() {
 /// polynomial (#274).
 #[test]
 fn process_seven_frames_with_the_embedded_distortion() {
+    require_raw_fixtures!(FIXTURES[..5].iter().map(|fixture| fixture.file_name));
     let _heavy = one_heavy_test_at_a_time();
     let cases = [
         (&FIXTURES[0], None),
@@ -510,6 +519,7 @@ fn process_seven_frames_with_the_embedded_distortion() {
 /// off (Profile corrections off) they develop as process 11 too.
 #[test]
 fn process_twelve_corrects_the_embedded_lateral_chromatic_aberration() {
+    require_raw_fixtures!(FIXTURES[..5].iter().map(|fixture| fixture.file_name));
     let _heavy = one_heavy_test_at_a_time();
     // (fixture, profile samples, red and blue at the last radius, the
     // process 12 checksum)
@@ -635,6 +645,7 @@ fn process_twelve_corrects_the_embedded_lateral_chromatic_aberration() {
 /// the baseline applied to process 7's pixels.
 #[test]
 fn process_eight_compensates_the_recorded_dynamic_range() {
+    require_raw_fixtures!(FIXTURES.iter().map(|fixture| fixture.file_name));
     let _heavy = one_heavy_test_at_a_time();
     for fixture in &FIXTURES {
         let camera = RawDecoder
@@ -826,6 +837,7 @@ fn reviewed_fixtures_are_the_validated_bodies() {
     let mut reviewed: Vec<&str> = FIXTURES.iter().map(|fixture| fixture.file_name).collect();
     reviewed.sort_unstable();
     assert_eq!(listed, reviewed);
+    require_raw_fixtures!(reviewed);
     for fixture in &FIXTURES {
         let path = fixture_path(fixture);
         let inspection = RawDecoder
@@ -866,6 +878,7 @@ fn reviewed_fixtures_are_the_validated_bodies() {
 /// change to the generic path is seen, but the body is not validated.
 #[test]
 fn an_unvalidated_camera_opens_and_develops() {
+    require_raw_fixtures!(["canon-eos-10d.crw"]);
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/canon-eos-10d.crw");
     let bytes = fs::read(&path).expect("fixture reads");
     let hex: String = Sha256::digest(&bytes)
@@ -1107,6 +1120,7 @@ fn a_floating_point_linear_raw_dng_develops_unclipped() {
 /// bit, and binned levels are the means of the samples.
 #[test]
 fn a_linear_raw_dng_opens_and_develops() {
+    require_raw_fixtures!(["apple-iphone-16-pro-max-proraw.dng"]);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/raw/apple-iphone-16-pro-max-proraw.dng");
     let bytes = fs::read(&path).expect("fixture reads");
@@ -1724,6 +1738,7 @@ fn supported_extensions_are_case_insensitive() {
 /// must not take the decode thread down (#109).
 #[test]
 fn truncated_raws_fail_with_a_reason_instead_of_panicking() {
+    require_raw_fixtures!([0, 1, 3].map(|index| FIXTURES[index].file_name));
     for fixture in [&FIXTURES[0], &FIXTURES[1], &FIXTURES[3]] {
         let bytes = fs::read(fixture_path(fixture)).expect("fixture reads");
         let path = temp_path("half", fixture.file_name);
@@ -1776,6 +1791,7 @@ fn missing_file_is_an_io_error_not_a_decode_error() {
 /// (maker note `0x0051`, byte 10) rewritten.
 #[test]
 fn high_efficiency_nefs_are_an_unsupported_mode() {
+    require_raw_fixtures!([FIXTURES[3].file_name]);
     /// The fixture's `NEFCompression`, a little-endian `u16`.
     const NEF_COMPRESSION_AT: usize = 16_794;
     let nef = &FIXTURES[3];
@@ -1820,6 +1836,7 @@ fn high_efficiency_nefs_are_an_unsupported_mode() {
 /// pixel recovers that pixel's own scaled CFA sample in its CFA channel.
 #[test]
 fn cfa_mosaic_registers_with_developed_frame_and_calibration() {
+    require_raw_fixtures!(FIXTURES.iter().map(|fixture| fixture.file_name));
     let _heavy = one_heavy_test_at_a_time();
     for fixture in &FIXTURES {
         let camera = RawDecoder

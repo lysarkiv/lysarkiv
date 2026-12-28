@@ -6,6 +6,11 @@
 
 #![cfg(feature = "film")]
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -242,6 +247,7 @@ fn delta_e(a: &[f32], b: &[f32]) -> (f64, f64, f64) {
 /// CPU from the same input.
 #[test]
 fn the_stocks_render_on_the_gpu_as_film_model_renders_the_whole_frame() {
+    require_raw_fixtures!(RAWS);
     let _serial = serial();
     let Some(pack) = starter() else { return };
     if !gpu() {
@@ -281,6 +287,7 @@ fn the_stocks_render_on_the_gpu_as_film_model_renders_the_whole_frame() {
 /// one that runs whole.
 #[test]
 fn tiles_render_the_whole_frame_in_the_pipeline() {
+    require_raw_fixtures!([RAWS[0]]);
     let _serial = serial();
     let Some(pack) = starter() else { return };
     if !gpu() {
@@ -309,6 +316,7 @@ fn tiles_render_the_whole_frame_in_the_pipeline() {
 /// renders on the CPU, in an export too.
 #[test]
 fn a_refused_gpu_falls_back_to_the_cpu() {
+    require_raw_fixtures!([RAWS[0]]);
     let _serial = serial();
     let Some(pack) = starter() else { return };
     let look = look(&pack, "kodak_gold_200");
@@ -343,6 +351,7 @@ fn a_refused_gpu_falls_back_to_the_cpu() {
 /// many newer looks (a slider dragged while the export waits).
 #[test]
 fn an_export_renders_its_look_after_many_newer_looks() {
+    require_raw_fixtures!([RAWS[0]]);
     let _serial = serial();
     let Some(pack) = starter() else { return };
     let look = look(&pack, "kodak_portra_400");
@@ -365,6 +374,7 @@ fn an_export_renders_its_look_after_many_newer_looks() {
 /// the export instead of rendering it without the film. Needs no film data.
 #[test]
 fn a_look_that_cannot_plan_fails_the_export() {
+    require_raw_fixtures!([RAWS[0]]);
     let _serial = serial();
     install(Arc::new(FilmAdapter::new(|_: &str| {
         Some(PathBuf::from("/nonexistent/film-data"))
@@ -1527,6 +1537,7 @@ fn stops(a: f64, b: f64) -> f64 {
 /// with its Print exposure and keeps the Camera exposure.
 #[test]
 fn the_film_matches_the_brightness_of_a_day_shot() {
+    require_raw_fixtures!([RAWS[2]]);
     let _serial = serial();
     let Some(pack) = starter() else { return };
     let provia = scanned(&pack, "fujifilm_provia_100f");
@@ -1563,6 +1574,7 @@ fn the_film_matches_the_brightness_of_a_day_shot() {
 /// grey.
 #[test]
 fn a_night_shot_stays_dark() {
+    require_raw_fixtures!([RAWS[2]]);
     let _serial = serial();
     let Some(pack) = starter() else { return };
     let (frame, look) = matched(&pack, &scanned(&pack, "fujifilm_provia_100f"), -4.0);
@@ -1582,6 +1594,7 @@ fn a_night_shot_stays_dark() {
 /// keeps the exposure.
 #[test]
 fn a_black_centre_keeps_the_exposure_in_range() {
+    require_raw_fixtures!([RAWS[2]]);
     let _serial = serial();
     let Some(pack) = starter() else { return };
     let provia = FilmLook {
@@ -1640,6 +1653,7 @@ fn a_black_centre_keeps_the_exposure_in_range() {
 /// on it, with the exposure it holds.
 #[test]
 fn a_match_leaves_renders_of_a_look_unchanged() {
+    require_raw_fixtures!([RAWS[2]]);
     let _serial = serial();
     let Some(pack) = starter() else { return };
     let look = FilmLook {

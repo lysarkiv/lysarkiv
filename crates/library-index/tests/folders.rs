@@ -1,6 +1,11 @@
 //! Scans of folders inside catalogued folders, Add Folder to Catalog and
 //! background synchronisation (#227, step 2), on the committed fixtures.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -93,6 +98,7 @@ fn scan(service: &mut IndexService, folder: &Path) -> (PathBuf, usize, ScanOutco
 
 #[test]
 fn a_folder_inside_a_catalogued_folder_is_scanned_as_itself() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("inside");
     workspace.populate();
     let mut service = IndexService::new(workspace.config());
@@ -128,6 +134,7 @@ fn a_folder_inside_a_catalogued_folder_is_scanned_as_itself() {
 
 #[test]
 fn added_folders_synchronise_in_the_background_after_the_foreground() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("sync");
     workspace.populate();
     let service = IndexService::new(workspace.config());
@@ -216,6 +223,7 @@ fn added_folders_synchronise_in_the_background_after_the_foreground() {
 
 #[test]
 fn a_folder_that_holds_catalogued_folders_becomes_their_parent() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("parent");
     workspace.populate();
     let mut service = IndexService::new(workspace.config());
@@ -262,6 +270,7 @@ fn check(service: &mut IndexService, folder: &Path) -> (bool, u64, ScanOutcome) 
 
 #[test]
 fn a_check_counts_new_photos_and_notices_missing_ones_without_adding() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("check");
     workspace.populate();
     let mut service = IndexService::new(workspace.config());
@@ -309,6 +318,7 @@ fn a_check_counts_new_photos_and_notices_missing_ones_without_adding() {
 
 #[test]
 fn a_check_proposes_a_move_but_adds_no_new_photo() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("check-move");
     workspace.populate();
     let mut service = IndexService::new(workspace.config());
@@ -352,6 +362,7 @@ fn altered_copy(from: &Path, to: &Path) {
 
 #[test]
 fn a_check_leaves_a_different_photo_with_a_missing_ones_name_and_size_out() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("check-lookalike");
     workspace.populate();
     let mut service = IndexService::new(workspace.config());
@@ -375,6 +386,7 @@ fn a_check_leaves_a_different_photo_with_a_missing_ones_name_and_size_out() {
 
 #[test]
 fn a_check_catalogues_only_one_true_match_for_a_moved_photo() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("check-copies");
     workspace.populate();
     let mut service = IndexService::new(workspace.config());
@@ -423,6 +435,7 @@ fn a_check_catalogues_only_one_true_match_for_a_moved_photo() {
 
 #[test]
 fn an_unrelated_photo_with_the_same_name_and_size_does_not_block_a_move() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("check-unrelated");
     workspace.populate();
     let mut service = IndexService::new(workspace.config());

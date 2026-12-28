@@ -4,6 +4,11 @@
 //! file holds a single test so that no concurrently running test pollutes the
 //! measurement.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -55,6 +60,12 @@ const RGB_F32_BYTES: usize = 12;
 
 #[test]
 fn regional_develop_and_binning_never_allocate_a_whole_frame() {
+    require_raw_fixtures!([
+        "pentax-k10d-iso100.pef",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "nikon-z-50-iso250-14bit-lossless.nef"
+    ]);
     for file_name in [
         "pentax-k10d-iso100.pef",
         "fujifilm-x-pro2-iso500-compressed.raf",

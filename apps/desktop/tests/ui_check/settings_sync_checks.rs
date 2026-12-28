@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn copy_paste_sync_before_after_and_grouped_undo() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-settings-check-{}", std::process::id()));
@@ -223,6 +224,7 @@ pub(super) fn copy_paste_sync_before_after_and_grouped_undo() {
 /// every selected photo whose framing is not as shot as one archive step,
 /// keeping their turns and every other setting; undo restores them.
 pub(super) fn reset_geometry_of_the_library_selection_is_one_library_step() {
+    require_raw_fixtures!(@three);
     use image_domain::{CropRect, Geometry};
     let fixtures = three_fixtures();
     let workspace = std::env::temp_dir().join(format!(

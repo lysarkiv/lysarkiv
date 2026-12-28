@@ -1,3 +1,9 @@
+#[cfg(test)]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use super::*;
 use crate::{BaselineExposure, DevelopOptions, DynamicRangeCompensation, MosaicSource};
 use image_domain::{ProcessVersion, ToneCurve};
@@ -13,6 +19,7 @@ fn camera() -> CameraRaw {
 
 #[test]
 fn equal_exposures_at_iso_1600_3200_6400_render_within_a_hundredth_stop() {
+    require_raw_fixtures!(["fujifilm-gfx-50r-iso100-compressed.raf"]);
     let mut camera = camera();
     let mut means = Vec::new();
     for (iso, bias, signal) in [
@@ -48,6 +55,7 @@ fn equal_exposures_at_iso_1600_3200_6400_render_within_a_hundredth_stop() {
 
 #[test]
 fn earlier_processes_ignore_raw_exposure_bias_bit_for_bit() {
+    require_raw_fixtures!(["fujifilm-gfx-50r-iso100-compressed.raf"]);
     let mut camera = camera();
     for process in ProcessVersion::ALL
         .into_iter()
@@ -69,6 +77,7 @@ fn earlier_processes_ignore_raw_exposure_bias_bit_for_bit() {
 
 #[test]
 fn bias_replaces_dr_and_handles_low_iso_missing_and_unknown_bodies() {
+    require_raw_fixtures!(["fujifilm-gfx-50r-iso100-compressed.raf"]);
     let mut metadata = camera().metadata;
     assert_eq!(
         metadata.raw_exposure_bias,

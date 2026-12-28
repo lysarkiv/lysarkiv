@@ -93,6 +93,11 @@ fn catalogued(library: &LibraryController) -> Vec<(String, u64)> {
 
 #[test]
 fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
+    require_raw_fixtures!([
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "pentax-k10d-iso100.pef"
+    ]);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
         std::env::temp_dir().join(format!("pwl227s2-folders-ui-{}", std::process::id()));

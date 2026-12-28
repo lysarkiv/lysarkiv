@@ -16,6 +16,12 @@
 //! with one at once, or opens the dialog when its folder cannot be used
 //! as it is.
 
+#[cfg(test)]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -1679,6 +1685,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn strip_workers_run_at_the_lowered_priority() {
+        require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
         static CLASSES: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());

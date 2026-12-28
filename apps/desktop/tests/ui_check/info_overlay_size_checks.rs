@@ -64,6 +64,11 @@ fn set_size(ui: &mut Harness, size: &str) -> Drawn {
 
 #[test]
 fn each_overlay_size_draws_larger_and_stays_beside_the_zoom_bar() {
+    require_raw_fixtures!([
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "nikon-z-50-iso250-14bit-lossless.nef",
+        "apple-iphone-16-pro-max-proraw.dng",
+    ]);
     let (mut ui, library, workspace) = overlay_library("size");
     let app = ui.app.clone_strong();
     let commands = Rc::clone(&ui.editor.commands);

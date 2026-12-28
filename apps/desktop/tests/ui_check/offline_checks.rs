@@ -100,6 +100,7 @@ fn badges(app: &crate::AppWindow) -> Vec<String> {
 
 #[test]
 fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
+    require_raw_fixtures!(ORIGINALS);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
         PathBuf::from("/tmp").join(format!("pwl227s3b-offline-ui-{}", std::process::id()));

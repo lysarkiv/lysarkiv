@@ -76,6 +76,7 @@ fn press_widget(ui: &mut Harness, id: &str) {
 
 #[test]
 fn shortcuts_work_after_using_develop_controls() {
+    require_raw_fixtures!(@three);
     let (workspace, mut ui, library) = develop_from_library("shortcut-focus");
     let commands = Rc::clone(&ui.editor.commands);
     const SLIDER: &str = "slider.light.exposure";
@@ -184,6 +185,7 @@ fn shortcuts_work_after_using_develop_controls() {
 /// took the keys with it.
 #[test]
 fn shortcuts_work_after_film_sliders() {
+    require_raw_fixtures!(@three);
     let Some(starter) = std::env::var_os("LYSARKIV_FILM_PACK")
         .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
     else {
@@ -277,6 +279,7 @@ fn widget_expanded(ui: &Harness, id: &str) -> bool {
 /// the dialog, not the grid under it.
 #[test]
 fn export_dialog_keeps_its_keys_after_naming_a_profile() {
+    require_raw_fixtures!(@three);
     let (workspace, mut ui, library) = library_of_three("shortcut-focus-dialog");
     ui.editor
         .presets
