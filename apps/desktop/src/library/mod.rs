@@ -1023,7 +1023,8 @@ impl LibraryController {
                 self.adopt_root(scanned, root.volume);
                 if folder {
                     // The photos near the screen are read again.
-                    let photos = self.scoped(photos);
+                    let mut photos = self.scoped(photos);
+                    self.adopt_described_photos(&mut photos);
                     let checks = rows::thumbnail_checks(&photos);
                     let (mut rows, mut index) = rows::rows_of(photos);
                     self.awaiting_snapshot = false;
@@ -1454,7 +1455,8 @@ impl LibraryController {
 
     /// Replaces every row, as a scan's snapshot does. The whole rows of
     /// the photos near the screen are read at the next tile update.
-    fn replace_rows(&mut self, photos: Vec<LibraryPhoto>) {
+    fn replace_rows(&mut self, mut photos: Vec<LibraryPhoto>) {
+        self.adopt_described_photos(&mut photos);
         let checks = rows::thumbnail_checks(&photos);
         let (rows, index) = rows::rows_of(photos);
         self.replace_rows_indexed(rows, index);
@@ -1466,22 +1468,9 @@ impl LibraryController {
         // Those far from the screen go at the next tile update.
         self.details_read = rows::DROP_AFTER;
         self.metadata.index = index;
-        // Rows keep only the effective descriptive metadata: the records of
-        // those edited this session are read again to put their edits on.
-        let edited: Vec<PhotoId> = rows
-            .iter()
-            .filter(|row| self.described.contains_key(&row.id))
-            .map(|row| row.id.clone())
-            .collect();
-        let mut records = self.catalog_records(&edited);
         for row in &mut rows {
             if let Some(culling) = self.culled.get(&row.id) {
                 row.culling = *culling;
-            }
-            if let Some(edits) = self.described.get(&row.id) {
-                let mut record = records.remove(&row.id).flatten().map(Box::new);
-                adopt_descriptive(&mut record, edits);
-                row.set_descriptive(record.map(|record| *record));
             }
             row.sync();
         }

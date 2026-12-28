@@ -502,8 +502,51 @@ impl LibraryController {
         facts
     }
 
-    /// The descriptive records of `ids` as the catalog has them, for rows
-    /// not in the source yet.
+    /// Puts this session's descriptive edits on `photos`, which may have
+    /// been read before some were written.
+    pub(super) fn adopt_described_photos(&self, photos: &mut [LibraryPhoto]) {
+        if self.described.is_empty() {
+            return;
+        }
+        for photo in photos {
+            if let Some(edits) = self.described.get(&photo.id) {
+                super::adopt_descriptive(&mut photo.descriptive, edits);
+            }
+        }
+    }
+
+    /// The photos of the folder worker's `rows` whose descriptive metadata
+    /// was written while it read them and that have no row to keep instead
+    /// (a Lightroom import's, say).
+    pub(super) fn described_since_read(&self, rows: &[Row]) -> Vec<PhotoId> {
+        if self.newer_rows.is_empty() {
+            return Vec::new();
+        }
+        rows.iter()
+            .filter(|row| {
+                self.newer_rows.contains(&row.id)
+                    && self.described.contains_key(&row.id)
+                    && !self.row_of.contains_key(&row.id)
+            })
+            .map(|row| row.id.clone())
+            .collect()
+    }
+
+    /// Reads the descriptive metadata of `ids` among `rows` again from the
+    /// catalog, which has their edits.
+    pub(super) fn read_described(&self, rows: &mut [Row], ids: &[PhotoId]) {
+        let mut records = self.catalog_records(ids);
+        if records.is_empty() {
+            return;
+        }
+        for row in rows {
+            if let Some(record) = records.remove(&row.id) {
+                row.set_descriptive(record);
+            }
+        }
+    }
+
+    /// The descriptive records of `ids` as the catalog has them.
     pub(super) fn catalog_records(
         &self,
         ids: &[PhotoId],
@@ -542,7 +585,11 @@ impl LibraryController {
         &mut self,
         edits: impl Iterator<Item = (&'a PhotoId, &'a DescriptiveEdits)>,
     ) {
+        let edits: Vec<_> = edits.collect();
+        // A folder read meanwhile has them as they were.
+        self.note_newer_rows(edits.iter().map(|(id, _)| *id));
         let edits: Vec<_> = edits
+            .into_iter()
             .filter(|(id, _)| self.row_of.contains_key(*id))
             .collect();
         let ids: Vec<PhotoId> = edits.iter().map(|(id, _)| (*id).clone()).collect();

@@ -811,6 +811,52 @@ fn info_edits_of_a_big_folder_keep_each_photos_own_metadata() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// An Info edit made while a big folder is read stays once the whole
+/// folder is in (#520): the read's list is older than the edit.
+#[test]
+fn info_edits_while_a_folder_is_read_stay() {
+    use photo_metadata::EditField;
+
+    let (mut ui, library, installed, fixture, workspace) = imported("edit-load", 1_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    let held = HeldFolderReads::new();
+    // The volume above opens without a scan: only the worker's list comes.
+    let volume = archive.parent().expect("volume");
+    library.borrow_mut().browse_folder(volume).expect("open");
+    assert!(library.borrow().reading_folder());
+    // Time for the worker to read the folder and wait, held.
+    std::thread::sleep(Duration::from_millis(300));
+    library.borrow_mut().select_index(0);
+    let id = library.borrow().selected_id().expect("selected").clone();
+    library
+        .borrow_mut()
+        .edit_descriptive(EditField::Title, "Harbour")
+        .expect("edit")
+        .expect("changed");
+    drop(held);
+    // As soon as the list is in, not only once the indexer's update of the
+    // photo comes after it.
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder()
+    });
+    assert_eq!(library.borrow().photos().len(), 1_000);
+    let title = |library: &LibraryController| {
+        library
+            .row(&id)
+            .and_then(|row| row.effective_descriptive())
+            .and_then(|descriptive| descriptive.title.clone())
+    };
+    assert_eq!(title(&library.borrow()).as_deref(), Some("Harbour"));
+    pump(&mut ui, &library, "the indexer", LibraryController::is_idle);
+    assert_eq!(title(&library.borrow()).as_deref(), Some("Harbour"));
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Turning Include Subfolders off while the folder's photos are read: the
 /// older read, with its subfolders, never comes back. The big folder holds
 /// no photos itself.

@@ -236,8 +236,10 @@ impl LibraryController {
         }
         match result {
             Ok((mut rows, mut index, checks)) => {
+                let described = self.described_since_read(&rows);
                 self.keep_newer_rows(&mut rows, &mut index);
                 self.stop_noting_newer_rows();
+                self.read_described(&mut rows, &described);
                 self.replace_rows_indexed(rows, index);
                 self.check_thumbnails(checks);
                 self.refilter();
