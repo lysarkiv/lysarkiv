@@ -286,10 +286,13 @@ python3 docs/tools/readme-shots/readme_shots.py \
 The app opens a window while it runs. It uses its own control channel,
 preferences, data folder and Trash folder, all inside the work folder,
 `/Users/Shared/lysarkiv-readme` unless `--work` says otherwise. A fresh
-run deletes the work folder first. The default is a shared path because
-an archive stores each folder's path on its volume: an archive edited on
-another Mac, with the photos at the same path there, comes back and opens
-with every photo found, without **Find Missing Folder…**. `--pack TAR`
+run deletes the work folder first, but only one it made itself (marked
+with a `.readme-shots-work` file) or an empty one; it refuses any other
+folder, and photos or output inside the work folder. The default is a
+shared path because an archive stores each folder's path on its volume:
+an archive edited on another Mac, with the photos at the same path
+there, comes back and opens with every photo found, without **Find
+Missing Folder…**. `--pack TAR`
 writes the archive and photos to a tarball for that, and `--existing
 --culling` applies only samples.json's flags, stars and labels to such an
 archive. `--no-export` skips the 1600 px exports and the contact sheet of

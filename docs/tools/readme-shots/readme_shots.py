@@ -13,7 +13,10 @@ culling and edits to a new archive, WORK/Archives/Samples.lysarkiv.
 --existing launches on the archive and photos already in WORK (for
 example an archive edited on another Mac and put back there) and applies
 nothing from SPEC; with --culling it also sets every photo's flag, stars
-and label to SPEC's. WORK is kept after quitting. --pack TAR (fresh runs)
+and label to SPEC's. WORK is kept after quitting. A fresh run deletes
+WORK only if it is missing, empty or marked with .readme-shots-work
+(written when the script makes it), and refuses PHOTOS or OUT inside
+WORK. --pack TAR (fresh runs)
 then writes WORK's archive and photos to TAR, to edit them on another Mac.
 
 WORK defaults to /Users/Shared/lysarkiv-readme. An archive stores each
@@ -112,6 +115,33 @@ class Client:
         return Path(result["path"])
 
 
+MARKER = ".readme-shots-work"
+
+
+def inside(path, folder):
+    return path == folder or folder in path.parents
+
+
+def check_work(work, photos, out):
+    """Returns why WORK, PHOTOS (None with --existing) and OUT can't be
+    used, or None. A fresh run deletes WORK, so it must be missing, empty
+    or marked as made by this script."""
+    if out is not None and inside(out, work):
+        return f"{out} is inside the work folder {work}"
+    if photos is None:
+        return None
+    if inside(photos, work):
+        return f"{photos} is inside the work folder {work}"
+    if inside(Path.home().resolve(), work) or len(work.parts) < 3:
+        return f"refusing to use {work} as the work folder"
+    if work.exists():
+        if not work.is_dir():
+            return f"{work} is not a folder"
+        if any(work.iterdir()) and not (work / MARKER).is_file():
+            return f"{work} is not empty and has no {MARKER}, so this script didn't make it"
+    return None
+
+
 def launch(binary, spec, out, photos):
     if photos is None:
         if not (WORK / "Archives" / "Samples.lysarkiv").exists():
@@ -120,9 +150,13 @@ def launch(binary, spec, out, photos):
         if stale.exists():
             stale.unlink()
     else:
+        problem = check_work(WORK, photos, out)
+        if problem:
+            raise RuntimeError(problem)
         if WORK.exists():
             shutil.rmtree(WORK)
         FOLDER.mkdir(parents=True)
+        (WORK / MARKER).write_text("Made by docs/tools/readme-shots/readme_shots.py, which deletes it on a fresh run.\n")
         for photo in spec["photos"]:
             source, target = photos / photo["file"], FOLDER / photo["file"]
             # An APFS clone where the volume allows it, else a plain copy.
@@ -267,6 +301,9 @@ def main():
         missing = [p["file"] for p in spec["photos"] if not (photos / p["file"]).is_file()]
         if missing:
             sys.exit(f"not in {photos}: {', '.join(missing)}")
+    problem = check_work(WORK, photos, out)
+    if problem:
+        sys.exit(problem)
     out.mkdir(parents=True, exist_ok=True)
     child, client, control = launch(options.binary, spec, out, photos)
     finished = False
