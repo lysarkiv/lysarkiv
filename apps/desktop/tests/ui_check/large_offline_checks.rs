@@ -318,6 +318,30 @@ fn large_offline_bench() {
         started.elapsed().as_millis()
     );
 
+    // All the Lightroom thumbnail task holds, there since the import: its
+    // queue, the preview index, its catalog connection and its sets (#520).
+    let queued = library
+        .borrow()
+        .lightroom_thumbnail_progress()
+        .map_or(0, |progress| progress.queued);
+    let before = heap_in_use();
+    library.borrow_mut().stop_lightroom_thumbnails();
+    let held = before - heap_in_use();
+    eprintln!(
+        "bench518: Lightroom thumbnail task with {queued} queued held {:.1} MB",
+        held / 1e6
+    );
+    // It held about 540 bytes a queued photo when each photo had its own
+    // copy of the catalog path and the preview index was a map. Fixed
+    // costs (the connection) count too much in small runs.
+    if queued >= 50_000 {
+        let per_photo = held / queued as f64;
+        assert!(
+            per_photo < 450.0,
+            "the Lightroom thumbnail task holds {per_photo:.0} bytes a photo"
+        );
+    }
+
     installed.shutdown();
     library.borrow_mut().shutdown();
     drop(library);

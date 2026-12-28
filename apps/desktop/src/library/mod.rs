@@ -3698,6 +3698,14 @@ impl LibraryController {
             .map(LightroomThumbnails::progress)
     }
 
+    /// Stops the Lightroom thumbnail task and frees what it holds, so the
+    /// large offline bench can measure it (#520).
+    pub fn stop_lightroom_thumbnails(&mut self) {
+        if let Some(mut task) = self.lightroom_thumbnails.take() {
+            task.shutdown();
+        }
+    }
+
     /// Adds the offline photos one screen ahead of the grid, in the
     /// direction it scrolls, after the ones on screen: their thumbnails
     /// from Lightroom's previews are made before they come into view (#518).
