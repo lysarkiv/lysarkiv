@@ -212,6 +212,12 @@ impl LibraryController {
         self.offline_view.reopen = Some(Box::new(hook));
     }
 
+    /// Installs what is given each photo's developed thumbnail of its
+    /// current look when it is done (browse.rs).
+    pub fn set_tile_hook(&mut self, hook: impl Fn(&PhotoId, slint::Image) + 'static) {
+        self.tile_hook = Some(Box::new(hook));
+    }
+
     /// Reads which photos have an offline preview.
     pub(super) fn reload_preview_flags(&mut self) {
         let Ok(catalog) = &self.catalog else {

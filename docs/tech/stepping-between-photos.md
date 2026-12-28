@@ -71,6 +71,34 @@ complete at Fit and then fades into it (#196).
   has stayed selected for 150 ms, so a held key does not queue a decode per
   photo. A view abandoned mid-decode is told to stop and counts as running
   until its decode thread ends.
+- **When the RAW is read (#526).** Develop on a local disk reads the open
+  photo's RAW at once and prefetches neighbours as above. On a network
+  drive (volume kind `Network`; external USB disks and drives of unknown
+  kind count as local) it shows the saved preview and reads the RAW only
+  after the photo has stayed open for `NETWORK_PAUSE` (400 ms): deliberate
+  steps come about 250 to 350 ms apart, and a network read takes seconds
+  and cannot be stopped, so stepping through photos reads none of them.
+  Neighbours are prefetched only once the open photo is read, so after the
+  same pause. The Loupe never prefetches and does not read early: it shows
+  the stand-in until a zoom or Develop needs the RAW. An edited photo (its
+  own settings change its look) is never shown from its camera preview,
+  which would show it unedited: it shows its saved preview, or its
+  developed Library thumbnail. A tile counts only if it is the opened
+  version's own: the Library tile shows the photo's current version, so a
+  developed one never stands in for another version (`version_thumbnail`).
+  Without either, it shows the camera's tile, and the Loupe reads the RAW
+  after a short pause on the photo so its edits show (`LOUPE_EDITS_PAUSE`,
+  150 ms like the stepping dwell, or `NETWORK_PAUSE` on a network drive);
+  that read makes its saved preview too, so it shows at once next time. If
+  its saved preview, or a developed tile of its current version (the
+  Library's `set_tile_hook`), arrives while the pause still runs, it shows
+  that and waits for a zoom again. The compare
+  candidate follows the same stand-in rules. A zoom (click,
+  pinch, Z, a zoom preset other than Fit), an edit, or switching from the
+  Loupe to Develop reads the photo at once. The pool holds the read with
+  `delay_visible`, `defer_visible` and `release_visible`, and stops
+  prefetch with `set_prefetching`; a photo already decoded (parked or
+  prefetched) shows at once either way.
 - **Failed decodes.** A photo that cannot be decoded keeps its stand-in
   behind an "Unavailable: <reason>" banner. The reason is a few words
   derived from the error (`RawDecodeError::reason`,

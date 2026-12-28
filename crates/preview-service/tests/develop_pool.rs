@@ -609,3 +609,91 @@ fn the_compare_companion_binds_a_profile_installed_while_it_shows() {
     pool.shutdown();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A photo on a network drive (#526): its RAW read waits for a short
+/// pause on it. Stepping on before the pause ends reads nothing, not even
+/// a neighbour, and the photo stopped on is read once the pause is over.
+/// A zoom or an edit releases the hold at once.
+#[test]
+fn a_delayed_visible_read_waits_for_the_pause_and_stepping_on_reads_nothing() {
+    require_raw_fixtures!(PHOTOS);
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let pause = Duration::from_millis(400);
+    let start = Instant::now() + Duration::from_secs(5);
+    let pump_at = |pool: &mut DevelopPool, at: Instant| {
+        for _ in 0..20 {
+            assert!(pool.pump(at).failed.is_none());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+
+    // The first photo, then the next one 300 ms later: neither is read
+    // while its pause runs, and neither is the other's neighbour prefetch.
+    pool.show(request(0), vec![request(1)], start);
+    pool.delay_visible(start + pause);
+    assert!(pool.visible_held(start));
+    pump_at(&mut pool, start + Duration::from_millis(300));
+    let next = start + Duration::from_millis(300);
+    pool.show(request(1), vec![request(0)], next);
+    pool.delay_visible(next + pause);
+    pump_at(&mut pool, next + Duration::from_millis(350));
+    let stats = pool.stats();
+    assert_eq!(stats.raw_reads, 0, "nothing read while stepping: {stats:?}");
+    assert_eq!(stats.prefetch_opens, 0, "{stats:?}");
+
+    // Stopped on it: read once the pause is over.
+    let after = next + pause + Duration::from_millis(1);
+    assert!(!pool.visible_held(after));
+    assert!(pool.pump(after).started, "the visible read starts");
+    assert_eq!(pool.stats().raw_reads, 1);
+    pump_until(&mut pool, has_draft);
+
+    // Released early (a zoom or an edit): read at once.
+    let later = after + Duration::from_secs(5);
+    pool.show(request(2), Vec::new(), later);
+    pool.delay_visible(later + pause);
+    let reads = pool.stats().raw_reads;
+    pool.release_visible();
+    assert!(!pool.visible_held(later));
+    assert!(pool.pump(later).started, "released, it starts at once");
+    assert_eq!(pool.stats().raw_reads, reads + 1);
+    pump_until(&mut pool, has_draft);
+    pool.shutdown();
+}
+
+/// The Loupe on a photo with a saved preview (#526): its RAW is not read
+/// until it is released, however long it shows, and with prefetching off
+/// no neighbour is read either, also once the photo is.
+#[test]
+fn a_deferred_visible_read_waits_for_its_release_and_prefetch_can_stop() {
+    require_raw_fixtures!(&PHOTOS[..2]);
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    pool.set_prefetching(false);
+    let start = Instant::now();
+    pool.show(request(0), vec![request(1)], start);
+    pool.defer_visible();
+    for minutes in 0..5 {
+        let at = start + Duration::from_secs(60 * minutes);
+        assert!(!pool.pump(at).started);
+        assert!(pool.visible_held(at));
+    }
+    assert_eq!(pool.stats().raw_reads, 0);
+
+    pool.release_visible();
+    pump_until(&mut pool, has_draft);
+    pump_quiet(&mut pool);
+    let stats = pool.stats();
+    assert_eq!(stats.raw_reads, 1, "{stats:?}");
+    assert_eq!(stats.prefetch_opens, 0, "no neighbour read: {stats:?}");
+
+    // A new photo starts without the old hold.
+    pool.show(request(1), Vec::new(), start + Duration::from_secs(600));
+    assert!(!pool.visible_held(start + Duration::from_secs(600)));
+    pool.shutdown();
+}

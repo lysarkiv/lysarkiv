@@ -33,6 +33,9 @@ pub struct SequenceEntry {
     /// support it (#282): it opens read-only from its offline or embedded
     /// preview and is never decoded or prefetched.
     pub offline: bool,
+    /// Its original is on a network drive (#526): Develop reads it only
+    /// after a short pause on it.
+    pub network: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -148,6 +151,7 @@ mod tests {
                 path: PathBuf::from(format!("/photos/{index}.raf")),
                 developable: *developable,
                 offline: false,
+                network: false,
             })
             .collect();
         PhotoSequence::new(entries, 7)

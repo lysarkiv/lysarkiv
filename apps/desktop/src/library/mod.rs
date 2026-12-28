@@ -71,7 +71,7 @@ use std::time::{Duration, Instant};
 use catalog_sqlite::{
     Availability, Culling, EditCatalog, Flag, ImportId, ImportOutcome, ImportState, IndexState,
     Library, LibraryPhoto, PhotoFilter, PhotoId, RowFacts, ScanOutcome, TreeChange, TreeUndone,
-    VolumeId, VolumeState,
+    VolumeId, VolumeKind, VolumeState,
 };
 use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{
@@ -260,6 +260,19 @@ impl LibraryStep {
     }
 }
 
+/// What is given a photo's developed thumbnail when it is done.
+type TileHook = Box<dyn Fn(&PhotoId, slint::Image)>;
+
+/// The drives that are network shares (#526). An external disk counts as
+/// local: it reads about as fast as an internal one. A drive of unknown
+/// kind (known only from a path) does too, as it did before.
+fn network_volumes(list: &[VolumeStatus]) -> HashSet<VolumeId> {
+    list.iter()
+        .filter(|status| status.volume.kind == VolumeKind::Network)
+        .map(|status| status.volume.id)
+        .collect()
+}
+
 /// A preset import's undo or redo label, with the presets changed since
 /// that it left alone.
 fn presets_kept_label(label: String, kept: Option<usize>, how: &str) -> String {
@@ -385,6 +398,9 @@ pub struct LibraryController {
     loader: Option<ThumbnailLoader>,
     /// Renders developed thumbnails (#108).
     renderer: Option<DevelopedRenderer>,
+    /// Given each photo's developed thumbnail of its current look when it
+    /// is done (browse.rs): the Loupe may be waiting for it (#526).
+    tile_hook: Option<TileHook>,
     wake_pending: Arc<AtomicBool>,
     /// Wakes the UI thread for background results.
     notify: thumbnails::Notify,
@@ -674,6 +690,7 @@ impl LibraryController {
             index,
             loader,
             renderer,
+            tile_hook: None,
             wake_pending,
             notify: Arc::clone(&notify),
             relinking: relink::Relinking::default(),
@@ -949,7 +966,20 @@ impl LibraryController {
                 .row_of
                 .get(&rendered.photo)
                 .and_then(|&row| self.rows[row].details());
+            // Kept only for a tile on screen, so handed over here: the
+            // Loupe's photo has none.
+            let tile = match (&self.tile_hook, photo, &rendered.pixels) {
+                (Some(_), Some(photo), Ok(Some(pixels)))
+                    if self.looks.current_key(photo).as_ref() == Some(&rendered.key) =>
+                {
+                    Some(slint::Image::from_rgba8(pixels.clone()))
+                }
+                _ => None,
+            };
             changed |= self.looks.rendered(photo, rendered.key, rendered.pixels);
+            if let (Some(hook), Some(tile)) = (&self.tile_hook, tile) {
+                hook(&rendered.photo, tile);
+            }
         }
         let volume_events: Vec<VolumeEvent> =
             std::iter::from_fn(|| self.volumes.as_ref().and_then(VolumeMonitor::try_event))
@@ -1203,6 +1233,11 @@ impl LibraryController {
                     if went_offline.contains(&volume.id) {
                         eprintln!("library: {}", offline_message(volume));
                     }
+                }
+                // A drive's kind can change once the monitor identifies it:
+                // the sequence says which photos are on network drives.
+                if network_volumes(&self.volume_list) != network_volumes(&volumes) {
+                    self.invalidate_sequence();
                 }
                 self.volume_list = volumes;
                 self.looks.set_local_volumes(
@@ -2699,6 +2734,7 @@ impl LibraryController {
         }
         let generation = self.sequence_generation.get() + 1;
         self.sequence_generation.set(generation);
+        let network = network_volumes(&self.volume_list);
         let entries = self
             .grid
             .iter()
@@ -2711,6 +2747,7 @@ impl LibraryController {
                 developable: Self::develop_blocker(photo).is_none()
                     && !self.moving_to_trash(&photo.id),
                 offline: Self::read_only(photo),
+                network: network.contains(&photo.volume),
             })
             .collect();
         let sequence = PhotoSequence::new(entries, generation);

@@ -14,6 +14,11 @@
 //!   [`PoolConfig::rapid_step`]), the visible decode waits until the photo
 //!   has stayed selected for [`PoolConfig::dwell`]: holding an arrow key
 //!   shows stand-ins and does not queue a decode per photo passed.
+//! - The caller can hold the visible decode longer (#526): until a time
+//!   ([`DevelopPool::delay_visible`], a short pause on a photo on a
+//!   network drive) or until it is released ([`DevelopPool::defer_visible`],
+//!   the Loupe showing a saved preview). Prefetch waits while it is held,
+//!   and [`DevelopPool::set_prefetching`] can stop it altogether.
 //! - Neighbours the user has moved away from are dropped. One still
 //!   decoding is told to stop and kept (counted as running) until its
 //!   thread ends, so abandoned decodes can never pile up.
@@ -325,6 +330,9 @@ pub struct DevelopPool {
     steps_left: u64,
     last_step: Option<Instant>,
     hold_until: Option<Instant>,
+    /// The visible decode waits until [`Self::release_visible`].
+    deferred: bool,
+    prefetching: bool,
     failure: Option<DevelopServiceError>,
     companion_failure: Option<DevelopServiceError>,
     stats: PoolStats,
@@ -345,6 +353,8 @@ impl DevelopPool {
             steps_left: 0,
             last_step: None,
             hold_until: None,
+            deferred: false,
+            prefetching: true,
             failure: None,
             companion_failure: None,
             stats: PoolStats::default(),
@@ -410,6 +420,7 @@ impl DevelopPool {
             return Shown::Prefetched { draft };
         }
         self.note_step(now);
+        self.deferred = false;
         if let Some(previous) = self.current.take() {
             self.retire_visible(previous);
         }
@@ -522,7 +533,40 @@ impl DevelopPool {
             self.retire_visible(previous);
         }
         self.hold_until = None;
+        self.deferred = false;
         self.set_neighbours(neighbours);
+    }
+
+    /// Holds the visible photo's decode until `until`, if it has not
+    /// started (#526). A held decode still starts once
+    /// [`Self::release_visible`] is called.
+    pub fn delay_visible(&mut self, until: Instant) {
+        self.hold_until = Some(self.hold_until.map_or(until, |held| held.max(until)));
+    }
+
+    /// Holds the visible photo's decode until [`Self::release_visible`].
+    pub fn defer_visible(&mut self) {
+        self.deferred = true;
+    }
+
+    /// Lets the visible photo's decode start now, ending any hold
+    /// (the rapid-stepping dwell included).
+    pub fn release_visible(&mut self) {
+        self.hold_until = None;
+        self.deferred = false;
+    }
+
+    /// Whether the visible photo waits for its decode on a hold: until a
+    /// time or until it is released.
+    pub fn visible_held(&self, now: Instant) -> bool {
+        self.current_waiting()
+            && (self.deferred || self.hold_until.is_some_and(|until| now < until))
+    }
+
+    /// Whether neighbours are prefetched (on by default). Off, none is
+    /// decoded or warmed; those already parked stay.
+    pub fn set_prefetching(&mut self, prefetching: bool) {
+        self.prefetching = prefetching;
     }
 
     /// Re-opens the visible photo under `edits` (a process change, for
@@ -877,7 +921,7 @@ impl DevelopPool {
 
     /// Starts at most one decode. Returns whether it was the visible one.
     fn schedule(&mut self, now: Instant) -> bool {
-        let held = self.hold_until.is_some_and(|until| now < until);
+        let held = self.deferred || self.hold_until.is_some_and(|until| now < until);
         let visible = Entry::state(self.current.as_ref());
         let companion = Entry::state(self.companion.as_ref());
         match next_decode(visible, companion, self.running(), held) {
@@ -888,7 +932,9 @@ impl DevelopPool {
                 false
             }
             NextDecode::Prefetch => {
-                self.prefetch();
+                if self.prefetching {
+                    self.prefetch();
+                }
                 false
             }
         }

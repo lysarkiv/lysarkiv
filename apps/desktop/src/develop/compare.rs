@@ -43,6 +43,11 @@ pub struct CandidatePhoto {
     /// Its original is offline (#227, step 3): it shows its offline
     /// preview (or thumbnail) and is never decoded.
     pub offline: bool,
+    /// Whether its own settings change its look: its camera preview would
+    /// show it unedited, so it is never its stand-in (#526).
+    pub edited: bool,
+    /// [`super::standins::look_of`] its settings.
+    pub look: Option<u64>,
 }
 
 /// The compare pane's state while comparing.
@@ -139,16 +144,32 @@ impl DevelopController {
                 && pane.offline == offline
         });
         let select = self.path();
+        // Each side's camera preview is asked for only when it would show
+        // the photo as it is (#526).
         let open = select.clone().map(|path| {
-            StandinRequest::new(path, self.edits.get().geometry)
-                .with_version(self.version.borrow().as_deref())
+            let request = StandinRequest::new(path, self.edits.get().geometry)
+                .with_version(self.version.borrow().as_deref());
+            if self.developed_standin.get() && !self.offline.get() {
+                request.stored_only()
+            } else {
+                request
+            }
         });
+        let developed_standin = !offline
+            && ((candidate.developed_thumbnail && candidate.thumbnail.is_some())
+                || candidate.edited);
+        let candidate_request =
+            StandinRequest::new(candidate.path.clone(), candidate.edits.geometry)
+                .with_version(Some(&version))
+                .with_look(candidate.look);
+        let candidate_request = if developed_standin {
+            candidate_request.stored_only()
+        } else {
+            candidate_request
+        };
         let window = open
             .into_iter()
-            .chain([
-                StandinRequest::new(candidate.path.clone(), candidate.edits.geometry)
-                    .with_version(Some(&version)),
-            ])
+            .chain([candidate_request])
             .chain(candidate.standins)
             .collect();
         self.standins.borrow_mut().set_window(window);
@@ -161,9 +182,7 @@ impl DevelopController {
                 edits: candidate.edits,
                 session: AppState::with_edits(ImageId::new(image), candidate.edits),
                 presented: false,
-                developed_standin: !offline
-                    && candidate.developed_thumbnail
-                    && candidate.thumbnail.is_some(),
+                developed_standin,
                 shown_frame: None,
                 offline,
             });
@@ -179,11 +198,17 @@ impl DevelopController {
                 state.set_candidate_loading(false);
                 state.set_candidate_status("Read-only".into());
             }
-            let standin = self.standins.borrow().get(&candidate.path, Some(&version));
-            let standin = match candidate.developed_thumbnail && !offline {
+            // Its saved preview first; an edited candidate never shows its
+            // camera preview, only its own tile until a frame (#526).
+            let standins = self.standins.borrow();
+            let saved = standins.developed(&candidate.path, Some(&version));
+            let standin = standins.get(&candidate.path, Some(&version));
+            drop(standins);
+            let standin = saved.or(match candidate.developed_thumbnail && !offline {
                 true => candidate.thumbnail.or(standin),
+                false if developed_standin => candidate.thumbnail,
                 false => standin.or(candidate.thumbnail),
-            };
+            });
             match standin {
                 Some(image) => {
                     state.set_candidate_standin(image);
@@ -355,16 +380,19 @@ impl DevelopController {
     /// Shows the candidate's stand-in if it arrives before its first frame.
     pub(super) fn show_candidate_standin(&self) {
         let compare = self.compare.borrow();
-        let Some(pane) = compare
-            .as_ref()
-            .filter(|pane| !pane.presented && !pane.developed_standin)
-        else {
+        let Some(pane) = compare.as_ref().filter(|pane| !pane.presented) else {
             return;
         };
-        let (Some(app), Some(image)) = (
-            self.app.upgrade(),
-            self.standins.borrow().get(&pane.path, Some(&pane.version)),
-        ) else {
+        // A candidate whose tile shows its edits, or whose camera preview
+        // would not, takes only its saved preview (#526).
+        let standins = self.standins.borrow();
+        let image = if pane.developed_standin {
+            standins.developed(&pane.path, Some(&pane.version))
+        } else {
+            standins.get(&pane.path, Some(&pane.version))
+        };
+        drop(standins);
+        let (Some(app), Some(image)) = (self.app.upgrade(), image) else {
             return;
         };
         let state = app.global::<CompareState>();
