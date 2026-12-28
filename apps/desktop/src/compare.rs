@@ -335,6 +335,7 @@ pub fn surroundings(
         developed_thumbnail: false,
         offline: None,
         version: None,
+        look: None,
     }
 }
 

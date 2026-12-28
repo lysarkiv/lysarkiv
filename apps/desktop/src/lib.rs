@@ -828,20 +828,21 @@ impl Editor {
             .map_err(|error| error.to_string())
     }
 
-    /// The current look and geometry for a nearby stand-in, without its history.
-    fn standin_look(&self, photo: &PhotoId) -> Option<(VersionId, image_domain::Geometry)> {
+    /// The current version, geometry and [`develop::standins::look_of`] its
+    /// edits for a nearby stand-in, without its history.
+    fn standin_look(&self, photo: &PhotoId) -> Option<(VersionId, image_domain::Geometry, u64)> {
         let mut catalog = self.neighbour_catalog.borrow_mut();
         if catalog.is_none() {
             *catalog = Some(EditCatalog::open(self.catalog_path.as_deref()?).ok()?);
         }
         let catalog = catalog.as_ref()?;
         let version = catalog.current_version(photo).ok()?;
-        let geometry = catalog
+        let settings = catalog
             .committed_version_settings(&version.id)
             .ok()?
-            .map(|settings| settings.adjustments.for_render().geometry)
             .unwrap_or_default();
-        Some((version.id, geometry))
+        let geometry = settings.adjustments.for_render().geometry;
+        Some((version.id, geometry, develop::standins::look_of(&settings)))
     }
 
     /// Loads `path`'s develop settings and undo history from the catalog and
@@ -872,6 +873,7 @@ impl Editor {
         let summary = edits.summary();
         let mut around = around;
         around.version = edits.version().cloned();
+        around.look = Some(develop::standins::look_of(edits.document().committed()));
         *self.edits.borrow_mut() = edits;
         let image_id = ImageId::new(self.image_id.get().get() + 1);
         self.image_id.set(image_id);

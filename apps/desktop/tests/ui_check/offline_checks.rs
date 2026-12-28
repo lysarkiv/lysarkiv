@@ -179,7 +179,10 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
     });
     let row = sheet.get_volumes().row_data(0).expect("the share");
     assert_eq!(row.name, "Studio NAS");
-    assert_eq!(row.policy, "selected", "the trial default");
+    assert_eq!(
+        row.policy, "viewed",
+        "every drive starts on As viewed (#526)"
+    );
     let choices: Vec<String> = row
         .choices
         .iter()
@@ -214,7 +217,7 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
 
     // A click is not lost when the sheet shows news while the button is
     // down: here the volume is renamed between the press and the release.
-    let widget = widgets::find(&app, "offline_previews.0.policy.viewed").expect("As viewed");
+    let widget = widgets::find(&app, "offline_previews.0.policy.none").expect("None");
     let mut gesture = widgets::click(widget.point(0.5, 0.5), PointerEventButton::Left);
     let release = gesture.pop_back().expect("the release").1;
     for (_, event) in gesture {
@@ -242,7 +245,7 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
     ui.dispatch(release);
     ui.render();
     let row = sheet.get_volumes().row_data(0).expect("the share");
-    assert_eq!(row.policy, "viewed", "the click lands on a refreshed sheet");
+    assert_eq!(row.policy, "none", "the click lands on a refreshed sheet");
 
     // On a 13" MacBook the sheet, its rules open, fits the window.
     sheet.set_expanded(i32::try_from(volume.value()).expect("id"));

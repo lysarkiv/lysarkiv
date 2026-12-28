@@ -289,6 +289,9 @@ pub struct Surroundings {
     /// it opens read-only from its offline preview (or thumbnail), never
     /// decoded, its edits read by id.
     pub offline: Option<catalog_sqlite::PhotoId>,
+    /// The open photo's [`standins::look_of`] its stored edits, so a
+    /// stand-in kept under other edits is not shown (#526).
+    pub look: Option<u64>,
 }
 
 impl Surroundings {
@@ -1070,8 +1073,9 @@ impl DevelopController {
         // preview would show it unedited. Its saved preview, rendered with
         // its edits at the screen's size, is better still (#526).
         let version = self.version.borrow();
-        let open =
-            StandinRequest::new(path.clone(), edits.geometry).with_version(version.as_deref());
+        let open = StandinRequest::new(path.clone(), edits.geometry)
+            .with_version(version.as_deref())
+            .with_look(around.look);
         let open = if developed { open.stored_only() } else { open };
         let window = std::iter::once(open).chain(around.standins);
         self.standins.borrow_mut().set_window(window.collect());

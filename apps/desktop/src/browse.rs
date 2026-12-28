@@ -950,9 +950,10 @@ pub(crate) fn surroundings(
         standins: neighbours
             .iter()
             .map(|entry| {
-                if let Some((version, geometry)) = editor.standin_look(&entry.id) {
+                if let Some((version, geometry, look)) = editor.standin_look(&entry.id) {
                     StandinRequest::new(entry.path.clone(), geometry)
                         .with_version(Some(version.as_str()))
+                        .with_look(Some(look))
                 } else {
                     StandinRequest::new(entry.path.clone(), Default::default())
                 }
@@ -962,5 +963,6 @@ pub(crate) fn surroundings(
         developed_thumbnail: false,
         offline: None,
         version: None,
+        look: None,
     }
 }

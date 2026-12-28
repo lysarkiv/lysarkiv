@@ -9,8 +9,9 @@ on).
 
 - **Schema (library v10).** `volumes.preview_policy` (`none`, `viewed`,
   `selected`, `all`; the column defaults to `selected`, but volumes added
-  since #526 are written `viewed`) and `preview_rules_json`
-  (`{"picked":true}` by default; `rating`, `months`, `collection`);
+  since #526 are written `viewed`, and library v21 moves volumes still on
+  `selected` with the column's default rules to `viewed`) and
+  `preview_rules_json` (`{"picked":true}` by default; `rating`, `months`, `collection`);
   `folders.offline` (`pin`, `exclude` or null); `preview_cache.store`
   (`cache` or `durable`), `last_shown_unix_ms` and `stale`, with an
   eviction index; and `library_settings` for the budget (20 GB) and where

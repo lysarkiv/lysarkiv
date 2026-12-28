@@ -105,8 +105,9 @@ Photos on an external disk or a share stay visible while it is away:
   Compare, Survey or Develop), *Selected* (as viewed, plus the photos
   its rules pick: picked ones by default; also, if turned on, rated at
   least N stars, captured in the last N months, or in a collection) or
-  *All*. *As viewed* is the default for drives added from now on; drives
-  added before keep what they had.
+  *All*. *As viewed* is the default for every drive. A drive still on
+  the old default (*Selected* with its rules never changed) moves to
+  *As viewed* when you update; one you changed keeps your choice.
 - A photo you open in the Loupe or Develop gets a preview rendered with
   its edits, Film included, from the RAW Develop has just read, so it
   shows at once next time, connected or not, and Develop takes over

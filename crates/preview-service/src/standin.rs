@@ -44,6 +44,10 @@ pub struct StandinRequest {
     /// embedded preview would show it unedited, #526): the file is not
     /// read.
     pub stored_only: bool,
+    /// A digest of the photo's edits when asked for, if the caller knows
+    /// them: a stand-in kept under other edits is outdated (#526). Not
+    /// read here; it comes back with the result.
+    pub look: Option<u64>,
 }
 
 impl StandinRequest {
@@ -53,7 +57,13 @@ impl StandinRequest {
             geometry,
             version: None,
             stored_only: false,
+            look: None,
         }
+    }
+
+    pub fn with_look(mut self, look: Option<u64>) -> Self {
+        self.look = look;
+        self
     }
 
     pub fn stored_only(mut self) -> Self {
@@ -82,6 +92,8 @@ pub struct Standin {
     pub decoded_in: Duration,
     /// Where it came from.
     pub origin: StandinOrigin,
+    /// The request's [`StandinRequest::look`].
+    pub look: Option<u64>,
 }
 
 /// Where a stand-in came from.
@@ -145,6 +157,9 @@ pub enum StandinResult {
         version: Option<String>,
         geometry: Geometry,
         reason: String,
+        /// Only a saved preview was asked for, and there is none yet: one
+        /// may be made later (#526).
+        stored_only: bool,
     },
 }
 
@@ -211,6 +226,7 @@ fn load_request(
             rgba8: framed.rgba8,
             decoded_in: started.elapsed(),
             origin: stored.origin,
+            look: request.look,
         });
     }
     if request.stored_only {
@@ -219,6 +235,7 @@ fn load_request(
             version: request.version.clone(),
             geometry,
             reason: "no saved preview".to_owned(),
+            stored_only: true,
         };
     }
     let inspected = RawDecoder
@@ -252,6 +269,7 @@ fn load_request(
                 version: request.version.clone(),
                 geometry,
                 reason,
+                stored_only: false,
             };
         }
     };
@@ -283,6 +301,7 @@ fn load_request(
         rgba8: framed.rgba8,
         decoded_in: started.elapsed(),
         origin: StandinOrigin::Embedded,
+        look: request.look,
     })
 }
 
