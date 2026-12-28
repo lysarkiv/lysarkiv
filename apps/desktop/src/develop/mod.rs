@@ -1257,8 +1257,12 @@ impl DevelopController {
     /// Reads the open photo's RAW now, ending any hold (#526): a zoom past
     /// its preview or an edit needs it.
     pub fn read_now(&self) {
-        let held = !self.read_released.replace(true);
+        self.read_released.set(true);
+        // Only a read that was waiting starts now; one already under way
+        // keeps its "Developing" chip.
+        let mut held = false;
         if let Some(pool) = self.pool.borrow_mut().as_mut() {
+            held = pool.visible_held(Instant::now());
             pool.release_visible();
             pool.set_prefetching(!self.in_loupe.get());
         }
