@@ -207,13 +207,29 @@ fn large_offline_bench() {
         let work = db.lightroom_thumbnail_work().expect("work");
         let listed = heap_in_use();
         let index = lightroom_import::previews::PreviewIndex::read(&fixture.catalog);
+        let (work_bytes, index_bytes) = (listed - before, heap_in_use() - listed);
         eprintln!(
             "bench518: Lightroom thumbnail work list of {} photos {:.1} MB, preview index of {} {:.1} MB",
             work.len(),
-            (listed - before) / 1e6,
+            work_bytes / 1e6,
             index.len(),
-            (heap_in_use() - listed) / 1e6,
+            index_bytes / 1e6,
         );
+        // Each photo had its own copy of the catalog path (about 230 bytes
+        // a photo), and the index was a map (about 230 bytes an image).
+        // Small runs are left out: fixed costs count too much there.
+        if work.len() >= 50_000 {
+            let per_photo = work_bytes / work.len() as f64;
+            assert!(
+                per_photo < 185.0,
+                "the Lightroom thumbnail work list holds {per_photo:.0} bytes a photo"
+            );
+            let per_image = index_bytes / index.len() as f64;
+            assert!(
+                per_image < 205.0,
+                "the Lightroom preview index holds {per_image:.0} bytes an image"
+            );
+        }
     }
     eprintln!("bench518: before opening Archive: {}", memory());
     let opened = Instant::now();
@@ -331,16 +347,6 @@ fn large_offline_bench() {
         "bench518: Lightroom thumbnail task with {queued} queued held {:.1} MB",
         held / 1e6
     );
-    // It held about 540 bytes a queued photo when each photo had its own
-    // copy of the catalog path and the preview index was a map. Fixed
-    // costs (the connection) count too much in small runs.
-    if queued >= 50_000 {
-        let per_photo = held / queued as f64;
-        assert!(
-            per_photo < 450.0,
-            "the Lightroom thumbnail task holds {per_photo:.0} bytes a photo"
-        );
-    }
 
     installed.shutdown();
     library.borrow_mut().shutdown();
