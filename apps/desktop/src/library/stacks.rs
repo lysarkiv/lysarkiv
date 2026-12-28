@@ -13,10 +13,9 @@
 //! Export use. A collection shows only the versions it holds, and a smart
 //! collection with a rule on a look only the versions that match.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use catalog_sqlite::{DeletedVersion, LibraryPhoto, PhotoId, Version, VersionId};
+use catalog_sqlite::{DeletedVersion, PhotoId, Version, VersionId};
 
 use super::{LibraryController, LibraryStep, Source};
 
@@ -368,10 +367,9 @@ impl LibraryController {
     /// The selected cells' photos with the exact version each shows
     /// (`None`: the current one), in grid order. A photo whose stack is
     /// closed comes once.
-    pub fn selected_looks(&self) -> Vec<(Cow<'_, LibraryPhoto>, Option<VersionId>)> {
+    pub fn selected_cell_ids(&self) -> Vec<(PhotoId, Option<VersionId>)> {
         let mut seen = HashSet::new();
-        let (ids, versions): (Vec<PhotoId>, Vec<Option<VersionId>>) = self
-            .selected_cells()
+        self.selected_cells()
             .into_iter()
             .filter_map(|index| {
                 let photo = self.shown(index)?;
@@ -379,8 +377,7 @@ impl LibraryController {
                 seen.insert((photo.id.clone(), version.clone()))
                     .then_some((photo.id.clone(), version))
             })
-            .unzip();
-        self.photos_of(&ids).into_iter().zip(versions).collect()
+            .collect()
     }
 
     /// The selected cells of open stacks, by version.

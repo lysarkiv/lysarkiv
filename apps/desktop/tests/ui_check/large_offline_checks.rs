@@ -260,6 +260,29 @@ fn large_offline_bench() {
         memory()
     );
 
+    // Select all, then read what an export of them reads before its
+    // dialog shows: their capture facts. Their whole rows for comparison.
+    library.borrow_mut().select_all();
+    let started = Instant::now();
+    let ids: Vec<_> = library
+        .borrow()
+        .selected_cell_ids()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let facts = library.borrow().capture_facts(&ids).len();
+    eprintln!(
+        "bench518: capture facts of {} selected photos ({facts} known) in {} ms",
+        ids.len(),
+        started.elapsed().as_millis()
+    );
+    let started = Instant::now();
+    let whole = library.borrow().whole_photos().len();
+    eprintln!(
+        "bench518: whole rows of {whole} photos in {} ms",
+        started.elapsed().as_millis()
+    );
+
     installed.shutdown();
     library.borrow_mut().shutdown();
     drop(library);

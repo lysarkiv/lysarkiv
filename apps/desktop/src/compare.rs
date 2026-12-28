@@ -16,11 +16,10 @@
 //!
 //! The rendering side is [`crate::develop::compare`].
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-use catalog_sqlite::{Flag, LibraryPhoto, PhotoId, Version, VersionId};
+use catalog_sqlite::{Flag, PhotoId, Version, VersionId};
 use preview_service::develop::PhotoRequest;
 use preview_service::standin::StandinRequest;
 use slint::ComponentHandle;
@@ -82,14 +81,14 @@ fn grid_pair(library: &RefCell<LibraryController>) -> Result<(Version, Version),
     let grid = library.borrow();
     let sequence = grid.sequence();
     let mut selected = grid
-        .selected_looks()
+        .selected_cell_ids()
         .into_iter()
-        .filter(|(photo, _)| developable(&sequence, &photo.id).is_some());
-    let resolve = |(photo, version): (Cow<'_, LibraryPhoto>, Option<VersionId>)| match version {
+        .filter(|(photo, _)| developable(&sequence, photo).is_some());
+    let resolve = |(photo, version): (PhotoId, Option<VersionId>)| match version {
         Some(id) => grid
             .version(&id)?
             .ok_or_else(|| format!("version {id} is not in this archive")),
-        None => grid.current_version(&photo.id),
+        None => grid.current_version(&photo),
     };
     let select = resolve(
         selected

@@ -1377,6 +1377,38 @@ fn culling_filters_run_in_the_catalog() {
 }
 
 #[test]
+fn photos_reads_many_ids_in_their_order_once_each() {
+    let workspace = Workspace::new("photos-by-id");
+    let mut library = Library::open(&workspace.catalog()).expect("open");
+    let root = library.open_root(&workspace.root()).expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
+    let files: Vec<SourceFile> = (0..1_200)
+        .map(|index| file(&workspace.source(&format!("{index:04}.pef")), 1, index))
+        .collect();
+    let ids: Vec<PhotoId> = library
+        .register(scan, &files)
+        .expect("register")
+        .into_iter()
+        .map(|r| r.photo.id)
+        .collect();
+    // Backwards, with an unknown id and a repeat, over more than one batch.
+    let mut asked: Vec<PhotoId> = ids.iter().rev().cloned().collect();
+    asked.insert(600, PhotoId::from_catalog("unknown"));
+    asked.push(ids[0].clone());
+    let read: Vec<PhotoId> = library
+        .photos(&asked)
+        .expect("photos")
+        .into_iter()
+        .map(|photo| photo.id)
+        .collect();
+    let expected: Vec<PhotoId> = ids.iter().rev().cloned().collect();
+    assert_eq!(read, expected);
+    for (photo, id) in library.photos(&ids[..3]).expect("photos").iter().zip(&ids) {
+        assert_eq!(Some(photo), library.photo(id).expect("photo").as_ref());
+    }
+}
+
+#[test]
 fn restoring_culling_undoes_a_batch_including_the_review_state() {
     let workspace = Workspace::new("restore-culling");
     let mut library = Library::open(&workspace.catalog()).expect("open");

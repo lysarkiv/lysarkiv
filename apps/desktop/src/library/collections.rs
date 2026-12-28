@@ -937,10 +937,10 @@ impl LibraryController {
             return Ok(None);
         }
         let mut versions = Vec::new();
-        for (photo, version) in self.selected_looks() {
+        for (photo, version) in self.selected_cell_ids() {
             match version {
                 Some(version) => versions.push(version),
-                None => versions.push(self.current_version(&photo.id)?.id),
+                None => versions.push(self.current_version(&photo)?.id),
             }
         }
         Ok(Some(versions))
@@ -1055,14 +1055,14 @@ impl LibraryController {
     fn remove_looks_from_collection(&mut self, collection: CollectionId) -> Result<String, String> {
         let versions = self.selected_open_versions();
         let photos: Vec<PhotoId> = self
-            .selected_looks()
+            .selected_cell_ids()
             .into_iter()
             .filter(|(_, version)| {
                 version
                     .as_ref()
                     .is_none_or(|version| !versions.contains(version))
             })
-            .map(|(photo, _)| photo.id.clone())
+            .map(|(photo, _)| photo)
             .collect();
         let name = self.name_of(collection);
         let catalog = self.catalog_for_collections()?;

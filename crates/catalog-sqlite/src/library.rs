@@ -409,6 +409,14 @@ pub struct Culling {
     pub reviewed: bool,
 }
 
+/// A photo's capture time and camera model as the catalog keeps them, for
+/// export file names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaptureFacts {
+    pub capture_time: Option<String>,
+    pub camera: Option<String>,
+}
+
 /// One photo as the library shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LibraryPhoto {
@@ -1463,20 +1471,57 @@ impl Library {
         Ok(photos)
     }
 
-    /// The current row of each known id, in the given order.
+    /// The current row of each known id, in the given order (once each),
+    /// read a few hundred at a time.
     pub fn photos(&self, ids: &[PhotoId]) -> Result<Vec<LibraryPhoto>, CatalogError> {
-        let mut photos = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(photo) = query_photo_unannotated(&self.connection, id)? {
-                photos.push(photo);
+        const CHUNK: usize = 500;
+        let mut read: HashMap<PhotoId, LibraryPhoto> = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(CHUNK) {
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let mut statement = self
+                .connection
+                .prepare_cached(&format!("SELECT {PHOTO_COLUMNS} WHERE p.id IN ({marks})"))?;
+            let mut rows = statement.query(params_from_iter(chunk.iter().map(PhotoId::as_str)))?;
+            while let Some(row) = rows.next()? {
+                let photo = photo_from_row(row)?;
+                read.insert(photo.id.clone(), photo);
             }
         }
+        let mut photos: Vec<LibraryPhoto> = ids.iter().filter_map(|id| read.remove(id)).collect();
         annotate_rows(&self.connection, &mut photos)?;
         Ok(photos)
     }
 
     pub fn photo(&self, id: &PhotoId) -> Result<Option<LibraryPhoto>, CatalogError> {
         query_photo(&self.connection, id)
+    }
+
+    /// The capture facts of each id whose metadata has been read, a few
+    /// hundred at a time: far less to read than [`Self::photos`].
+    pub fn capture_facts(
+        &self,
+        ids: &[PhotoId],
+    ) -> Result<HashMap<PhotoId, CaptureFacts>, CatalogError> {
+        const CHUNK: usize = 500;
+        let mut facts = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(CHUNK) {
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let mut statement = self.connection.prepare_cached(&format!(
+                "SELECT photo_id, capture_time, model FROM photo_metadata \
+                 WHERE photo_id IN ({marks})"
+            ))?;
+            let mut rows = statement.query(params_from_iter(chunk.iter().map(PhotoId::as_str)))?;
+            while let Some(row) = rows.next()? {
+                facts.insert(
+                    PhotoId::from_catalog(row.get::<_, String>(0)?),
+                    CaptureFacts {
+                        capture_time: row.get(1)?,
+                        camera: row.get(2)?,
+                    },
+                );
+            }
+        }
+        Ok(facts)
     }
 
     /// The shared photo data with the thumbnail and preview of one exact version.

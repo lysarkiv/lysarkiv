@@ -1317,7 +1317,24 @@ pub fn jobs(
     }
     let library = library.borrow();
     // An open stack's selected cells export their own versions (#320 step 3).
-    for (photo, shown) in library.selected_looks() {
+    // Rows have all an export needs but for the capture facts of its file
+    // names, which are read for all of them together (#520).
+    let looks = library.selected_cell_ids();
+    let ids: Vec<_> = looks
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| {
+            library
+                .row(id)
+                .is_some_and(|row| LibraryController::export_blocker(row).is_none())
+        })
+        .cloned()
+        .collect();
+    let mut facts = library.capture_facts(&ids);
+    for (id, shown) in looks {
+        let Some(photo) = library.row(&id) else {
+            continue;
+        };
         if photo.availability == Availability::Offline {
             *left_out
                 .offline
@@ -1325,7 +1342,7 @@ pub fn jobs(
                 .or_default() += 1;
             continue;
         }
-        if let Some(blocker) = LibraryController::export_blocker(&*photo) {
+        if let Some(blocker) = LibraryController::export_blocker(photo) {
             left_out.other.push(blocker);
             continue;
         }
@@ -1353,8 +1370,12 @@ pub fn jobs(
                 edits,
                 descriptive: photo.effective_descriptive().cloned(),
                 culling: export_culling(photo.culling),
-                keywords: library.export_keywords(&photo),
-                naming: naming_facts(&photo),
+                keywords: library.export_keywords(photo),
+                naming: facts.remove(&photo.id).map(|facts| NamingFacts {
+                    capture_time: facts.capture_time,
+                    camera: facts.camera,
+                    version: None,
+                }),
                 version,
             }),
             None => left_out.other.push(format!(

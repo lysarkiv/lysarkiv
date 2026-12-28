@@ -3230,16 +3230,20 @@ impl LibraryController {
         };
         (
             photo.effective_descriptive().cloned(),
-            self.export_keywords(&photo),
+            self.export_keywords(&*photo),
         )
     }
 
     /// `photo`'s keywords as an export writes them, from the keyword tree
     /// and its flags (#228); `None` for a photo without catalog metadata,
     /// whose file's own keywords are written.
-    pub fn export_keywords(&self, photo: &LibraryPhoto) -> Option<ExportKeywords> {
-        photo.descriptive.as_ref()?;
-        Some(self.keywords.tree.export_keywords(&photo.keywords.assigned))
+    pub fn export_keywords(&self, photo: &(impl RowFacts + ?Sized)) -> Option<ExportKeywords> {
+        photo.effective_descriptive()?;
+        Some(
+            self.keywords
+                .tree
+                .export_keywords(&photo.keywords().assigned),
+        )
     }
 
     /// The photos an Info panel edit applies to: on the stage the photo it

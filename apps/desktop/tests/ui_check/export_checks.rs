@@ -94,6 +94,29 @@ pub(super) fn export_dialog_validates_exports_in_the_background_and_remembers() 
     assert!(left_out.is_empty(), "{left_out:?}");
     let exposures: Vec<f32> = jobs.iter().map(|job| job.edits.exposure.stops()).collect();
     assert_eq!(exposures, [1.0, 0.0, 0.0]);
+    // File names use the capture time and camera the catalog keeps, read
+    // with the photos' whole rows or on their own (#520).
+    let photos: Vec<catalog_sqlite::LibraryPhoto> = library
+        .borrow()
+        .whole_photos()
+        .into_iter()
+        .map(std::borrow::Cow::into_owned)
+        .collect();
+    let ids: Vec<_> = photos.iter().map(|photo| photo.id.clone()).collect();
+    let read = catalog_sqlite::Library::open(&catalog)
+        .unwrap()
+        .capture_facts(&ids)
+        .unwrap();
+    for (job, photo) in jobs.iter().zip(&photos) {
+        let metadata = photo.metadata.as_ref().expect("metadata");
+        let naming = job.naming.as_ref().expect("naming facts");
+        assert!(metadata.capture_time.is_some() && metadata.model.is_some());
+        assert_eq!(naming.capture_time, metadata.capture_time);
+        assert_eq!(naming.camera, metadata.model);
+        let facts = &read[&photo.id];
+        assert_eq!(facts.capture_time, metadata.capture_time);
+        assert_eq!(facts.camera, metadata.model);
+    }
 
     // The Library export reads the current named version without changing it.
     {

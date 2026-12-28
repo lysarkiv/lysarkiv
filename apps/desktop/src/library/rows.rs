@@ -14,7 +14,8 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use catalog_sqlite::{
-    Availability, Culling, IndexState, LibraryPhoto, PhotoId, PhotoKeywords, RowFacts, VolumeId,
+    Availability, CaptureFacts, Culling, IndexState, LibraryPhoto, PhotoId, PhotoKeywords,
+    RowFacts, VolumeId,
 };
 use photo_metadata::{Descriptive, DescriptiveRecord};
 
@@ -352,6 +353,39 @@ impl LibraryController {
                 })
             })
             .collect()
+    }
+
+    /// The capture facts of `ids`, from their whole rows when in, the rest
+    /// read from the catalog together.
+    pub fn capture_facts(&self, ids: &[PhotoId]) -> HashMap<PhotoId, CaptureFacts> {
+        let mut far = Vec::new();
+        let mut facts = HashMap::with_capacity(ids.len());
+        for id in ids {
+            match self.row(id).map(Row::details) {
+                Some(Some(photo)) => {
+                    if let Some(metadata) = &photo.metadata {
+                        facts.insert(
+                            id.clone(),
+                            CaptureFacts {
+                                capture_time: metadata.capture_time.clone(),
+                                camera: metadata.model.clone(),
+                            },
+                        );
+                    }
+                }
+                Some(None) => far.push(id.clone()),
+                None => {}
+            }
+        }
+        if !far.is_empty()
+            && let Ok(catalog) = &self.catalog
+        {
+            match catalog.capture_facts(&far) {
+                Ok(read) => facts.extend(read),
+                Err(error) => eprintln!("library: could not read capture times: {error}"),
+            }
+        }
+        facts
     }
 
     /// The row of a photo of the source, shown or filtered out.
