@@ -80,6 +80,9 @@ You need macOS, a recent stable Rust (edition 2024) and Git.
 git clone https://github.com/lysarkiv/lysarkiv.git
 cd lysarkiv
 
+# Download the sample RAW files for the example below:
+cargo xtask fetch-fixtures
+
 # Open a folder in the grid, with a throwaway archive:
 cargo run --release --locked -p lysarkiv -- \
   --catalog /tmp/try.lysarkiv fixtures/raw

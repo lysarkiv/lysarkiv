@@ -7,6 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const SUMS: &str = include_str!("../../fixtures/raw/SHA256SUMS");
+const MIRROR: &str = "https://raw.githubusercontent.com/lysarkiv/sample-raws/main/rawdb";
 const RAWDB_SETS: &[&str] = &[
     include_str!("../../fixtures/raw/apple-iphone-16-pro-max-rawdb-set.json"),
     include_str!("../../fixtures/raw/canon-eos-10d-rawdb-set.json"),
@@ -112,7 +113,7 @@ fn verify(fixture: &Fixture<'_>, file: &Path) -> Result<(), Box<dyn Error>> {
 fn install(
     fixture: &Fixture<'_>,
     dest: &Path,
-    download: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
+    mut download: impl FnMut(&str, &Path) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let target = dest.join(fixture.name);
     match fs::symlink_metadata(&target) {
@@ -130,10 +131,27 @@ fn install(
     }
 
     let temp = tempfile::tempdir_in(dest)?;
-    let part = temp.path().join("download");
-    download(&part)?;
-    verify(fixture, &part)
-        .map_err(|error| format!("{}: download did not match: {error}", target.display()))?;
+    let mut fetch = |source: &str, url: &str| -> Result<PathBuf, Box<dyn Error>> {
+        let part = temp.path().join(source);
+        println!("Downloading {} from {source}", fixture.name);
+        download(url, &part)?;
+        verify(fixture, &part)
+            .map_err(|error| format!("{source} download did not match: {error}"))?;
+        Ok(part)
+    };
+    let part =
+        fetch("sample-raws", &format!("{MIRROR}/{}", fixture.name)).or_else(|mirror_error| {
+            eprintln!(
+                "{}: sample-raws failed ({mirror_error}); trying RawDB",
+                fixture.name
+            );
+            fetch("RawDB", &fixture.rawdb_url).map_err(|rawdb_error| {
+                format!(
+                    "{}: both sources failed: sample-raws: {mirror_error}; RawDB: {rawdb_error}",
+                    fixture.name
+                )
+            })
+        })?;
     fs::hard_link(&part, &target)
         .map_err(|error| format!("could not install {}: {error}", target.display()))?;
     println!("Installed: {}", target.display());
@@ -153,9 +171,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     fs::create_dir_all(&dest)
         .map_err(|error| format!("could not create {}: {error}", dest.display()))?;
     for fixture in fixtures {
-        install(&fixture, &dest, |part| {
-            println!("Downloading {}", fixture.name);
-            download_to("fetch-fixtures", &fixture.rawdb_url, part)
+        install(&fixture, &dest, |url, part| {
+            download_to("fetch-fixtures", url, part)
         })?;
     }
     Ok(())
@@ -175,27 +192,90 @@ mod tests {
         }
     }
 
-    #[test]
-    fn install_rejects_bad_downloads_and_does_not_replace_existing_files() {
-        let dest = tempfile::tempdir().unwrap();
-        let fixture = Fixture {
+    fn example_fixture() -> Fixture<'static> {
+        Fixture {
             name: "fixture",
             hash: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             size: 3,
-            rawdb_url: String::new(),
-        };
-        for (bytes, message) in [(&b"ab"[..], "size"), (&b"xyz"[..], "SHA-256")] {
-            let error =
-                install(&fixture, dest.path(), |part| Ok(fs::write(part, bytes)?)).unwrap_err();
-            assert!(error.to_string().contains(message), "{error}");
-            assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+            rawdb_url: "https://rawdb.example/fixture".into(),
         }
-        install(&fixture, dest.path(), |part| Ok(fs::write(part, b"abc")?)).unwrap();
-        install(&fixture, dest.path(), |_| panic!("must not download again")).unwrap();
+    }
+
+    #[test]
+    fn install_prefers_the_mirror_and_does_not_replace_existing_files() {
+        let dest = tempfile::tempdir().unwrap();
+        let fixture = example_fixture();
+        install(&fixture, dest.path(), |url, part| {
+            assert_eq!(
+                url,
+                "https://raw.githubusercontent.com/lysarkiv/sample-raws/main/rawdb/fixture"
+            );
+            Ok(fs::write(part, b"abc")?)
+        })
+        .unwrap();
+        install(&fixture, dest.path(), |_, _| {
+            panic!("must not download again")
+        })
+        .unwrap();
         let target = dest.path().join(fixture.name);
         fs::write(&target, b"xyz").unwrap();
-        let error = install(&fixture, dest.path(), |_| panic!("must not replace")).unwrap_err();
+        let error = install(&fixture, dest.path(), |_, _| panic!("must not replace")).unwrap_err();
         assert!(error.to_string().contains("left unchanged"), "{error}");
         assert_eq!(fs::read(target).unwrap(), b"xyz");
+    }
+
+    #[test]
+    fn install_falls_back_on_mirror_error_or_invalid_content() {
+        let fixture = example_fixture();
+        for (bytes, available) in [
+            (&b"partial"[..], false),
+            (&b"ab"[..], true),
+            (&b"xyz"[..], true),
+        ] {
+            let dest = tempfile::tempdir().unwrap();
+            let mut urls = Vec::new();
+            install(&fixture, dest.path(), |url, part| {
+                urls.push(url.to_owned());
+                assert!(!part.exists());
+                if url == fixture.rawdb_url {
+                    return Ok(fs::write(part, b"abc")?);
+                }
+                fs::write(part, bytes)?;
+                if !available {
+                    return Err("HTTP 404".into());
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                urls,
+                [format!("{MIRROR}/fixture"), fixture.rawdb_url.clone()]
+            );
+            assert_eq!(fs::read(dest.path().join(fixture.name)).unwrap(), b"abc");
+            assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn install_rejects_bad_fallback_downloads_without_leaving_files() {
+        let dest = tempfile::tempdir().unwrap();
+        let fixture = example_fixture();
+        for (bytes, message) in [(&b"ab"[..], "size"), (&b"xyz"[..], "SHA-256")] {
+            let error = install(&fixture, dest.path(), |url, part| {
+                if url == fixture.rawdb_url {
+                    Ok(fs::write(part, bytes)?)
+                } else {
+                    Err("HTTP 404".into())
+                }
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("HTTP 404"), "{error}");
+            assert!(
+                error.contains(&format!("RawDB download did not match: {message}")),
+                "{error}"
+            );
+            assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+        }
     }
 }

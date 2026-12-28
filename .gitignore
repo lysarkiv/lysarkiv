@@ -1,3 +1,9 @@
 target/
+/fixtures/raw/*.dng
+/fixtures/raw/*.crw
+/fixtures/raw/*.cr2
+/fixtures/raw/*.raf
+/fixtures/raw/*.nef
+/fixtures/raw/*.pef
 # Local `cargo xtask bench` history (#29); bench/baseline.jsonl is tracked.
 /bench/history.jsonl

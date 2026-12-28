@@ -115,7 +115,7 @@ private or separately reviewed evidence. Where available, cover compressed and
 uncompressed variants and record the camera, CFA, dimensions, bit depth, and
 source encoding. These cases stress RAW decode/development, full-resolution
 working memory, resolution selection, tile delivery, GPU limits, and export at a
-scale materially beyond the committed 26 and 51-megapixel Fujifilm fixtures.
+scale materially beyond the 26 and 51-megapixel Fujifilm test fixtures.
 
 Do not commit private photographs or derived visual output without a separate
 provenance and permission decision. Benchmark records may identify dimensions,

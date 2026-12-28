@@ -98,7 +98,8 @@ Commands:
       --only relaunch runs only step 09's two launches (#315): one leaves
       Develop open on a photo, the next, without a folder, reopens it.
   fetch-fixtures [--dest DIR]
-      Download the RAW test fixtures from RawDB into fixtures/raw (or DIR).
+      Download RAW test fixtures into fixtures/raw (or DIR).
+      Try lysarkiv/sample-raws first, then fall back to RawDB.
       Verify their sizes and SHA-256 hashes before installing them.
   raw-corpus [--also LIST] [--only TEXT] [--offline] [--cache DIR] [--out FILE]
              [--source BASE]...
