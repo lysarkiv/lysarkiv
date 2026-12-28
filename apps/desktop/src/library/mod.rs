@@ -71,7 +71,7 @@ use std::time::{Duration, Instant};
 use catalog_sqlite::{
     Availability, Culling, EditCatalog, Flag, ImportId, ImportOutcome, ImportState, IndexState,
     Library, LibraryPhoto, PhotoFilter, PhotoId, RowFacts, ScanOutcome, TreeChange, TreeUndone,
-    VolumeId, VolumeState,
+    VolumeId, VolumeKind, VolumeState,
 };
 use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{
@@ -262,6 +262,16 @@ impl LibraryStep {
 
 /// A preset import's undo or redo label, with the presets changed since
 /// that it left alone.
+/// The drives that are network shares (#526). An external disk counts as
+/// local: it reads about as fast as an internal one. A drive of unknown
+/// kind (known only from a path) does too, as it did before.
+fn network_volumes(list: &[VolumeStatus]) -> HashSet<VolumeId> {
+    list.iter()
+        .filter(|status| status.volume.kind == VolumeKind::Network)
+        .map(|status| status.volume.id)
+        .collect()
+}
+
 fn presets_kept_label(label: String, kept: Option<usize>, how: &str) -> String {
     match kept {
         None | Some(0) => label,
@@ -1203,6 +1213,11 @@ impl LibraryController {
                     if went_offline.contains(&volume.id) {
                         eprintln!("library: {}", offline_message(volume));
                     }
+                }
+                // A drive's kind can change once the monitor identifies it:
+                // the sequence says which photos are on network drives.
+                if network_volumes(&self.volume_list) != network_volumes(&volumes) {
+                    self.invalidate_sequence();
                 }
                 self.volume_list = volumes;
                 self.looks.set_local_volumes(
@@ -2699,6 +2714,7 @@ impl LibraryController {
         }
         let generation = self.sequence_generation.get() + 1;
         self.sequence_generation.set(generation);
+        let network = network_volumes(&self.volume_list);
         let entries = self
             .grid
             .iter()
@@ -2711,6 +2727,7 @@ impl LibraryController {
                 developable: Self::develop_blocker(photo).is_none()
                     && !self.moving_to_trash(&photo.id),
                 offline: Self::read_only(photo),
+                network: network.contains(&photo.volume),
             })
             .collect();
         let sequence = PhotoSequence::new(entries, generation);

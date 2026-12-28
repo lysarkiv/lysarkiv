@@ -334,6 +334,7 @@ pub fn surroundings(
         thumbnail: None,
         developed_thumbnail: false,
         offline: None,
+        network: false,
         version: None,
         look: None,
     }
@@ -539,6 +540,7 @@ mod tests {
                 path: PathBuf::from(format!("/photos/{index}.raf")),
                 developable: *developable,
                 offline: false,
+                network: false,
             })
             .collect();
         PhotoSequence::new(entries, 1)

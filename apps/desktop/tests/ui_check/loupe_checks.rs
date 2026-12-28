@@ -491,6 +491,7 @@ fn film_kept(ui: &Harness, stage: &str, expected: bool) {
 }
 
 /// #196: stepping in the Loupe (or Develop) never shows a partial frame.
+/// The Loupe reads the RAW only when asked (#526), here as a zoom would.
 /// The stand-in stays until the photo's first complete frame, which then
 /// fades in over it for `DevelopMetrics.photo-crossfade` (a cut under Reduce
 /// Motion) before the stand-in goes. Cold steps onto photos whose Fit view
@@ -554,6 +555,11 @@ pub(super) fn a_step_shows_the_stand_in_until_the_photo_is_complete() {
     assert!(ui.app.get_standin_visible() && ui.app.get_frame_held());
     ui.press_key(Key::RightArrow);
     assert_eq!(open(&ui), Some(ids[2].clone()));
+    // The Loupe reads no RAW while the photo's preview shows (#526); what a
+    // zoom would do, at Fit.
+    ui.editor.develop.pump();
+    assert!(ui.editor.develop.read_held());
+    ui.editor.develop.read_now();
     let k10d = watch_handover(&ui, "K10D");
     let shown = k10d.shown.expect("shown");
     assert!(
@@ -569,6 +575,7 @@ pub(super) fn a_step_shows_the_stand_in_until_the_photo_is_complete() {
     // Back to the X-Pro2, wherever its decode has got to.
     ui.press_key(Key::LeftArrow);
     assert_eq!(open(&ui), Some(ids[1].clone()));
+    ui.editor.develop.read_now();
     watch_handover(&ui, "X-Pro2");
     faded(&ui, "X-Pro2");
     film_kept(&ui, "the Loupe", true);

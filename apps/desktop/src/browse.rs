@@ -843,6 +843,7 @@ pub fn step_to_index(
         around.version = current;
         around.set_thumbnail(library.borrow_mut().thumbnail(target));
         around.offline = entry.offline.then(|| target.clone());
+        around.network = entry.network;
         develop(app, library, editor, &entry.path, around);
         // Keep the candidate beside the new photo.
         crate::compare::bring_in_version(library, editor, candidate);
@@ -856,6 +857,7 @@ pub fn step_to_index(
     around.version = current;
     around.set_thumbnail(library.borrow_mut().thumbnail(target));
     around.offline = entry.offline.then(|| target.clone());
+    around.network = entry.network;
     develop(app, library, editor, &entry.path, around);
     Ok(())
 }
@@ -884,6 +886,7 @@ pub fn reopen(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Ed
     }
     around.version = open;
     around.offline = entry.offline.then(|| target.clone());
+    around.network = entry.network;
     editor.open_photo(&entry.path, around);
     library.borrow_mut().set_develop_photo(Some(target));
     if editor.comparing()
@@ -962,6 +965,7 @@ pub(crate) fn surroundings(
         thumbnail: None,
         developed_thumbnail: false,
         offline: None,
+        network: false,
         version: None,
         look: None,
     }

@@ -71,6 +71,24 @@ complete at Fit and then fades into it (#196).
   has stayed selected for 150 ms, so a held key does not queue a decode per
   photo. A view abandoned mid-decode is told to stop and counts as running
   until its decode thread ends.
+- **When the RAW is read (#526).** Develop on a local disk reads the open
+  photo's RAW at once and prefetches neighbours as above. On a network
+  drive (volume kind `Network`; external USB disks and drives of unknown
+  kind count as local) it shows the saved preview and reads the RAW only
+  after the photo has stayed open for `NETWORK_PAUSE` (400 ms): deliberate
+  steps come about 250 to 350 ms apart, and a network read takes seconds
+  and cannot be stopped, so stepping through photos reads none of them.
+  Neighbours are prefetched only once the open photo is read, so after the
+  same pause. The Loupe never prefetches, and reads nothing while a stand-in
+  shows the photo as it is (its saved preview rendered with its edits, or
+  the camera preview of a photo without edits); it waits `LOUPE_WAIT`
+  (150 ms, or the network pause) for one, and an edited photo without a
+  saved preview is read, which also makes the preview. A zoom (click,
+  pinch, Z, a zoom preset other than Fit), an edit, or switching from the
+  Loupe to Develop reads the photo at once. The pool holds the read with
+  `delay_visible`, `defer_visible` and `release_visible`, and stops
+  prefetch with `set_prefetching`; a photo already decoded (parked or
+  prefetched) shows at once either way.
 - **Failed decodes.** A photo that cannot be decoded keeps its stand-in
   behind an "Unavailable: <reason>" banner. The reason is a few words
   derived from the error (`RawDecodeError::reason`,

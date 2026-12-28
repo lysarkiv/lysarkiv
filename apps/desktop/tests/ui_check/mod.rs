@@ -119,6 +119,7 @@ mod preset_checks;
 mod preview_settings_checks;
 mod process_checks;
 mod profile_checks;
+mod raw_read_checks;
 mod relink_checks;
 mod remove_checks;
 mod saved_preview_checks;

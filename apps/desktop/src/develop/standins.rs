@@ -123,6 +123,13 @@ impl Standins {
             .map(|kept| kept.image.clone())
     }
 
+    /// Where the photo's kept stand-in came from, if one is kept.
+    pub fn origin(&self, path: &Path, version: Option<&str>) -> Option<StandinOrigin> {
+        self.images
+            .get(&(path.to_path_buf(), version.map(str::to_owned)))
+            .map(|kept| kept.origin)
+    }
+
     /// Whether any version of `path` has its saved developed preview here.
     pub fn has_developed(&self, path: &Path) -> bool {
         self.images.iter().any(|((stored, _), kept)| {
