@@ -76,9 +76,9 @@ const LEGACY_FORMAT: &str = "photo-workflow-lab-preset";
 ///   written.
 /// - 2: adds `tone_curve_parts` (curve channel ids; `parametric` is the
 ///   splits), the Tone Curve values a preset holding only some of them sets
-///   (#175). Written only when present, so other presets stay at 1 and an
-///   older build still reads them; an older build refuses a version 2
-///   file rather than resetting the curves it does not hold.
+///   (#175). Written only when present, so other presets stay at 1. A build
+///   that supports the format ID but not version 2 refuses the file rather
+///   than resetting the curves it does not hold.
 ///
 /// Any version may hold `favourite: true` (#439): the preset is in the
 /// Presets section's Favourites group. It is written only when set and an

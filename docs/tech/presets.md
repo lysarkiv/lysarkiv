@@ -68,9 +68,10 @@ camera recipe's settings, step 3) is kept as written.
 | Format version | Change |
 |---|---|
 | 1 | The first format (#188): `name`, `settings_schema`, `controls` by registry id, `parts` by section id with their values in `adjustments`, optional `recipe` |
-| 2 | `tone_curve_parts` (#175): the curve channel ids (`rgb`, `red`, `green`, `blue`, and `parametric` for the four region sliders' splits) of a preset holding only some of the Tone Curve's values; applying sets those and keeps the photo's other curves. Written only when present, so other presets stay at version 1 and an older build still reads them; an older build refuses a version 2 file rather than reset curves it does not hold |
+| 2 | `tone_curve_parts` (#175): the curve channel ids (`rgb`, `red`, `green`, `blue`, and `parametric` for the four region sliders' splits) of a preset holding only some of the Tone Curve's values; applying sets those and keeps the photo's other curves. Written only when present, so other presets stay at version 1 |
 
-**Reading.** A wrong or missing `format` is "not a preset"; a newer format
+**Reading.** The old `photo-workflow-lab-preset` format ID still works.
+A wrong or missing `format` is "not a preset"; a newer format
 version or a newer `settings_schema` is refused (listed with why, never
 rewritten). Unknown control ids and parts are skipped with a warning,
 values are clamped. Values saved at an older settings schema migrate with
