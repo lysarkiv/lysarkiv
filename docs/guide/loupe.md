@@ -1,7 +1,5 @@
 ## Loupe
 
-![The Loupe with the Info panel](../img/loupe-info.jpg)
-
 The Loupe (**E**, or **View ▸ Loupe**) shows one photo large with its edits
 applied and no develop controls, for looking and culling. **E** opens it
 from the grid, Develop, Compare and Survey.

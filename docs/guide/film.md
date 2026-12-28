@@ -1,5 +1,7 @@
 ### Film
 
+![Film: Kodak Portra 400 printed on Portra Endura paper](../img/film.jpg)
+
 Open **Film** in Develop to choose a film stock and either print it on paper
 or scan it. Film files aren't bundled with the app.
 
