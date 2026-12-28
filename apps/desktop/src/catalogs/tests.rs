@@ -59,6 +59,7 @@ fn a_bundle_with_the_old_database_opens_in_place() {
     let dir = Workspace::new("old-database");
     let path = dir.0.join("Trip.lysarkiv");
     fs::create_dir(&path).unwrap();
+    let path = path.canonicalize().unwrap();
     let old_db = path.join("pwl.sqlite3");
     let mut catalog = catalog_sqlite::Library::open(&old_db).unwrap();
     let collection = catalog
