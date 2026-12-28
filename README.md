@@ -3,9 +3,10 @@
 A fast, nondestructive RAW photo organiser and developer, written in Rust
 with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 
-> **Early development, macOS only.** Lysarkiv is not released yet: there
-> are no signed builds, and the archive and develop formats can still change.
-> The project code is licensed under [GPL-3.0-or-later](LICENSE).
+> **Early development, macOS only.** Lysarkiv is shared as-is (see
+> [Project status](#project-status)). There are no signed builds, and the
+> archive and develop formats can still change. The project code is
+> licensed under [GPL-3.0-or-later](LICENSE).
 
 ![The grid: RAW thumbnails with flags, star ratings and colour labels](docs/img/library.jpg)
 
@@ -32,18 +33,52 @@ to Trash (or a holding folder on a share), or confirm permanent deletion.
 |---|---|
 | ![The Loupe: one photo large with its read-only metadata beside it](docs/img/loupe-info.jpg) | ![Develop: the photo with the histogram and the develop panel](docs/img/develop.jpg) |
 
+## Why this exists
+
+Photo editing software I used to buy upgrades for became a monthly fee, and
+I wanted something local that I own: no account, no cloud, no subscription.
+Lysarkiv is that tool, built around how I organise and develop my own
+photos.
+
+It was built with AI coding agents. I described what I wanted and how it
+should work, and tested the result; I didn't write the code by hand. The
+project's provenance and dependency policies in [`docs/legal`](docs/legal)
+apply to that code just as they would to human-written code.
+
+## Project status
+
+I built Lysarkiv for my own use and am sharing it in case it helps someone
+else.
+
+It comes as-is: no support, no roadmap, and no promises about what happens
+next. I'm not taking issues, pull requests, feature requests or questions
+about how to use it, in any channel. That's a limit on my time, not a
+judgement of you or your idea; it's how I keep this a hobby rather than a
+second job.
+
+**Please fork it** and make it your own.
+
+If you're keeping an active fork and would like to work on this together,
+I'm open to that: write to `lysarkiv@tkjaer.anonaddy.com`. That address is
+only for this, not for help or requests, and I read it when I have time.
+
 ## Supported cameras and files
 
 See [Supported cameras and files](docs/camera-support.md) for formats,
 support tiers and the list of validated cameras.
+
+Lysarkiv reads RAW files through [rawler](https://github.com/dnglab/dnglab).
+If your camera's files don't open or look wrong, the fix almost certainly
+belongs there rather than here. Contributing sample files to
+[RawDB](https://rawdb.dnglab.org) helps every app that uses it.
 
 ## Build and run
 
 You need macOS, a recent stable Rust (edition 2024) and Git.
 
 ```sh
-git clone https://github.com/tkjaer/photo-workflow-lab.git
-cd photo-workflow-lab
+git clone https://github.com/lysarkiv/lysarkiv.git
+cd lysarkiv
 
 # Open a folder in the grid, with a throwaway archive:
 cargo run --release --locked -p lysarkiv -- \
@@ -93,10 +128,14 @@ The [user guide](docs/user-guide.md) describes every view, tool, menu and key.
 - [Questions, decisions and risks](docs/questions-and-risks.md)
 - Design proposals: [local adjustments](docs/design/local-adjustments.md) (#198), [presets](docs/design/presets.md) (#188), [folders and volumes](docs/design/folders-and-volumes.md) (#227), [collections and keywords](docs/design/collections-and-keywords.md) (#228) and [film simulation](docs/design/film-simulation.md) (#336, exploration)
 - [Viability checkpoint](docs/viability-checkpoint.md) and [spike strategy](docs/spike-strategy.md)
-- [Contributing](CONTRIBUTING.md), [dependency policy](docs/legal/dependency-policy.md) and [IP and provenance policy](docs/legal/ip-and-provenance-policy.md)
+- [Contributing](CONTRIBUTING.md), [security](SECURITY.md), [dependency policy](docs/legal/dependency-policy.md) and [IP and provenance policy](docs/legal/ip-and-provenance-policy.md)
 
 ## Independence and trademarks
 
 This is an independent project and is not affiliated with, sponsored by, or endorsed by Adobe, Apple, RawTherapee, darktable, Capture One, or their respective contributors or owners.
 
 Adobe and Lightroom are trademarks of Adobe. Apple and Aperture are trademarks of Apple Inc. Other names may be trademarks of their respective owners.
+
+Lightroom, camera and film names are used only to describe compatibility.
+Their use doesn't mean any affiliation with, or endorsement by, their
+owners.

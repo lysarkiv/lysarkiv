@@ -4,8 +4,9 @@
 
 Build a polished but disposable UI prototype before committing to the complete application architecture.
 
-The implementation lives in `spikes/slint-ui/`. Its source is intentionally
-isolated from future durable crates; see [Spike Strategy](spike-strategy.md).
+The prototype was built as the `slint-ui` experiment, kept apart from the
+durable crates. Its code has since been removed; this page is kept as a record
+of the plan. See [Spike Strategy](spike-strategy.md).
 
 The spike should test whether Slint can provide the visual quality, interaction model, and performance expected from a serious photography application.
 

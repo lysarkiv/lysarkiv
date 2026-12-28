@@ -1,8 +1,8 @@
 ### Durable Develop view (#51)
 
 The desktop Develop view now runs that design end to end, rewritten from the
-`spikes/edit-demo`, `spikes/zoom-edit` and `spikes/tiled-develop` evidence
-into durable crates (production code does not depend on `spikes/`):
+`edit-demo`, `zoom-edit` and `tiled-develop` experiment evidence into
+durable crates (the experiment code has since been removed):
 
 - `develop-pyramid` (pure logic, no GPU or RAW dependencies) owns the view
   geometry in level-0 developed coordinates, including the EXIF orientation

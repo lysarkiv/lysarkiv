@@ -95,7 +95,8 @@ Higher-risk or commercially important features may require qualified counsel to 
 
 Dependencies must follow the [dependency policy](dependency-policy.md).
 
-Contributors should use DCO sign-off as described in [CONTRIBUTING.md](../../CONTRIBUTING.md).
+Commits to the project carry a `Signed-off-by` trailer (`git commit --signoff`)
+certifying the [Developer Certificate of Origin](https://developercertificate.org/).
 Project code is licensed under [GPL-3.0-or-later](../../LICENSE). GPL-3.0
 section 11 includes a patent license for contributors' essential patent
 claims as defined there. It does not grant rights under patents held by

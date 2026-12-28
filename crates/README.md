@@ -1,7 +1,8 @@
 # Durable Crates
 
-This directory contains components explicitly promoted from validated
-experiments. Production code must not depend on packages under `spikes/`.
+This directory contains components rewritten from earlier, validated
+experiments. The experiment code has been removed; its findings are kept in
+the spike strategy.
 
 Promotion requirements are defined in
 [the spike strategy](../docs/spike-strategy.md).

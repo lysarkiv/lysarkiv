@@ -126,12 +126,16 @@ Automation supports review but does not replace reading license terms or inspect
 
 ## Initial review record
 
+Records that mention a spike describe experiments whose code has since been
+removed from the repository. They are kept as a record because later durable
+reviews refer to their findings.
+
 | Component | Purpose | License | Decision | Notes/action |
 |---|---|---|---|---|
 | Slint | Desktop UI | GPL-3.0-only (chosen upstream option) | Accepted license choice | Meet the source and notice obligations before shipping builds |
 | `image` 0.25.10 and locked JPEG dependency graph | JPEG fixture decode and generation in the disposable image-pipeline spike | MIT OR Apache-2.0 for `image`; see review below for transitive expressions | Prototype | Default features are disabled and only `jpeg` is enabled; repeat the review before promotion or distribution |
 | `wgpu` 30.0.0, `pollster` 1.0.1, and locked native backend graph | Headless GPU texture upload, compute exposure, and readback in the disposable viewport spike | MIT OR Apache-2.0 for wgpu; Apache-2.0/MIT for pollster; resolved expressions summarized below | Prototype | Project code is safe and Slint-free; repeat backend, driver, notice, device-loss, and distribution review before promotion |
-| Slint 1.19.1, wgpu 30.0.2, pollster 1.0.1, and locked UI/native backend graph | Shared-device wgpu texture presentation in the durable app (the original spike stays on Slint 1.17.1 and wgpu 29.0.4) | Slint framework: GPL-3.0-only (chosen upstream option); wgpu: MIT OR Apache-2.0; pollster: Apache-2.0/MIT | Conditional | Accepted for this source-level architecture only; meet Slint's distribution obligations and repeat backend/surface/device-loss evidence before binary distribution |
+| Slint 1.19.1, wgpu 30.0.2, pollster 1.0.1, and locked UI/native backend graph | Shared-device wgpu texture presentation in the durable app (the original spike used Slint 1.17.1 and wgpu 29.0.4) | Slint framework: GPL-3.0-only (chosen upstream option); wgpu: MIT OR Apache-2.0; pollster: Apache-2.0/MIT | Conditional | Accepted for this source-level architecture only; meet Slint's distribution obligations and repeat backend/surface/device-loss evidence before binary distribution |
 | SQLite and Rust adapter | Local archive | Verify adapter; SQLite core is public domain | Proposed | Select adapter and bundled/system strategy |
 | `rusqlite` 0.40.2 with bundled SQLite 3.53.2, Slint 1.17.1, and the accepted wgpu 29 durable graph | SQLite, virtualized archive browsing, and isolated browse-to-edit viability in the archive/preview spike | MIT for rusqlite; SQLite public domain; Slint GPL-3.0-only and wgpu terms as above | Prototype | Exact versions avoid host/runtime variance; review Slint distribution obligations, backup, migration, corruption, concurrency, and distribution policy before promotion |
 | `rusqlite` 0.40.2 with bundled SQLite 3.53.2, `uuid` 1.24.1, `serde` 1.0.229, and `serde_json` 1.0.151 | Durable per-photo develop state and undo history (`catalog-sqlite`) and the versioned settings document (`develop-settings`) | MIT for rusqlite; SQLite public domain; uuid, serde, and serde_json MIT OR Apache-2.0 | Conditional | First durable use; see the edit model and archive review below. Repeat bundled-SQLite notice and distribution review before shipping binaries |
@@ -141,12 +145,8 @@ Automation supports review but does not replace reading license terms or inspect
 | `lcms2` 6.1.1 / `lcms2-sys` 4.0.7 / Little CMS 2.19 | Bounded linear-working to sRGB display/output transforms in the disposable RAW/color spike | MIT for wrapper, sys crate, and Little CMS | Prototype | Current macOS evidence dynamically links Homebrew Little CMS; verify every supported platform and packaging mode before distribution |
 | `bytemuck` 1.25.2 | Cast the one-time finite RGB-f32/RGBA32F source staging slice to bytes for wgpu upload after deterministic device-limit fitting | Zlib OR Apache-2.0 OR MIT | Conditional | Narrow durable use in `viewport-renderer`; required RGBA32F usages are validation-probed and unsupported devices fail explicitly; regenerate target notices before distribution |
 | `half` 2.7.1 (default features off) and optional `libc` 0.2.189 | `half`: pack scene-linear f32 tiles and planes into RGBA16F texels for wgpu upload in durable `viewport-renderer`. `libc`: read current/peak process RSS (`proc_pid_rusage`/`getrusage` on macOS, `getrusage` on Linux) for the desktop diagnostics overlay, and on macOS set the desktop export thread's and its strip workers' QoS class (`pthread_set_qos_class_self_np`, #62) | `half`: MIT OR Apache-2.0; `libc`: MIT OR Apache-2.0 | Conditional | Both were already in the locked graph transitively; now direct, exact-pinned workspace dependencies. `libc` is compiled on macOS, and elsewhere on Unix only with the `diagnostics-overlay` feature; its unsafe calls are confined to `apps/desktop/src/diagnostics.rs` and the one QoS call (plus a test-only query) in `apps/desktop/src/export.rs`. Regenerate target notices before distribution |
-| Existing Slint 1.17.1, wgpu 29.0.4, pollster 1.0.1, bytemuck 1.25.2, rawler 0.7.2, and durable path crates reused by `spikes/tiled-develop` | Disposable physical-pixel pyramid/tile geometry, bounded scheduling/caches, small-texture GPU composition, Slint presentation, and explicit whole-frame RAW boundary measurement | Existing expressions and obligations recorded above | Prototype | Adds no new third-party component; standalone lockfile pins the reused graph. Generated 100.7 MP evidence is project-authored and private RAFs/derived output are not committed. Do not promote the package or infer RAW scalability |
-| System LibRaw 0.22.2 plus `cc` 1.2.43 and `pkg-config` 0.3.32 in `spikes/raw-region` | Focused metadata/full-half discovery, cropbox region development, cancellation, and RAW source-memory viability | LibRaw: CDDL-1.0 OR LGPL-2.1; `cc`: MIT OR Apache-2.0; `pkg-config`: MIT | Prototype | Build/runtime require exact LibRaw 0.22.2. The native bridge is isolated, no LibRaw source or new media is committed, and no binary distribution or durable replacement is approved |
-| `libc` 0.2.189 and `png` 0.18.1 plus existing durable path crates in `spikes/binned-draft` | `getrusage` process CPU/peak-RSS measurement and optional local PNG review crops in the binned-draft spike | `libc`: MIT OR Apache-2.0; `png`: MIT OR Apache-2.0 | Prototype | Both already appear transitively in the root lockfile; the standalone spike lockfile pins them exactly. No new media is committed and crops stay under ignored `target/` |
 | `png` 0.18.1, first in `apps/render-cli` (removed in #503) | Encoded the headless CLI's 8-bit sRGB renders; now encodes control-channel and check screenshots | MIT OR Apache-2.0 | Conditional | Exact workspace requirement; already in the root lockfile through the Slint graph, so the lockfile gains only the new package entry. See the render CLI review below |
 | `image` 0.25.10 (default features off, `jpeg` only) and `moxcms` 0.8.1 (default features off) in durable `render-core` | `image`: the export's baseline JPEG encoder. `moxcms`: build the embedded sRGB IEC 61966-2-1 ICC profile in code | `image`: MIT OR Apache-2.0; `moxcms`: BSD-3-Clause OR Apache-2.0 | Conditional | Both were already in the locked graph (`moxcms` through `image`); `moxcms` is now a direct, exact-pinned workspace dependency. No profile file is bundled. See the JPEG export review below |
-| Existing wgpu 29.0.4, pollster 1.0.1, bytemuck 1.25.2, rawler 0.7.2 (through `raw-loader`), and direct `libc` 0.2.189 in `spikes/zoom-edit` | Disposable stage-keyed level pyramid, final-pass GPU editing, CPU references, and process CPU/RSS measurement | Existing expressions recorded above; `libc`: MIT OR Apache-2.0 | Prototype | Adds no new third-party component: `libc` and `bytemuck_derive` were already in the locked graph. The only unsafe code is one `getrusage` call. Do not promote the package |
 | Existing `resvg` 0.49.0 (default features off) in the `xtask` build tool, plus macOS `ditto` and the desktop app's `dup2` call | `cargo xtask bundle-mac` renders the project-authored Lysarkiv SVG to an `.icns` in an unsigned local `.app` and optionally copies it with `ditto`; a bundled launch redirects its standard streams to `~/Library/Logs/Lysarkiv/` through libSystem `dup2` | MIT OR Apache-2.0 for `resvg`; `ditto` and libSystem are macOS system components | Conditional | The `resvg` version is already locked through Slint. This use only affects the development packager, not the desktop executable. No third-party artwork is added. The one `dup2` call in `apps/desktop/src/launch.rs` is the app's only `unsafe` FFI. The bundle is ad-hoc linker-signed, not notarized, and for local use only: it inherits every Slint, rawler, SQLite, and native-backend distribution obligation above, so it must not be shared |
 | Existing `i-slint-core` 1.19.1 (direct, default features off), `png` 0.18.1 and `serde_json` 1.0.151 in `apps/desktop`, `serde_json` in `xtask`, and the `NSProcessInfo` feature of `objc2-foundation` 0.3.2 | The loopback control channel (#30): the widget list from Slint's accessibility tree, PNG screenshots, the JSON-lines protocol, and opting out of App Nap while it is open; the `control-demo` xtask client | `i-slint-core`: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 (as Slint); `png`, `serde_json`: MIT OR Apache-2.0; `objc2-foundation`: MIT | Conditional | Adds no package: every crate was already compiled into the app. See the control channel review below |
 | Existing `slint` 1.19.1 (with `renderer-software`), `slint-build`, `png` 0.18.1 and the project's `develop-settings` and `slint-render-bridge` in the `apps/style-lab` tool; Inter 4.1 fonts and Phosphor 2.1.1 icons as data in `assets/` | The style lab (#260): candidate UI styles drawn headless through the software renderer and exported as PNG, or live on the app's renderer; ffmpeg, if installed, is run as a separate program to encode its recordings | Slint as the app; `png` MIT OR Apache-2.0; Inter SIL OFL-1.1; Phosphor MIT | Conditional | Development tool only, never shipped; adds no package (the software renderer was already compiled for the desktop app's UI checks), so the lockfile gains only the tool's own entry. Provenance, checksums and the Inter Num recipe are in their folders' READMEs. Since #264 the desktop app embeds Inter as well, and its bundle carries the OFL (see the technology register); the icons are still the lab's alone, and if they are adopted the app must carry the MIT notice |
@@ -160,9 +160,9 @@ Automation supports review but does not replace reading license terms or inspect
 
 | Field | Review |
 |---|---|
-| Package/component | Exact external dependencies `rusqlite` 0.40.2 with `bundled`, `image` 0.25.10 with JPEG/PNG/TIFF only, `rawler` 0.7.2, `sha2` 0.10.9, `uuid` 1.24.1, `pollster` 1.0.1, wgpu 29.0.4, and `slint`/`slint-build` 1.17.1, plus project path dependencies `image-domain`, `preview-service`, and `slint-render-bridge`. Slint defaults are disabled; direct runtime features are `std`, `backend-winit`, `renderer-femtovg-wgpu`, `unstable-wgpu-29`, and `compat-1-2`. The standalone lockfile records 667 target-inclusive entries including this package |
+| Package/component | Exact external dependencies `rusqlite` 0.40.2 with `bundled`, `image` 0.25.10 with JPEG/PNG/TIFF only, `rawler` 0.7.2, `sha2` 0.10.9, `uuid` 1.24.1, `pollster` 1.0.1, wgpu 29.0.4, and `slint`/`slint-build` 1.17.1, plus project path dependencies `image-domain`, `preview-service`, and `slint-render-bridge`. Slint defaults are disabled; direct runtime features are `std`, `backend-winit`, `renderer-femtovg-wgpu`, `unstable-wgpu-29`, and `compat-1-2`. The spike's own lockfile recorded 667 target-inclusive entries including this package |
 | Purpose | Persist migrated archive/culling/exposure/scan state in SQLite; extract embedded RAW previews; decode ordinary raster inputs; encode/decode cached JPEG thumbnails; derive cache/source digests; assign stable project-owned asset identifiers; compile/run the virtualized native browser; and adapt exact eligible selections to the durable off-thread wgpu viewport |
-| Version policy | Every direct requirement is exact and `spikes/catalog-preview/Cargo.lock` is committed. Updates require repeated migration, fixture extraction, cache invalidation, restart, license, advisory, and transitive review |
+| Version policy | Every direct requirement was exact and pinned by the spike's own lockfile, removed with the spike code. Updates would have required repeated migration, fixture extraction, cache invalidation, restart, license, advisory, and transitive review |
 | Upstream | <https://github.com/rusqlite/rusqlite>, <https://sqlite.org/>, <https://github.com/image-rs/image>, <https://github.com/dnglab/dnglab>, <https://github.com/RustCrypto/hashes>, <https://github.com/uuid-rs/uuid>, <https://github.com/gfx-rs/wgpu>, <https://github.com/zesterer/pollster>, and <https://github.com/slint-ui/slint> |
 | License | `rusqlite`: MIT; SQLite core: public domain; `image`, `sha2`, `uuid`, and wgpu: MIT OR Apache-2.0; `pollster`: Apache-2.0/MIT; `rawler`: LGPL-2.1. Slint framework/runtime packages use GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0; GPL-3.0-only is the chosen option. The expanded target-inclusive lockfile is an inventory, not a claim that every transitive obligation has been reviewed |
 | Bundled material | `libsqlite3-sys` compiles the pinned SQLite 3.53.2 C amalgamation rather than using a host library. `rawler` compiles its separately reviewable camera definitions and decoder data. No new photo fixture, profile, model, font, or private corpus file is committed |
@@ -170,7 +170,7 @@ Automation supports review but does not replace reading license terms or inspect
 | Security | RAW and raster codecs parse untrusted files; SQLite parses the project database; Slint/winit/font/window/GPU backends add native UI surfaces. Errors propagate, symlinks are skipped, cache writes use flushed temporary files plus atomic publication, incomplete scans cannot publish availability, and project worker/result queues/caches are bounded. Synthetic and unavailable records are gated before RAW decode. There is no sandbox, fuzzing claim, cache-corruption repair, multi-process writer policy, hostile-library-size limit, or surface/device-loss claim yet |
 | Alternatives | A flat manifest was rejected because migration, indexed query, transactions, and culling durability are named questions. System SQLite reduces binary size but introduces host-version variance. Sidecar-only or database-BLOB previews complicate cache replacement. LibRaw remains the focused RAW alternative; narrower codec crates and demand-driven raster engines remain candidates when measured requirements justify them |
 | Boundary | `catalog.rs` owns the one SQLite schema/migrations; `preview.rs` owns rawler/image extraction and encoded cache files; `thumbnail.rs` owns fixed workers and decoded pixels; `writer.rs` owns serialized background culling/exposure edits; `browser.rs` owns virtual-grid math and typed selection admission; the binary is an isolated adapter to durable `FrameSession`, `PreviewService`, and Slint/wgpu bridge contracts. Archive types do not enter durable processing crates. Project code contains no `unsafe` |
-| Distribution | The bundled SQLite C code and LGPL rawler graph require exact target notice/source/relinking review before binaries are distributed. The committed lockfile is an inventory, not generated attribution or legal approval |
+| Distribution | The bundled SQLite C code and LGPL rawler graph require exact target notice/source/relinking review before binaries are distributed. The spike's lockfile was an inventory, not generated attribution or legal approval |
 | Decision | Conditional disposable-spike use only. Promote no dependency or schema automatically; repeat malformed-input, concurrency, recovery, packaging, and alternatives review for a durable archive |
 
 ### Durable edit model and archive dependency review
@@ -179,7 +179,7 @@ Automation supports review but does not replace reading license terms or inspect
 |---|---|
 | Package/component | Exact workspace requirements `rusqlite` 0.40.2 with `bundled` (locked `libsqlite3-sys` 0.38.2 compiling SQLite 3.53.2), `uuid` 1.24.1 with `v4`, `serde` 1.0.229 with `derive`, and `serde_json` 1.0.151; `sha2` 0.10.9 was already a durable dependency of `raw-loader`. The desktop test build additionally enables Slint's existing `renderer-software` feature as a dev-dependency for the headless panel check |
 | Purpose | `develop-settings` serializes the versioned settings document and history snapshots (serde/serde_json) and hashes a render key (sha2). `catalog-sqlite` stores per-photo settings and bounded history transactionally (rusqlite) and assigns new photo ids (uuid) |
-| Version policy | Exact workspace versions and the committed root lockfile. These are the same rusqlite/SQLite/uuid versions already reviewed for the archive spike, so the durable and spike graphs do not diverge. Updates require the settings round-trip, migration, persistence, and legacy-import tests plus license and advisory review |
+| Version policy | Exact workspace versions and the committed root lockfile. These are the same rusqlite/SQLite/uuid versions already reviewed for the archive spike, so the durable graph matches what that review covered. Updates require the settings round-trip, migration, persistence, and legacy-import tests plus license and advisory review |
 | Upstream | <https://github.com/rusqlite/rusqlite>, <https://sqlite.org/>, <https://github.com/uuid-rs/uuid>, <https://github.com/serde-rs/serde>, <https://github.com/serde-rs/json>, and <https://github.com/RustCrypto/hashes> |
 | License | `rusqlite`: MIT; SQLite core: public domain; `uuid`, `serde`, `serde_json`, and `sha2`: MIT OR Apache-2.0 |
 | Bundled material | `libsqlite3-sys` compiles the SQLite C amalgamation into the binary instead of using a host library. No data set, profile, model, font, or fixture is added |
@@ -253,86 +253,6 @@ handlers, including when started by a Slint timer.
 | Distribution | The channel is compiled into every build but stays dormant unless asked for. The bundle refuses it. This record is not distribution approval |
 | Decision | Conditional durable use for development and test automation |
 
-### Tiled Develop spike dependency review
-
-| Field | Review |
-|---|---|
-| Package/component | Exact external dependencies `bytemuck` 1.25.2, `pollster` 1.0.1, wgpu 29.0.4, and `slint`/`slint-build` 1.17.1, plus project path dependencies `image-domain`, `raw-loader`, and `slint-render-bridge`. The path crates reuse the existing exact rawler 0.7.2 and Slint/wgpu graph. Slint defaults are disabled; direct runtime features remain `std`, `backend-winit`, `renderer-femtovg-wgpu`, `unstable-wgpu-29`, and `compat-1-2`. The standalone lockfile records 650 target-inclusive entries |
-| Purpose | Prove physical-pixel full-resolution navigation, screen-density pyramid selection, explicit tile/margin identity, bounded visible-first scheduling and CPU/GPU caches, small RGBA32F tile composition, deterministic headless agreement, interactive Slint presentation, and honest measurement of the current whole-frame RAW source boundary |
-| Version policy | Every direct requirement is exact and `spikes/tiled-develop/Cargo.lock` is committed. Updates require repeated geometry, cancellation/admission, cache-bound, generated 100.7 MP, GPU agreement, Slint import, RAW memory, license, advisory, and transitive review |
-| Upstream | Existing authoritative sources recorded above: <https://github.com/dnglab/dnglab>, <https://github.com/gfx-rs/wgpu>, <https://github.com/zesterer/pollster>, <https://github.com/slint-ui/slint>, and <https://github.com/Lokathor/bytemuck> |
-| License | `rawler`: LGPL-2.1; wgpu: MIT OR Apache-2.0; pollster: Apache-2.0/MIT; bytemuck: Zlib OR Apache-2.0 OR MIT; Slint framework/runtime: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0. GPL-3.0-only is the chosen option. The target-inclusive lockfile is an inventory, not legal approval |
-| Bundled material | Reuses rawler camera definitions and the Slint/native backend graph already under review. The 100.7 MP source and WGSL are generated from project-authored arithmetic. No photo, profile, model, font, private original, screenshot, readback, tile cache, or derived image is added |
-| Maintenance | Direct projects and versions are the same established upstreams accepted conditionally for existing source-level architecture evidence. This spike adds no product support or binary distribution decision |
-| Security | rawler parses untrusted private/fixture RAFs and remains unsandboxed; wgpu/Slint add native GPU/window surfaces. The spike validates dimensions/rectangles/payload lengths, probes RGBA32F usage, keeps workers/queues/results/caches bounded, cancels obsolete work, and requires exact frame plus view admission before cache/display mutation. Device/surface loss, hostile dimensions, fuzzing, and cross-platform behavior remain open |
-| Alternatives | One full-resolution RGBA32F texture is the rejected baseline. A monolithic atlas would remain bounded only with explicit slots but adds relocation/fragmentation complexity before viability is known. LibRaw, RawSpeed, libvips, and OpenImageIO remain focused source/large-raster comparison candidates when tested against the documented region/margin/cancellation/memory contract |
-| Boundary | Pure geometry/planning has no Slint/wgpu/RAW dependency. `source.rs` owns lazy and whole-frame adapters; `scheduler.rs` owns fixed workers, exact generations, and CPU LRU; `gpu.rs` owns tile textures/composition/readback; `main.rs` alone coordinates CLI and Slint. Project code contains no unsafe |
-| Distribution | Existing Slint choice, rawler LGPL obligations/data, native backend notices, and exact target packaging remain unresolved. The private evidence is local-only and contributes no distributable asset |
-| Decision | Conditional disposable-spike use only. Continue the project-owned tiled navigation/display contract, but promote nothing automatically and replace or extend the RAW source capability before claiming scalable RAW memory |
-
-### Region-capable RAW spike dependency review
-
-| Field | Review |
-|---|---|
-| Package/component | System LibRaw 0.22.2, build-only `cc` 1.2.43 and `pkg-config` 0.3.32, `sha2` 0.10.9, and project path dependency `image-domain` |
-| Purpose | Discover RAW metadata/full-half dimensions without unpack, retain one format mosaic, develop bounded cropbox regions, exercise decode/demosaic cancellation, and return exact project-owned scene-linear cores |
-| Version policy | Build-time pkg-config and runtime checks require LibRaw 0.22.2; Cargo direct versions and the standalone lockfile are exact. Updates require repeated fixture checksums, seams, reduction, cancellation, memory, ABI, license, and packaging review |
-| Upstream | <https://www.libraw.org/>, <https://github.com/LibRaw/LibRaw>, <https://github.com/rust-lang/cc-rs>, <https://github.com/rust-lang/pkg-config-rs>, and <https://github.com/RustCrypto/hashes> |
-| License | LibRaw is dual CDDL-1.0 OR LGPL-2.1; no distribution choice is made. `cc`, `sha2`, and transitive Rust dependencies are permissive; exact target inventory remains in the lockfile |
-| Bundled material | No LibRaw source, camera data, profile, media, screenshot, readback, or derived image is committed. The spike dynamically links the separately installed system library and reuses the three reviewed CC0 fixtures |
-| Security | LibRaw parses untrusted native RAW input without sandboxing. The bridge catches exceptions, uses checked fixed-layout copies, serializes each instance, exposes only the documented fast cancel call concurrently, redacts private identifiers, and surfaces typed errors. Fuzzing, hostile allocation, ABI skew beyond exact version checks, and process isolation remain open |
-| Alternatives | RawSpeed was rejected for this experiment because it supplies whole-mosaic unpack without regional demosaic. OpenImageIO was rejected because its RAW plugin delegates to LibRaw and would mix RAW evidence with general demand-driven raster behavior already isolated by PR #19 |
-| Boundary | `native/libraw_bridge.cpp` is the only C++ boundary; `libraw_backend.rs` is the only unsafe Rust module. No native type, pointer, borrowed buffer, exception, or path-bearing private identifier escapes |
-| Distribution | System-library discovery, CDDL/LGPL choice, relinking/source/notices, supported-platform packages, and ABI policy require review before any shipped binary |
-| Decision | Disposable prototype only. Continue with LibRaw as the leading replacement candidate; do not promote until reduced-resolution, production quality, packaging, broader camera, and cross-platform gates pass |
-
-### Binned draft spike dependency review
-
-| Field | Review |
-|---|---|
-| Package/component | Exact external dependencies `libc` 0.2.189 and `png` 0.18.1, plus project path dependencies `image-domain` and `raw-loader` (which reuse the existing exact rawler 0.7.2 graph) |
-| Purpose | `libc` reads `getrusage` process CPU time and peak RSS for the spike's per-process measurements; `png` writes optional local reference/binned/difference crops for visual review |
-| Version policy | Direct requirements are exact and `spikes/binned-draft/Cargo.lock` is committed. Updates require repeated determinism, gate, timing, license, and advisory review |
-| Upstream | <https://github.com/rust-lang/libc> and <https://github.com/image-rs/image-png> |
-| License | `libc`: MIT OR Apache-2.0; `png`: MIT OR Apache-2.0; `rawler`: LGPL-2.1 as already recorded. The lockfile is an inventory, not legal approval |
-| Bundled material | None. The spike reuses the three reviewed CC0 fixtures; crops are written only below ignored `target/` and are not committed |
-| Security | rawler parses the reviewed fixtures as before; `png` only encodes project-generated pixels. The `getrusage` wrapper in `measure.rs` is the spike's only `unsafe` code |
-| Alternatives | `/usr/bin/time` would not separate stages or cross-check checksums; the `image` crate would pull more codecs than one PNG encoder |
-| Boundary | Spike-only. Durable crates do not depend on the spike; the only durable change is the read-only `raw-loader` mosaic/calibration accessor |
-| Decision | Disposable prototype only. Promote nothing automatically |
-
-### Zoom-level editing spike dependency review
-
-| Field | Review |
-|---|---|
-| Package/component | Exact external dependencies wgpu 29.0.4, `pollster` 1.0.1, `bytemuck` 1.25.2 (`derive`), and `libc` 0.2.189, plus project path dependencies `image-domain`, `raw-loader`, and `viewport-renderer` |
-| Purpose | Measure editing latency at fit/1:2/1:1 with a pre-edit level pyramid, stage-keyed GPU planes, and a final per-pixel pass; `libc` supplies `getrusage` for process CPU time and peak RSS |
-| Version policy | Every direct requirement is exact and `spikes/zoom-edit/Cargo.lock` is committed. Updates require repeated stage-counter, agreement, consistency, and timing evidence |
-| Upstream | Existing sources recorded above plus <https://github.com/rust-lang/libc> |
-| License | wgpu and `libc`: MIT OR Apache-2.0; `pollster`: Apache-2.0/MIT; `bytemuck`: Zlib OR Apache-2.0 OR MIT; `rawler` (through `raw-loader`): LGPL-2.1 |
-| Bundled material | None added. WGSL is project-authored; only the existing reviewed CC0 fixtures are read; no readback or derived image is committed |
-| Maintenance | Same established upstreams already reviewed; `libc` is the Rust project's own platform binding crate |
-| Security | rawler parses the fixture RAFs unsandboxed, as in the durable loader. The spike validates tile and region rectangles and keeps kernel radii below the fixed halo |
-| Alternatives | Measuring RSS only externally with `/usr/bin/time` was also done, but cannot attribute peak memory to phases or give per-tick CPU time, which `std` does not expose |
-| Boundary | `metrics.rs` holds the single `unsafe` block (`getrusage` into a zeroed struct). `gpu.rs` alone owns wgpu objects; `engine.rs` owns keys, caches, and presentation; `source.rs` owns the RAW boundary |
-| Distribution | Source-level experiment only; no binary distribution |
-| Decision | Conditional disposable-spike use only. Promote nothing automatically |
-
-### Edit demo regional develop dependency review
-
-| Field | Review |
-|---|---|
-| Package/component | A direct exact `rawler = "=0.7.2"` requirement in `spikes/edit-demo`, already in its graph through the `raw-loader` path dependency. No new crate enters the lockfile; only the direct edge is added |
-| Purpose | Call rawler's public Bayer `PPGDemosaic`, `CFA` and `PixF32` on margin-expanded regions of the retained mosaic. A regional tile is then bit-identical with the whole-frame develop that `raw-loader` runs through rawler |
-| Version policy | Exact, with `spikes/edit-demo/Cargo.lock` committed. The regional path depends on rawler internals (PPG reach, scaling, CFA shift) through public items, so any rawler update requires `--compare` to stay bit-exact on every reviewed fixture, for tiles at 1:1 and 1:2, seams and the proxy |
-| Upstream | <https://github.com/dnglab/dnglab> (as already recorded) |
-| License | `rawler`: LGPL-2.1, as already recorded for `raw-loader`; no distribution option is selected |
-| Bundled material | None. The three reviewed CC0 fixtures are read; no readback, tile or derived image is committed |
-| Security | rawler still parses the fixture RAWs unsandboxed. Region rectangles are validated against the developed frame and the interpolation rectangle; tile errors surface as events, not panics. `alloc_track.rs` adds the spike's only new `unsafe`, a `GlobalAlloc` impl that forwards every call to `System` and records sizes in atomics |
-| Alternatives | LibRaw cropbox regions (`spikes/raw-region`) were rejected for this question: they use a different demosaic (no match with the current path), carry CDDL/LGPL packaging, and have a non-cancellable compressed-RAF unpack. A project-owned Bayer demosaic would also not match the whole-frame path |
-| Boundary | `regional.rs` alone calls rawler directly; `loader.rs` selects regional or whole-frame sources; durable crates gain only the read-only `CfaMosaic::interpolation_rect()` accessor |
-| Decision | Conditional disposable-spike use only. Promote nothing automatically |
-
 ### Durable raw-loader region and binning promotion review
 
 | Field | Review |
@@ -343,7 +263,7 @@ handlers, including when started by a Slint timer.
 | License | `rawler`: LGPL-2.1, as already recorded; the binary-distribution review is unchanged and still open |
 | Bundled material | None. Tests read the three reviewed CC0 fixtures; nothing derived is committed |
 | Security | No new parser surface: regions and bins read the already decoded mosaic. Rectangles and bin factors are validated and return `InvalidRegion`/`UnsupportedBinFactor`; the source validates that the developed rectangle lies inside the interpolation rectangle and the mosaic. The crate's library code still contains no `unsafe`; `tests/region_memory.rs` adds a test-only forwarding `GlobalAlloc` to bound the largest allocation |
-| Alternatives | LibRaw cropbox regions (`spikes/raw-region`) use a different demosaic, add CDDL/LGPL native packaging, and do not cancel compressed RAF unpack. A project-owned Bayer demosaic would not match the current whole-frame output. Both remain comparison candidates, not adopted |
+| Alternatives | LibRaw cropbox regions (tested in an earlier experiment, since removed) use a different demosaic, add CDDL/LGPL native packaging, and do not cancel compressed RAF unpack. A project-owned Bayer demosaic would not match the current whole-frame output. Both remain comparison candidates, not adopted |
 | Boundary | Only `raw-loader` calls rawler. `MosaicSource`, `PixelRect`, `CfaLayout`, `BinGrid`, `BinnedLevel` and `ClipMask` are project-owned; no rawler type is public |
 | Decision | Accepted for durable source-level use behind `raw-loader`, with the same distribution conditions as the existing rawler record |
 
@@ -361,7 +281,7 @@ The desktop control channel still uses `png` for screenshots.
 | License | `png`: MIT OR Apache-2.0; other components as already recorded |
 | Bundled material | None. Tests read the three reviewed CC0 fixtures and write only to the system temp directory; no render is committed |
 | Security | `png` encodes project-generated pixels; the test decodes only the CLI's own output. rawler parses the input RAW unsandboxed, as in the desktop app. The CLI has no `unsafe` code. Arguments are validated: unknown controls, out-of-range values, malformed or out-of-frame crops and a zero size are errors |
-| Alternatives | The `image` crate would add codecs the CLI does not need; the spike-only binned-draft writer is not a durable dependency |
+| Alternatives | The `image` crate would add codecs the CLI does not need; the PNG writer of an earlier experiment (since removed) was not a durable dependency |
 | Boundary | The CLI and `render-core` compose durable crates only and depend on no spike; `render-core` has no `unsafe` code. `raw-loader` gains a project-owned `ExifOrientation` read from rawler's EXIF metadata; no rawler type crosses its boundary |
 | Distribution | Source-level tool; no binary distribution |
 | Decision | Conditional durable use for the render CLI |
@@ -386,12 +306,12 @@ The desktop control channel still uses `png` for screenshots.
 
 | Field | Review |
 |---|---|
-| Package/component | `image` 0.25.10 from the authoritative `image-rs/image` project, resolved through the committed Cargo lockfile |
+| Package/component | `image` 0.25.10 from the authoritative `image-rs/image` project, resolved through the spike's own Cargo lockfile (since removed) |
 | Purpose | Decode one project-authored JPEG fixture and encode its reproducible source pattern; using a real JPEG boundary answers the named spike question without adding RAW or native code |
-| Version policy | Cargo requirement `0.25.8` with the lockfile currently pinning 0.25.10; update only with release, advisory, license, transitive, and repeatability review |
+| Version policy | Cargo requirement `0.25.8` with the spike's lockfile pinning 0.25.10; update only with release, advisory, license, transitive, and repeatability review |
 | Upstream | <https://github.com/image-rs/image> and crates.io |
 | License | `image`: MIT OR Apache-2.0; `bytemuck`: Zlib OR Apache-2.0 OR MIT; `byteorder-lite`: Unlicense OR MIT; `moxcms`: BSD-3-Clause OR Apache-2.0; `num-traits`: MIT OR Apache-2.0; `pxfm`: BSD-3-Clause OR Apache-2.0; `zune-core` and `zune-jpeg`: MIT OR Apache-2.0 OR Zlib; build dependency `autocfg`: Apache-2.0 OR MIT |
-| Bundled material | No profiles, photographs, fonts, models, databases, or third-party fixtures are added. The committed JPEG is generated from project-authored arithmetic pixels and documented separately |
+| Bundled material | No profiles, photographs, fonts, models, databases, or third-party fixtures are added. The spike's JPEG was generated from project-authored arithmetic pixels |
 | Maintenance | The resolved packages were available from their authoritative crates.io sources when the spike was built. This prototype record does not accept them for a shipped product |
 | Security | JPEG is untrusted parser input. Decoder use is isolated behind `CpuPipeline::open_jpeg`; decode failures propagate as errors. The spike makes no broader malformed-input or fuzzing claim |
 | Alternatives | A synthetic in-memory or PPM fixture avoided parsing but did not test the repository's stated JPEG boundary. A lower-level JPEG-only crate could reduce abstraction but would still require parser review; `image` provides a replaceable typed boundary and fixture encoder |
@@ -403,7 +323,7 @@ The desktop control channel still uses `png` for screenshots.
 
 | Field | Review |
 |---|---|
-| Package/component | `rawler` 0.7.2 from `dnglab/dnglab`, resolved through the committed spike lockfile |
+| Package/component | `rawler` 0.7.2 from `dnglab/dnglab`, resolved through the spike's own lockfile (since removed) |
 | Purpose | Decode reviewed Nikon NEF (Z 50, #274), Pentax PEF and Fujifilm RAF inputs, expose camera metadata, scale/demosaic Bayer through rawler, and supply scaled X-Trans samples plus white-balance/calibration data to project-owned unclipped RGB conversion paths |
 | Version policy | Exact `=0.7.2`; update only with fixture-reference, supported-camera-data, release, advisory, license, and transitive review |
 | Upstream | <https://github.com/dnglab/dnglab>, crates.io checksum recorded by Cargo |
@@ -435,19 +355,19 @@ The desktop control channel still uses `png` for screenshots.
 |---|---|
 | Package/component | `image` 0.25.10 with only JPEG enabled, and `sha2` 0.10.9 |
 | Purpose | Encode/decode the bounded JPEG comparison and verify the reviewed fixture SHA-256 |
-| Version policy | Exact direct versions and committed lockfile |
+| Version policy | Exact direct versions, pinned by the spike's lockfile |
 | Upstream/license | `image-rs/image` and RustCrypto hashes; both MIT OR Apache-2.0. The JPEG transitive expressions remain those recorded for the image-pipeline spike |
 | Bundled material | No profiles, photographs, databases, or models beyond the separately reviewed RAW fixtures |
 | Boundary | JPEG is isolated in `export`; SHA-256 is used in the self-checking binary before RAW decode |
 | Decision | Conditional prototype reuse; no broader codec acceptance |
 
-The lockfile resolves 150 target-inclusive runtime/build packages. Cargo
-metadata reports one LGPL-2.1 package (`rawler`) and otherwise permissive
+The spike's lockfile resolved 150 target-inclusive runtime/build packages.
+Cargo metadata reported one LGPL-2.1 package (`rawler`) and otherwise permissive
 expressions: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, Unlicense, 0BSD,
 Unicode-3.0, CC0-1.0, MIT-0, and allowed combinations. Notable native or data
 surfaces are `lcms2-sys`/Little CMS, `rawler` camera definitions, JPEG/JPEG XL
 decoders, compression libraries, memory mapping, and platform support crates.
-The committed lockfile is the exact package/version inventory; this summary is
+The spike's lockfile was the exact package/version inventory; this summary is
 prototype review evidence, not generated shipping attribution or legal advice.
 
 ### GPU viewport spike dependency review
@@ -456,7 +376,7 @@ prototype review evidence, not generated shipping attribution or legal advice.
 |---|---|
 | Package/component | `wgpu` 30.0.0 and its 30.0.0 `wgpu-core`, `wgpu-hal`, `wgpu-types`, `wgpu-naga-bridge`, `naga`, `naga-types`, and target dependency packages; `pollster` 1.0.1 |
 | Purpose | Select a headless native adapter/device, validate `Rgba8Unorm` texture usages, parse project-authored WGSL, upload pixels, dispatch one exposure compute pass, copy/map results, and synchronously collect repeatable evidence |
-| Version policy | Exact direct versions and committed spike lockfile. Update only with CPU/GPU agreement, shader validation, backend, license, advisory, and timing review |
+| Version policy | Exact direct versions, pinned by the spike's own lockfile (since removed). Update only with CPU/GPU agreement, shader validation, backend, license, advisory, and timing review |
 | Upstream | <https://github.com/gfx-rs/wgpu>, <https://github.com/gfx-rs/naga>, and <https://github.com/zesterer/pollster> |
 | License | `wgpu` family and Naga: MIT OR Apache-2.0; `pollster`: Apache-2.0/MIT. Cargo metadata over all 118 target-inclusive locked upstream packages reports 72 `MIT OR Apache-2.0`, 13 MIT, 8 `Zlib OR Apache-2.0 OR MIT`, 8 `Apache-2.0 OR MIT`, 5 Apache-2.0, 2 Zlib, 2 MIT/Apache-2.0, 2 `MIT OR Apache-2.0 OR Zlib`, 2 `BSD-2-Clause OR Apache-2.0 OR MIT`, 2 Apache-2.0/MIT, 1 ISC, and 1 `(MIT OR Apache-2.0) AND Unicode-3.0`; no missing license expression was reported |
 | Bundled material | No third-party shader, image, profile, model, font, database, or windowing asset. WGSL and generated RGBA fixture arithmetic are project-authored |

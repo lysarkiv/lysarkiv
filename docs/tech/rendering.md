@@ -72,7 +72,7 @@ regions plus stage-specific margins/exact cores, cancel during decode/demosaic,
 and document concurrent memory proportional to regions/workers. Do not infer
 scalable RAW memory from the validated tiled GPU delivery boundary.
 
-The follow-up isolated `spikes/raw-region/` experiment now establishes a
+The follow-up isolated `raw-region` experiment (since removed) established a
 plausible upstream replacement shape. LibRaw 0.22.2 discovers full/half output
 sizes without unpack, retains one complete format mosaic, and applies `cropbox`
 before its processing image and demosaic. Project-owned checked regions, CFA
