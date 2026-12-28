@@ -1023,11 +1023,14 @@ impl LibraryController {
                 self.adopt_root(scanned, root.volume);
                 if folder {
                     // The photos near the screen are read again.
-                    let (mut rows, mut index) = rows::rows_of(self.scoped(photos), false);
+                    let photos = self.scoped(photos);
+                    let checks = rows::thumbnail_checks(&photos);
+                    let (mut rows, mut index) = rows::rows_of(photos);
                     self.awaiting_snapshot = false;
                     self.keep_newer_rows(&mut rows, &mut index);
                     self.forget_folder_load();
                     self.replace_rows_indexed(rows, index);
+                    self.check_thumbnails(checks);
                 }
                 self.folders_stale(true);
             }
@@ -1450,10 +1453,12 @@ impl LibraryController {
     }
 
     /// Replaces every row, as a scan's snapshot does. The whole rows of
-    /// the photos far from the screen are dropped at the next tile update.
+    /// the photos near the screen are read at the next tile update.
     fn replace_rows(&mut self, photos: Vec<LibraryPhoto>) {
-        let (rows, index) = rows::rows_of(photos, true);
+        let checks = rows::thumbnail_checks(&photos);
+        let (rows, index) = rows::rows_of(photos);
         self.replace_rows_indexed(rows, index);
+        self.check_thumbnails(checks);
     }
 
     /// Replaces every row with `rows`, whose metadata `index` has.

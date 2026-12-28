@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
 use catalog_sqlite::{Library, LibraryPhoto, PhotoFilter, PhotoId};
+use library_index::ThumbnailRequest;
 
 use super::collections::Source;
 use super::metadata_browser::Index;
@@ -29,10 +30,13 @@ use crate::worker::{self, Job, Message};
 /// large window shows.
 pub(super) const FIRST_PHOTOS: usize = 400;
 
+type Read = (Vec<Row>, Index, Vec<ThumbnailRequest>);
+
 /// The worker reading the folder's photos.
 pub(super) struct FolderLoad {
-    /// The rows without their details, and their metadata (#520).
-    job: Job<Result<(Vec<Row>, Index), String>>,
+    /// The rows without their details, their metadata (#520) and what
+    /// the thumbnail rebuilder checks of them.
+    job: Job<Result<Read, String>>,
     folder: PathBuf,
     /// Include Subfolders, as the worker read with it.
     subfolders: bool,
@@ -78,7 +82,11 @@ impl LibraryController {
                             &PhotoFilter::default(),
                         )
                     })
-                    .map(|photos| rows::rows_of(photos, false))
+                    .map(|photos| {
+                        let checks = rows::thumbnail_checks(&photos);
+                        let (rows, index) = rows::rows_of(photos);
+                        (rows, index, checks)
+                    })
                     .map_err(|error| error.to_string());
                 // Read: a check can hold the worker here, before its list
                 // comes in.
@@ -227,10 +235,11 @@ impl LibraryController {
             return false;
         }
         match result {
-            Ok((mut rows, mut index)) => {
+            Ok((mut rows, mut index, checks)) => {
                 self.keep_newer_rows(&mut rows, &mut index);
                 self.stop_noting_newer_rows();
                 self.replace_rows_indexed(rows, index);
+                self.check_thumbnails(checks);
                 self.refilter();
                 if let Some((wanted, shown)) = load.scroll
                     && self.scroll == shown

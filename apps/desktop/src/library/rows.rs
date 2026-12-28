@@ -18,6 +18,8 @@ use catalog_sqlite::{
 };
 use photo_metadata::{Descriptive, DescriptiveRecord};
 
+use library_index::ThumbnailRequest;
+
 use super::LibraryController;
 use super::grid::OVERSCAN_ROWS;
 use super::metadata_browser::{BucketIds, Index};
@@ -263,21 +265,38 @@ impl RowFacts for Row {
     }
 }
 
-/// The rows of `photos`, keeping their details when `details`, and their
-/// metadata for the metadata browser.
-pub(super) fn rows_of(photos: Vec<LibraryPhoto>, details: bool) -> (Vec<Row>, Index) {
+/// The rows of `photos`, without their details, and their metadata for
+/// the metadata browser.
+pub(super) fn rows_of(photos: Vec<LibraryPhoto>) -> (Vec<Row>, Index) {
     let mut index = Index::default();
     let rows = photos
         .into_iter()
         .map(|photo| {
             let buckets = index.insert(&photo);
-            Row::new(photo, details, buckets)
+            Row::new(photo, false, buckets)
         })
         .collect();
     (rows, index)
 }
 
+/// What the thumbnail rebuilder checks of `photos`: every embedded and
+/// Lightroom thumbnail of the source, on screen or not, so one the system
+/// emptied from the cache is made again while its photo can be read
+/// (#520 keeps whole rows only near the screen, so this is taken from the
+/// photos before they become rows).
+pub(super) fn thumbnail_checks(photos: &[LibraryPhoto]) -> Vec<ThumbnailRequest> {
+    photos.iter().filter_map(ThumbnailRequest::of).collect()
+}
+
 impl LibraryController {
+    /// Has the thumbnail rebuilder check `requests`, in place of the ones
+    /// it still had to check.
+    pub(super) fn check_thumbnails(&self, requests: Vec<ThumbnailRequest>) {
+        if let Some(rebuilder) = &self.rebuilder {
+            rebuilder.check(requests);
+        }
+    }
+
     /// A photo of the source, shown or filtered out: its whole row, read
     /// from the catalog when it is far from the screen.
     pub fn photo(&self, id: &PhotoId) -> Option<Cow<'_, LibraryPhoto>> {
@@ -384,15 +403,19 @@ impl LibraryController {
                 want(row, &self.rows);
             }
         }
-        if wanted.is_empty() {
-            return;
+        if !wanted.is_empty() {
+            wanted.sort_unstable();
+            wanted.dedup();
+            self.read_rows(&wanted);
         }
-        wanted.sort_unstable();
-        wanted.dedup();
-        let ids: Vec<PhotoId> = wanted
-            .iter()
-            .map(|&row| self.rows[row].id.clone())
-            .collect();
+        if self.details_read >= DROP_AFTER {
+            self.drop_far_details();
+        }
+    }
+
+    /// Reads the whole rows of `rows` from the catalog.
+    fn read_rows(&mut self, rows: &[usize]) {
+        let ids: Vec<PhotoId> = rows.iter().map(|&row| self.rows[row].id.clone()).collect();
         let Ok(catalog) = &self.catalog else {
             return;
         };
@@ -408,17 +431,6 @@ impl LibraryController {
             if let Some(&row) = self.row_of.get(&photo.id) {
                 self.rows[row].set_details(photo);
             }
-        }
-        if let Some(rebuilder) = &self.rebuilder {
-            rebuilder.check(
-                wanted
-                    .iter()
-                    .filter_map(|&row| self.rows[row].details())
-                    .filter_map(library_index::ThumbnailRequest::of),
-            );
-        }
-        if self.details_read >= DROP_AFTER {
-            self.drop_far_details();
         }
     }
 

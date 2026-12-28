@@ -632,6 +632,30 @@ fn thumbnails_made_while_a_folder_is_read_stay() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// All Photos, like a big folder, keeps whole rows only near the screen
+/// (#520).
+#[test]
+fn all_photos_keeps_whole_rows_only_near_the_screen() {
+    let (mut ui, library, installed, _fixture, workspace) = imported("all", 3_000);
+    library.borrow_mut().viewport_changed(1_120.0, 700.0, 0.0);
+    library
+        .borrow_mut()
+        .show_source(library::Source::All)
+        .expect("All Photos");
+    pump(&mut ui, &library, "All Photos", LibraryController::is_idle);
+    let library_ref = library.borrow();
+    assert!(library_ref.photos().len() >= 3_000);
+    let held = library_ref.details_held();
+    assert!((1..1_000).contains(&held), "{held} whole rows held");
+    drop(library_ref);
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Photos added or changed while a big folder is read keep their values in
 /// the metadata browser once the whole folder is in (#520): the read's
 /// list is older than them.

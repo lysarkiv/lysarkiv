@@ -293,6 +293,64 @@ fn missing_thumbnails_are_made_again_without_a_scan() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Thumbnails gone from the cache are made again for photos that are not on
+/// screen too (#520), while their files can be read.
+#[test]
+fn missing_thumbnails_off_screen_are_made_again() {
+    require_raw_fixtures!(@three);
+    crate::assert_test_mode();
+    let fixtures = three_fixtures();
+    let workspace = std::env::temp_dir().join(format!(
+        "desktop-rebuild-off-screen-check-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog = workspace.join("catalog.sqlite3");
+    let cache = workspace.join("cache");
+    let paths = || library::LibraryPaths {
+        catalog: catalog.clone(),
+        cache_dir: cache.clone(),
+    };
+
+    let mut ui = Harness::start(&catalog);
+    let library = super::test_library(&ui, paths());
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library.borrow_mut().open_folder(&fixtures).expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let store = library_index::ThumbnailStore::new(&cache);
+    let files: Vec<PathBuf> = library
+        .borrow()
+        .whole_photos()
+        .iter()
+        .map(|photo| store.entry_path(photo.thumbnail.as_ref().expect("a thumbnail")))
+        .collect();
+    library.borrow_mut().shutdown();
+    drop(library);
+    std::fs::remove_dir_all(&cache).expect("empty the cache");
+
+    // No grid on screen: no cell asks for a thumbnail.
+    let library = super::test_library(&ui, paths());
+    library
+        .borrow_mut()
+        .show_source(library::Source::All)
+        .expect("All Photos");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !files.iter().all(|file| file.is_file()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "thumbnails off screen were not made again"
+        );
+        library.borrow_mut().drain();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// A thumbnail found gone while its photo's drive is away is not shown
 /// unreadable for good: once the drive is back, it is made again.
 #[test]
