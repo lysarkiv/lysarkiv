@@ -167,8 +167,9 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
             went_offline: Vec::new(),
         }]);
 
-    // Archive ▸ Offline Previews…: the share, its policy, what each choice
-    // costs; one click switches.
+    // Archive ▸ Previews… (#526, Offline Previews… before): the disk every
+    // saved preview takes, the share, its policy, what each choice costs;
+    // one click switches.
     assert!(commands.is_enabled("library.previews.show"));
     run("library.previews.show", Value::Null).expect("show the sheet");
     ui.render();
@@ -196,6 +197,19 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
     assert!(widgets::find(&app, "offline_previews.free").is_ok());
     let report = library.borrow().offline_view_report(&app);
     assert_eq!(report["sheet"]["open"], true, "{report}");
+    let total = report["sheet"]["total"].as_str().unwrap_or_default();
+    let stored = report["stored"].as_u64().expect("stored previews");
+    assert!(
+        total.starts_with(&format!("{stored} preview")) && total.ends_with(" on this Mac"),
+        "the total counts every saved preview: {report}"
+    );
+    assert!(widgets::find(&app, "offline_previews.total").is_ok());
+    assert!(
+        report["sheet"]["about"]
+            .as_str()
+            .is_some_and(|about| about.contains(" 2048 px ")),
+        "unknown screen: {report}"
+    );
     ui.snapshot("offline-1-sheet");
 
     // A click is not lost when the sheet shows news while the button is

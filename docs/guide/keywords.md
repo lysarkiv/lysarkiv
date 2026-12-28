@@ -99,15 +99,22 @@ Photos on an external disk or a share stay visible while it is away:
 
 - **Thumbnails** of every such photo are kept with the archive (in
   *archive*`.previews`, beside it), not in a cache macOS may empty.
-- **Offline previews**, 2048 pixels wide and about 0.6 MB each, are kept
-  for some photos, by the volume's **policy**: *None* (thumbnails only),
-  *As viewed* (photos you open in the Loupe, Compare, Survey or
-  Develop), *Selected* (as viewed, plus the photos its rules pick: picked
-  ones by default; also, if turned on, rated at least N stars, captured
-  in the last N months, or in a collection) or *All*. *Selected* with
-  picked photos is the default for now.
-- An edited photo's preview shows its edits. When you change them, the
-  preview is made again while the volume is connected.
+- **Previews**, as large as your screen (at most 3840 pixels) and about
+  1 to 2 MB each, are kept for some photos, by the volume's **policy**:
+  *None* (thumbnails only), *As viewed* (photos you open in the Loupe,
+  Compare, Survey or Develop), *Selected* (as viewed, plus the photos
+  its rules pick: picked ones by default; also, if turned on, rated at
+  least N stars, captured in the last N months, or in a collection) or
+  *All*. *As viewed* is the default for drives added from now on; drives
+  added before keep what they had.
+- A photo you open in the Loupe or Develop gets a preview rendered with
+  its edits, Film included, from the RAW Develop has just read, so it
+  shows at once next time, connected or not, and Develop takes over
+  without a change in colour. Older previews (2048 pixels, or the
+  camera's own picture) keep being used until then.
+- When you change a photo's edits, its preview is marked out of date at
+  once and made again in the background a couple of seconds after you
+  stop.
 - Previews the policy picks are made in the background at low priority
   while the volume is connected, the open folder's first; scrolling the
   grid never makes them. The app stops making them when less than 10 GB
@@ -121,7 +128,8 @@ Photos on an external disk or a share stay visible while it is away:
   say) deletes nothing at once; the previews no longer needed join the
   budget and are trimmed over time.
 
-**Archive ▸ Offline Previews…** lists each external disk and share:
+**Archive ▸ Previews…** shows how much disk all saved previews use, and
+lists each external disk and share:
 
 - its policy, one click to change, each choice with what it would cost:
   the disk it takes and, while the volume is connected, about how long

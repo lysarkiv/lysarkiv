@@ -439,8 +439,8 @@ pub(crate) fn insert_volume(
     connection.execute(
         "INSERT INTO volumes (
              uuid, kind, name, fs_type, volume_uuid, share_url, mount_path, state,
-             last_online_unix_ms, added_unix_ms
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             last_online_unix_ms, added_unix_ms, preview_policy
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             uuid::Uuid::new_v4().to_string(),
             identity.kind.unwrap_or(kind).as_str(),
@@ -451,7 +451,10 @@ pub(crate) fn insert_volume(
             mount,
             state.as_str(),
             (state == VolumeState::Online).then_some(now),
-            now
+            now,
+            // The column's default is the old one, *Selected*: drives
+            // added since #526 start on *As viewed*.
+            crate::PreviewPolicy::default().as_str()
         ],
     )?;
     Ok(VolumeId(connection.last_insert_rowid()))

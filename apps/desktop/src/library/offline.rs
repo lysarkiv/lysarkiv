@@ -39,6 +39,15 @@ impl StandinSlot {
     }
 }
 
+/// The long edge saved previews and stand-ins are made at: the largest
+/// screen's, within bounds (#526). Read once.
+pub fn preview_long_edge() -> u32 {
+    static EDGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *EDGE.get_or_init(|| {
+        library_index::preview_long_edge(crate::window_session::largest_screen_long_edge())
+    })
+}
+
 /// Whether a stored preview should stand in for the photo: one that shows
 /// its current settings, its camera preview (what the file would give),
 /// or anything at all while the original cannot be read.

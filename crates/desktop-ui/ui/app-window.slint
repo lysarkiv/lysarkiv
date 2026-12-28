@@ -646,9 +646,9 @@ export component AppWindow inherits Window {
                 enabled: Commands.is-enabled("library.deleted_photos");
                 activated => { Commands.run("library.deleted_photos", ""); }
             }
-            // Offline previews (#227 step 3).
+            // Saved previews (#227 step 3, renamed in #526).
             MenuItem {
-                title: "Offline Previews…";
+                title: "Previews…";
                 enabled: Commands.is-enabled("library.previews.show");
                 activated => { Commands.run("library.previews.show", ""); }
             }

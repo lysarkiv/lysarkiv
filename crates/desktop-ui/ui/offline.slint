@@ -72,6 +72,12 @@ export global OfflinePreviewsState {
     in property <bool> keep-thumbnails: true;
     // The background pass: "Making offline previews: 1,240 to go".
     in property <string> activity: "";
+    // Every saved preview, local disks' included (#526): "1,204 previews
+    // use 1.8 GB on this Mac".
+    in property <string> total: "";
+    // What the sheet is for, with the size previews are made at: this
+    // screen's (#526).
+    in property <string> about: "";
     // The volume whose Selected rules show.
     in-out property <int> expanded: -1;
 }
@@ -359,8 +365,8 @@ component VolumeSection inherits VerticalLayout {
     }
 }
 
-// Archive ▸ Offline Previews…: a sheet over the window. Esc or Done closes
-// it; every change applies at once.
+// Archive ▸ Previews… (Offline Previews… before #526): a sheet over the
+// window. Esc or Done closes it; every change applies at once.
 export component OfflinePreviewsSheet inherits Rectangle {
     background: Palette.modal-scrim;
 
@@ -386,23 +392,29 @@ export component OfflinePreviewsSheet inherits Rectangle {
             border-width: Metrics.divider-width;
             border-color: Palette.border;
             accessible-role: groupbox;
-            accessible-label: "Offline Previews";
+            accessible-label: "Previews";
             accessible-id: "offline_previews";
 
             panel := VerticalLayout {
                 padding: Metrics.space-lg;
                 spacing: Metrics.space-md;
                 Text {
-                    text: "Offline Previews";
+                    text: "Previews";
                     color: Palette.text;
                     font-size: Metrics.font-title;
                     font-weight: Metrics.weight-strong;
                 }
                 Text {
-                    text: "What each network or external volume keeps here to show its photos while it is not connected. Thumbnails are always kept; a preview is 2048 px.";
+                    text: OfflinePreviewsState.about;
                     color: Palette.muted;
                     font-size: Metrics.font-body;
                     wrap: word-wrap;
+                }
+                Text {
+                    text: OfflinePreviewsState.total;
+                    color: Palette.text;
+                    font-size: Metrics.font-body;
+                    accessible-id: "offline_previews.total";
                 }
                 if OfflinePreviewsState.volumes.length == 0: Text {
                     text: "No network or external volumes in the archive yet.";

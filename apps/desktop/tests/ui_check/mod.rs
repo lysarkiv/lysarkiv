@@ -121,6 +121,7 @@ mod process_checks;
 mod profile_checks;
 mod relink_checks;
 mod remove_checks;
+mod saved_preview_checks;
 mod session_checks;
 mod settings_sync_checks;
 mod shortcut_focus_checks;

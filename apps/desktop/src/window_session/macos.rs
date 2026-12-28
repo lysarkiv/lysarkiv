@@ -28,6 +28,19 @@ const STYLE: NSWindowStyleMask = NSWindowStyleMask::Titled
     .union(NSWindowStyleMask::Closable)
     .union(NSWindowStyleMask::Miniaturizable);
 
+pub(super) fn largest_screen_long_edge() -> Option<u32> {
+    let mtm = MainThreadMarker::new()?;
+    NSScreen::screens(mtm)
+        .iter()
+        .map(|screen| {
+            let size = screen.frame().size;
+            let scale = screen.backingScaleFactor();
+            (size.width.max(size.height) * scale).round() as u32
+        })
+        .max()
+        .filter(|&edge| edge > 0)
+}
+
 fn screen_id(screen: &NSScreen) -> Option<u32> {
     let number = screen
         .deviceDescription()

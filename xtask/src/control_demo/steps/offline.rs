@@ -112,9 +112,10 @@ impl Drop for DiskImage {
 }
 
 /// Offline previews (#227, step 3) on a disk image standing in for a
-/// share: its photos' thumbnails are durable; Offline Previews… costs each
-/// choice and *All*, one click there, makes a 2048 px preview of each in
-/// the background; switching back to *Selected* keeps them as viewed ones;
+/// share: a new share starts on *Viewed* (#526) and its photos' thumbnails
+/// are durable; Previews… shows the disk all previews use and costs each
+/// choice, and *All*, one click there, makes a preview of each in the
+/// background; switching to *Selected* keeps them as viewed ones;
 /// Available Offline, from the folder's menu, pins a folder and badges it;
 /// and with the share detached nothing is evicted, the grid badges the
 /// photo with only a thumbnail, the availability filter finds both kinds,
@@ -199,7 +200,7 @@ fn offline_previews(client: &mut Client, folder: &Path, dir: &Path) -> Result<()
     };
     let settled = |library: &Value| library["offline_previews"]["settled"] == true;
 
-    // The trial default: Selected with Picked only; nothing is picked.
+    // A new share starts on Viewed (#526); nothing is viewed yet.
     let (library, _) = wait(client, "the first pass", &|library| {
         settled(library) && !previews_of(library).is_null()
     })?;
@@ -210,27 +211,27 @@ fn offline_previews(client: &mut Client, folder: &Path, dir: &Path) -> Result<()
         status["policy"], status["rules"], all["pinned"], all["more_disk_bytes"], all["read_bytes"]
     );
     check(
-        status["policy"] == "selected"
-            && status["rules"]["picked"] == true
+        status["policy"] == "viewed"
             && status["pinned"] == 0
             && status["thumbnail_only"] == expected
             && status["durable_thumbnails"] == expected,
-        &format!("the share starts on Selected with durable thumbnails only ({status})"),
+        &format!("the share starts on Viewed with durable thumbnails only ({status})"),
     )?;
     check(
         all["pinned"] == expected
             && number(&all["more_disk_bytes"]).is_some_and(|bytes| bytes > 0.0),
-        "Offline Previews… costs All before switching",
+        "Previews… costs All before switching",
     )?;
 
-    // Offline Previews…: the share's row, each choice with its cost.
+    // Previews… (#526, Offline Previews… before): the disk all previews
+    // use, and the share's row, each choice with its cost.
     client.execute("library.previews.show", json!({}))?;
     let shown = client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
     let sheet = shown["inspect"]["library"]["offline_view"]["sheet"].clone();
     let position = sheet["volumes"]
         .as_array()
         .and_then(|rows| rows.iter().position(|row| row["volume"] == volume))
-        .ok_or_else(|| format!("Offline Previews… lists the share ({sheet})"))?;
+        .ok_or_else(|| format!("Previews… lists the share ({sheet})"))?;
     let row = &sheet["volumes"][position];
     let costs: Vec<&str> = row["choices"]
         .as_array()
@@ -242,16 +243,21 @@ fn offline_previews(client: &mut Client, folder: &Path, dir: &Path) -> Result<()
         })
         .unwrap_or_default();
     eprintln!(
-        "offline previews: the sheet shows {} ({}), costs {costs:?}",
-        row["name"], row["policy"]
+        "offline previews: the sheet shows {} ({}), costs {costs:?}; {}",
+        row["name"], row["policy"], sheet["total"]
     );
     check(
+        sheet["total"]
+            .as_str()
+            .is_some_and(|total| total.ends_with(" on this Mac")),
+        &format!("Previews… shows the disk all previews use ({sheet})"),
+    )?;
+    check(
         sheet["open"] == true
-            && row["policy"] == "selected"
-            && row["rules"]["picked"] == true
+            && row["policy"] == "viewed"
             && costs.len() == 4
             && costs[3].contains("about"),
-        &format!("Offline Previews… shows the share's policy and what All costs ({row})"),
+        &format!("Previews… shows the share's policy and what All costs ({row})"),
     )?;
     client.screenshot("08-offline-previews-sheet")?;
 
@@ -283,26 +289,26 @@ fn offline_previews(client: &mut Client, folder: &Path, dir: &Path) -> Result<()
     let closed = client.call("ui.inspect", json!({}))?;
     check(
         closed["library"]["offline_view"]["sheet"]["open"] == false,
-        "Done closes Offline Previews…",
+        "Done closes Previews…",
     )?;
 
-    // Back to Selected: nothing is deleted; the previews are viewed ones.
+    // To Selected: nothing is deleted; the previews are viewed ones.
     let started = Instant::now();
     client.execute(
         "library.previews.policy",
         json!({ "volume": volume, "policy": "selected" }),
     )?;
-    let (library, _) = wait(client, "Selected again", &|library| {
+    let (library, _) = wait(client, "Selected", &|library| {
         settled(library) && previews_of(library)["policy"] == "selected"
     })?;
     let status = previews_of(&library);
     eprintln!(
-        "offline previews: back to Selected in {} ms",
+        "offline previews: to Selected in {} ms",
         started.elapsed().as_millis()
     );
     check(
         status["pinned"] == 0 && status["offline_previews"] == expected,
-        &format!("switching back keeps the previews, unpinned ({status})"),
+        &format!("switching to Selected keeps the previews, unpinned ({status})"),
     )?;
 
     // Available Offline, from the folder's menu, pins its photos again

@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{
-    Availability, Flag, IndexState, Library, PhotoFilter, PreviewKind, PreviewOrigin, VolumeKind,
-    VolumeState,
+    Availability, Flag, IndexState, Library, PhotoFilter, PreviewKind, PreviewOrigin,
+    PreviewPolicy, VolumeKind, VolumeState,
 };
 use library_index::{THUMBNAIL_LONG_EDGE, ThumbnailStore};
 use lightroom_import::roots::offline_volumes;
@@ -343,7 +343,8 @@ fn offline_photos_get_thumbnails_from_lightrooms_previews() {
     assert_eq!(run.thumbnails.recorded.len(), 2);
     assert_eq!(run.thumbnails.without_preview.len(), 1, "image 3 has none");
     assert!(run.thumbnails.failed.is_empty());
-    assert_eq!(run.references, 1, "the picked photo, pinned by the policy");
+    // A new drive starts on As viewed (#526), which pins nothing.
+    assert_eq!(run.references, 0, "nothing pinned on a new drive");
 
     let volume = offline_volumes(&library).expect("volumes")[0].id;
     let photos = library.photos(&run.thumbnails.recorded).expect("photos");
@@ -365,7 +366,19 @@ fn offline_photos_get_thumbnails_from_lightrooms_previews() {
     let entry = rotated.thumbnail.as_ref().expect("thumbnail");
     assert!(entry.height > entry.width, "display orientation");
 
-    // Nothing left to do; a second run makes nothing.
+    // On Selected (picked only), the picked photo is pinned and keeps
+    // Lightroom's preview.
+    library
+        .set_preview_policy(volume, PreviewPolicy::Selected, None)
+        .expect("policy");
+    let selected = thumbnails::run(&mut library, &store, 2, true).expect("selected");
+    assert!(selected.thumbnails.recorded.is_empty());
+    assert_eq!(
+        selected.references, 1,
+        "the picked photo, pinned by the policy"
+    );
+
+    // Nothing left to do; a further run makes nothing.
     let again = thumbnails::run(&mut library, &store, 2, true).expect("again");
     assert!(again.thumbnails.recorded.is_empty());
     assert_eq!(again.references, 0);

@@ -8,7 +8,8 @@ complete at Fit and then fades into it (#196).
 
 - **Stand-ins.** `preview-service::standin` reads a RAW's embedded preview
   through `RawDecoder::inspect` (metadata and preview only, no mosaic),
-  box-reduces it to at most 2048 px on the long edge, applies the EXIF
+  box-reduces it to at most the saved previews' size on the long edge
+  (the screen's, 2048 to 3840 px, #526), applies the EXIF
   orientation and frames it with the photo's crop and rotation (see [Crop
   and rotate](crop-and-rotate.md#crop-and-rotate-61)). One `develop-standin` thread decodes them for the open photo
   and its five nearest neighbours in stepping order, and the desktop keeps
@@ -17,7 +18,10 @@ complete at Fit and then fades into it (#196).
   4000x3000 and takes 0.1–0.2 s to decode). A stand-in is never edited. A
   photo with develop edits uses its developed grid thumbnail instead of the
   embedded preview, which would show it unedited (see [Developed
-  thumbnails](developed-thumbnails.md#developed-thumbnails-108)).
+  thumbnails](developed-thumbnails.md#developed-thumbnails-108)), until its
+  saved preview rendered with those edits arrives (#526, see [Offline
+  previews](offline-previews.md)). A saved preview, read before the file
+  and rendered as Develop renders, makes the fade show no jump.
 - **Hand-over (#196).** At Fit the stand-in is the same picture in the same
   place, so the photo's developed frames wait under it until one is
   complete (`holds_under_standin`: not a draft, every visible tile of the

@@ -65,9 +65,10 @@ pub use mounts::{
     volume_not_responding, with_deadline,
 };
 pub use offline::{
-    ESTIMATED_EMBEDDED_READ, ESTIMATED_PREVIEW_BYTES, ESTIMATED_RAW_READ, FREE_SPACE_FLOOR,
-    LocalPreviewStatus, OfflineConfig, OfflinePreviews, OfflineStatus, PassActivity, PolicyCost,
-    StoredView, VolumePreviewStatus, WantedPreview, free_bytes,
+    DevelopedLook, ESTIMATED_EMBEDDED_READ, ESTIMATED_PREVIEW_BYTES, ESTIMATED_RAW_READ,
+    FREE_SPACE_FLOOR, LocalPreviewStatus, OfflineConfig, OfflinePreviews, OfflineStatus,
+    PassActivity, PolicyCost, StoredView, VolumePreviewStatus, WantedPreview, free_bytes,
+    preview_long_edge,
 };
 pub use rebuild::{RebuildOutcome, Rebuilt, ThumbnailRebuilder, ThumbnailRequest};
 pub use relink::{
@@ -80,9 +81,10 @@ pub use service::{
     preview_store_dir, set_background_priority, set_utility_priority,
 };
 pub use thumbnail::{
-    EncodedPreview, LIGHTROOM_THUMBNAIL_PIPELINE_VERSION, PREVIEW_JPEG_QUALITY, PREVIEW_LONG_EDGE,
-    PREVIEW_PIPELINE_VERSION, THUMBNAIL_LONG_EDGE, THUMBNAIL_PIPELINE_VERSION, ThumbnailPixels,
-    ThumbnailStore, encode_preview, make_thumbnail, orient,
+    EncodedPreview, LIGHTROOM_THUMBNAIL_PIPELINE_VERSION, MAX_PREVIEW_LONG_EDGE,
+    MIN_PREVIEW_LONG_EDGE, PREVIEW_JPEG_QUALITY, PREVIEW_LONG_EDGE, PREVIEW_PIPELINE_VERSION,
+    THUMBNAIL_LONG_EDGE, THUMBNAIL_PIPELINE_VERSION, ThumbnailPixels, ThumbnailStore,
+    encode_preview, make_thumbnail, orient,
 };
 pub use trash::{
     FileStamp, FolderTrash, NoTrash, PAIRED_JPEG_EXTENSIONS, PhotoFiles, Trash, Trashed,

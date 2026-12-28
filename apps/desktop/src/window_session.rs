@@ -156,6 +156,18 @@ pub fn initial(saved: Option<State>, screens: &[(u32, Frame)]) -> Option<State> 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::WindowSession;
 
+/// The long edge of the largest screen, in pixels (#526): what saved
+/// previews are sized for. `None` off the main thread or with no screen.
+#[cfg(target_os = "macos")]
+pub(crate) fn largest_screen_long_edge() -> Option<u32> {
+    macos::largest_screen_long_edge()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn largest_screen_long_edge() -> Option<u32> {
+    None
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(crate) struct WindowSession;
 
