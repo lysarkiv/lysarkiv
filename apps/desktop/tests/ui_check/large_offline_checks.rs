@@ -68,7 +68,8 @@ fn sidebar_row(library: &LibraryController, kind: &str, name: &str) -> Option<Va
 }
 
 /// `cargo test --release -p lysarkiv --test checks large_offline_bench --
-/// --ignored --nocapture`; `LYSARKIV_LARGE_OFFLINE` sets the photo count.
+/// --ignored --nocapture`; `LYSARKIV_LARGE_OFFLINE` sets the photo count
+/// and `LYSARKIV_LARGE_CAPTIONS=1` gives every photo its own caption.
 #[test]
 #[ignore = "a benchmark: about a minute"]
 fn large_offline_bench() {
@@ -85,6 +86,19 @@ fn large_offline_bench() {
         "bench518: fixture in {:.1} s",
         started.elapsed().as_secs_f64()
     );
+    // LYSARKIV_LARGE_CAPTIONS=1: a different caption on every photo, as real
+    // archives have more different descriptive metadata than the fixture's
+    // few keywords.
+    if lysarkiv_env::var("LYSARKIV_LARGE_CAPTIONS").is_some_and(|value| value == "1") {
+        let raw = rusqlite::Connection::open(&fixture.catalog).expect("lrcat");
+        raw.execute(
+            "INSERT INTO AgLibraryIPTC (caption, copyright, image)
+             SELECT 'Frame ' || id_local || ' of the harbour walk', 'Studio', id_local
+             FROM Adobe_images",
+            [],
+        )
+        .expect("captions");
+    }
 
     let catalog = workspace.join("catalog.sqlite3");
     let paths = library::LibraryPaths {
