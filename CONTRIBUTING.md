@@ -19,3 +19,7 @@ Please use that address only for this, not for support questions or feature requ
 ## Security
 
 See [SECURITY.md](SECURITY.md). Security reports are the one thing I do want to hear about, privately.
+
+## History
+
+Lysarkiv started as a private exploration. Before it was published, its history was copied into this repository and tidied up: sample RAW files and early experiments were removed, and some commit messages were edited. Issue and pull request numbers in commits from before the move (like #190) refer to that private repository, not to this one.
