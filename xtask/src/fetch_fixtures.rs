@@ -110,9 +110,26 @@ fn verify(fixture: &Fixture<'_>, file: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Puts a verified download at `target` without ever replacing a file.
+/// A hard link is instant; across volumes the bytes are copied through a
+/// `.tmp*` file beside `target` (ignored by Git) and moved into place.
+fn place(part: &Path, target: &Path) -> Result<(), Box<dyn Error>> {
+    if fs::hard_link(part, target).is_ok() {
+        return Ok(());
+    }
+    let dir = target.parent().ok_or("target has no folder")?;
+    let mut copy = tempfile::Builder::new().prefix(".tmp").tempfile_in(dir)?;
+    std::io::copy(&mut fs::File::open(part)?, copy.as_file_mut())?;
+    copy.as_file().sync_all()?;
+    copy.persist_noclobber(target)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
 fn install(
     fixture: &Fixture<'_>,
     dest: &Path,
+    scratch: &Path,
     mut download: impl FnMut(&str, &Path) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let target = dest.join(fixture.name);
@@ -130,7 +147,11 @@ fn install(
         Err(error) => return Err(format!("{}: {error}", target.display()).into()),
     }
 
-    let temp = tempfile::tempdir_in(dest)?;
+    // Downloads stay outside `dest`, so an interrupted fetch leaves nothing
+    // in fixtures/raw that `git add` could pick up.
+    fs::create_dir_all(scratch)
+        .map_err(|error| format!("could not create {}: {error}", scratch.display()))?;
+    let temp = tempfile::tempdir_in(scratch)?;
     let mut fetch = |source: &str, url: &str| -> Result<PathBuf, Box<dyn Error>> {
         let part = temp.path().join(source);
         println!("Downloading {} from {source}", fixture.name);
@@ -152,7 +173,7 @@ fn install(
                 )
             })
         })?;
-    fs::hard_link(&part, &target)
+    place(&part, &target)
         .map_err(|error| format!("could not install {}: {error}", target.display()))?;
     println!("Installed: {}", target.display());
     Ok(())
@@ -170,8 +191,9 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let fixtures = fixtures()?;
     fs::create_dir_all(&dest)
         .map_err(|error| format!("could not create {}: {error}", dest.display()))?;
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/fetch-fixtures");
     for fixture in fixtures {
-        install(&fixture, &dest, |url, part| {
+        install(&fixture, &dest, &scratch, |url, part| {
             download_to("fetch-fixtures", url, part)
         })?;
     }
@@ -204,8 +226,9 @@ mod tests {
     #[test]
     fn install_prefers_the_mirror_and_does_not_replace_existing_files() {
         let dest = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
         let fixture = example_fixture();
-        install(&fixture, dest.path(), |url, part| {
+        install(&fixture, dest.path(), scratch.path(), |url, part| {
             assert_eq!(
                 url,
                 "https://raw.githubusercontent.com/lysarkiv/sample-raws/main/rawdb/fixture"
@@ -213,13 +236,16 @@ mod tests {
             Ok(fs::write(part, b"abc")?)
         })
         .unwrap();
-        install(&fixture, dest.path(), |_, _| {
+        install(&fixture, dest.path(), scratch.path(), |_, _| {
             panic!("must not download again")
         })
         .unwrap();
         let target = dest.path().join(fixture.name);
         fs::write(&target, b"xyz").unwrap();
-        let error = install(&fixture, dest.path(), |_, _| panic!("must not replace")).unwrap_err();
+        let error = install(&fixture, dest.path(), scratch.path(), |_, _| {
+            panic!("must not replace")
+        })
+        .unwrap_err();
         assert!(error.to_string().contains("left unchanged"), "{error}");
         assert_eq!(fs::read(target).unwrap(), b"xyz");
     }
@@ -233,10 +259,13 @@ mod tests {
             (&b"xyz"[..], true),
         ] {
             let dest = tempfile::tempdir().unwrap();
+            let scratch = tempfile::tempdir().unwrap();
             let mut urls = Vec::new();
-            install(&fixture, dest.path(), |url, part| {
+            install(&fixture, dest.path(), scratch.path(), |url, part| {
                 urls.push(url.to_owned());
                 assert!(!part.exists());
+                assert!(part.starts_with(scratch.path()), "{}", part.display());
+                assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
                 if url == fixture.rawdb_url {
                     return Ok(fs::write(part, b"abc")?);
                 }
@@ -259,9 +288,10 @@ mod tests {
     #[test]
     fn install_rejects_bad_fallback_downloads_without_leaving_files() {
         let dest = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
         let fixture = example_fixture();
         for (bytes, message) in [(&b"ab"[..], "size"), (&b"xyz"[..], "SHA-256")] {
-            let error = install(&fixture, dest.path(), |url, part| {
+            let error = install(&fixture, dest.path(), scratch.path(), |url, part| {
                 if url == fixture.rawdb_url {
                     Ok(fs::write(part, bytes)?)
                 } else {
@@ -276,6 +306,31 @@ mod tests {
                 "{error}"
             );
             assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn place_copies_without_replacing_and_leftovers_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("part");
+        fs::write(&part, b"abc").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let target = dest.path().join("fixture");
+        // Exercise the cross-volume copy path directly.
+        fs::write(&target, b"xyz").unwrap();
+        assert!(place(&part, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"xyz");
+        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 1);
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for path in ["fixtures/raw/.tmpAbC123", "fixtures/raw/.tmpAbC123/RawDB"] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["check-ignore", "-q", "--no-index", path])
+                .status()
+                .unwrap();
+            assert!(status.success(), "{path} is not ignored");
         }
     }
 }
