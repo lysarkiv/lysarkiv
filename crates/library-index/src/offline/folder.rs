@@ -11,14 +11,16 @@
 //!   the policy pins them.
 //! - **How.** On the pass's own thread, one photo at a time, ahead of the
 //!   policy's work. Photos shown or edited meanwhile are handled between
-//!   two photos. A photo Develop is reading now waits until the end, so
-//!   its RAW is not read twice.
+//!   two photos, and each photo is looked at again just before it is made:
+//!   one made meanwhile (by Develop's read, say) is not made twice. A
+//!   photo Develop is reading goes last, and the job waits for that read,
+//!   so its RAW is read once.
 //! - **Stopping.** [`OfflinePreviews::stop_folder_render`] stops it at
 //!   once: a render under way is cancelled, and what was made stays. It
 //!   also stops when the drive goes away, the disk is nearly full, or the
 //!   space for previews is used up.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -65,8 +67,9 @@ pub struct FolderRender {
     /// Of those, the ones without a current preview when it started: what
     /// it makes.
     pub total: u64,
-    /// Of `total`, the ones done so far: made, failed, or edited meanwhile
-    /// (made again once the edits stop).
+    /// Of `total`, the ones done so far: made, failed, made meanwhile by
+    /// Develop's read, or edited meanwhile (made again once the edits
+    /// stop).
     pub done: u64,
     pub made: u64,
     /// Could not be made (the file could not be read, say).
@@ -77,6 +80,8 @@ pub struct FolderRender {
 
 /// How long the job waits at a time while a foreground scan runs.
 const SCAN_WAIT: Duration = Duration::from_millis(250);
+/// How long the job waits at a time for Develop's read of a photo.
+const DEVELOP_WAIT: Duration = Duration::from_millis(50);
 
 impl OfflinePreviews {
     /// Makes the missing and stale previews of every photo in `folder`
@@ -104,6 +109,16 @@ impl OfflinePreviews {
         self.request(|requests| {
             requests.folder = None;
             self.shared.folder_cancel.store(true, Ordering::Release);
+            // No job holds a render still shown as running (one that gave
+            // way to a folder this stop takes back): it stops here. Under
+            // the lock the job takes a folder with, so none can start now.
+            if !self.shared.folder_busy.load(Ordering::Acquire)
+                && let Ok(mut render) = self.shared.folder.lock()
+                && let Some(render) = render.as_mut()
+                && render.state == FolderRenderState::Running
+            {
+                render.state = FolderRenderState::Stopped;
+            }
         });
     }
 
@@ -194,7 +209,11 @@ impl Pass {
             Outcome::Stopped => self.set_folder(|render| {
                 render.state = FolderRenderState::Stopped;
             }),
-            Outcome::Replaced => {}
+            // The next folder's progress takes its place once taken; until
+            // then, and if a stop takes that folder back, it shows stopped.
+            Outcome::Replaced => self.set_folder(|render| {
+                render.state = FolderRenderState::Stopped;
+            }),
             Outcome::Ended(message) => self.set_folder(|render| {
                 render.state = FolderRenderState::Ended;
                 render.message = Some(message);
@@ -228,15 +247,48 @@ impl Pass {
             }))
     }
 
-    /// The photos of `folder` without a current preview, in path order,
-    /// with the preview each should have; and how many photos it has.
+    /// The preview `candidate` should have, unless it has it already
+    /// (`None`): its developed look, at the screen's size.
+    fn folder_wanted(
+        &self,
+        candidate: &PreviewCandidate,
+    ) -> Result<Option<WantedPreview>, CatalogError> {
+        let Some(fingerprint) = candidate.fingerprint.as_deref() else {
+            return Ok(None);
+        };
+        if !candidate.indexed {
+            return Ok(None);
+        }
+        let (_, edits) = self.catalog.as_ref().expect("opened");
+        let settings = if candidate.has_develop_state {
+            edits.committed_version_settings(&candidate.version)?
+        } else {
+            None
+        };
+        let wanted = WantedPreview::of(
+            &candidate.id,
+            fingerprint,
+            settings.as_ref(),
+            candidate_camera(candidate).as_deref(),
+            candidate_without_preview(candidate),
+        )
+        .developed_look();
+        let current = candidate
+            .preview
+            .as_ref()
+            .is_some_and(|preview| !preview.stale && wanted.shows(&preview.entry));
+        Ok((!current).then_some(wanted))
+    }
+
+    /// The photos of `folder` without a current preview, in path order;
+    /// and how many photos it has.
     fn folder_work(
         &self,
         volume: &Volume,
         folder: &Path,
         subfolders: bool,
-    ) -> Result<(u64, Vec<(PreviewCandidate, WantedPreview)>), CatalogError> {
-        let (library, edits) = self.catalog.as_ref().expect("opened");
+    ) -> Result<(u64, Vec<PreviewCandidate>), CatalogError> {
+        let (library, _) = self.catalog.as_ref().expect("opened");
         let mut photos = 0;
         let mut work = Vec::new();
         for candidate in library.preview_candidates(volume.id, now_ms())? {
@@ -249,35 +301,21 @@ impl Pass {
                 continue;
             }
             photos += 1;
-            let Some(fingerprint) = candidate.fingerprint.as_deref() else {
-                continue;
-            };
-            if !candidate.indexed {
-                continue;
-            }
-            let settings = if candidate.has_develop_state {
-                edits.committed_version_settings(&candidate.version)?
-            } else {
-                None
-            };
-            let wanted = WantedPreview::of(
-                &candidate.id,
-                fingerprint,
-                settings.as_ref(),
-                candidate_camera(&candidate).as_deref(),
-                candidate_without_preview(&candidate),
-            )
-            .developed_look();
-            let current = candidate
-                .preview
-                .as_ref()
-                .is_some_and(|preview| !preview.stale && wanted.shows(&preview.entry));
-            if !current {
-                work.push((candidate, wanted));
+            if self.folder_wanted(&candidate)?.is_some() {
+                work.push(candidate);
             }
         }
-        work.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+        work.sort_by(|a, b| a.path.cmp(&b.path));
         Ok((photos, work))
+    }
+
+    /// Whether Develop is reading `path` now: it is open there and not
+    /// decoded yet.
+    fn develop_reading(&self, path: &Path) -> bool {
+        self.shared
+            .develop
+            .lock()
+            .is_ok_and(|develop| develop.path.as_deref() == Some(path) && develop.mosaic.is_none())
     }
 
     fn folder_job(
@@ -308,9 +346,8 @@ impl Pass {
             render.total = work.len() as u64;
         });
         let mut work: VecDeque<_> = work.into();
-        let mut waited: HashSet<PathBuf> = HashSet::new();
         let mut failures = 0;
-        while let Some((candidate, wanted)) = work.pop_front() {
+        while let Some(planned) = work.pop_front() {
             if self.folder_asked() {
                 return Ok(Outcome::Replaced);
             }
@@ -321,22 +358,41 @@ impl Pass {
                 return Ok(Outcome::Stopped);
             }
             if self.config.scans.as_ref().is_some_and(|scans| scans.busy()) {
-                work.push_front((candidate, wanted));
+                work.push_front(planned);
                 if self.sleep(SCAN_WAIT) {
                     return Ok(Outcome::Stopped);
                 }
                 continue;
             }
-            let decoded = self.shared.decoded(&candidate.path);
-            if decoded.is_none()
-                && self.shared.decoding(&candidate.path)
-                && waited.insert(candidate.path.clone())
-            {
-                // Develop is reading it: its read makes the preview, or
-                // this job does at the end.
-                work.push_back((candidate, wanted));
+            if self.develop_reading(&planned.path) {
+                // Develop is reading it: its read makes the preview, so the
+                // RAW is read once. The other photos go first; then the job
+                // waits for that read, handling photos shown meanwhile.
+                if !work.is_empty() {
+                    work.push_back(planned);
+                    continue;
+                }
+                work.push_front(planned);
+                if self.sleep(DEVELOP_WAIT) {
+                    return Ok(Outcome::Stopped);
+                }
                 continue;
             }
+            // As it is now: shown, edited or made meanwhile (by Develop's
+            // read, say), it may need nothing or another look.
+            let candidate = self
+                .library()
+                .preview_candidate(&planned.id, now_ms())?
+                .map(|(_, candidate)| candidate);
+            let wanted = match &candidate {
+                Some(candidate) => self.folder_wanted(candidate)?,
+                None => None,
+            };
+            let (Some(candidate), Some(wanted)) = (candidate, wanted) else {
+                self.set_folder(|render| render.done += 1);
+                continue;
+            };
+            let decoded = self.shared.decoded(&candidate.path);
             let store_dir = self
                 .config
                 .store
@@ -413,5 +469,38 @@ impl Pass {
             });
         }
         Ok(Outcome::Finished)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{OfflineConfig, ThumbnailStore};
+
+    /// A render left showing as running with no job holding it (it gave
+    /// way to another folder, which a stop then took back) stops with the
+    /// stop, so its bar can be dismissed.
+    #[test]
+    fn a_stop_ends_a_render_no_job_holds() {
+        let base =
+            std::env::temp_dir().join(format!("lysarkiv526-folder-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let previews = OfflinePreviews::start(OfflineConfig::new(
+            base.join("catalog.sqlite3"),
+            ThumbnailStore::new(&base.join("cache")),
+        ))
+        .unwrap();
+        *previews.shared.folder.lock().unwrap() = Some(FolderRender {
+            folder: base.clone(),
+            ..FolderRender::default()
+        });
+        previews.stop_folder_render();
+        let render = previews.folder_render().expect("kept");
+        assert_eq!(render.state, FolderRenderState::Stopped);
+        previews.dismiss_folder_render();
+        assert_eq!(previews.folder_render(), None);
+        drop(previews);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

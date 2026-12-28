@@ -85,8 +85,10 @@ on).
   for them); they are kept like viewed ones, within the budget, unless
   the policy pins them. It runs on the pass's thread, one photo at a time
   and ahead of the policy's work, handling shown and edited photos
-  between two photos; a photo Develop is reading waits until the end so
-  its RAW is read once. `stop_folder_render` cancels the render under way
+  between two photos. Each photo is read from the catalog again just
+  before it is made, so one made meanwhile is not made twice. A photo
+  Develop is reading goes last, and the job waits for that read (which
+  makes its preview), so its RAW is read once. `stop_folder_render` cancels the render under way
   (`folder_cancel`) and keeps what was made. It also ends when the drive
   is not connected, five photos in a row can't be read, the disk is
   nearly full (`FREE_SPACE_FLOOR`), or unpinned previews fill the budget.

@@ -1199,3 +1199,58 @@ fn render_previews_for_a_folder_can_be_stopped() {
     );
     setup.plug_back();
 }
+
+/// Render Previews for This Folder and a photo Develop is reading (#526):
+/// the other photos go first, then the job waits for that read, which
+/// makes the preview, and neither renders it again nor reads its file.
+#[test]
+fn render_previews_for_a_folder_waits_for_develops_read() {
+    require_raw_fixtures!(FIXTURES);
+    let setup = Setup::new("render-folder-develop");
+    let previews = setup.previews(plenty);
+    previews.set_long_edge(1024);
+    settle(&previews);
+    let made = previews.status().made;
+    let folder = setup.share.join("2024");
+    let photo = &setup.photos[0];
+    let camera = raw_loader::RawDecoder.decode(&photo.path).expect("decode");
+    let process = DevelopSettings::default()
+        .to_edit_parameters()
+        .expect("edits")
+        .process;
+    let mosaic = Arc::new(raw_loader::MosaicSource::for_process(camera, process).expect("mosaic"));
+    // Develop opens it; nothing reads the file from here on.
+    previews.set_develop_photo(Some(&photo.path));
+    let away = setup.base.join("away.raf");
+    fs::rename(&photo.path, &away).unwrap();
+
+    previews.render_folder(&folder, false);
+    let deadline = std::time::Instant::now() + SETTLE;
+    while previews
+        .folder_render()
+        .is_none_or(|render| render.done < 2)
+    {
+        assert!(std::time::Instant::now() < deadline, "the other photos");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let waiting = previews.folder_render().expect("progress");
+    assert_eq!(waiting.state, FolderRenderState::Running, "{waiting:?}");
+    assert_eq!((waiting.done, waiting.made, waiting.failed), (2, 2, 0));
+    assert!(setup.library().stored_preview(&photo.id).unwrap().is_none());
+
+    previews.develop_decoded(&photo.path, &mosaic);
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!(render.state, FolderRenderState::Finished, "{render:?}");
+    assert_eq!((render.done, render.made, render.failed), (3, 2, 0));
+    let stored = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("made from Develop's read");
+    assert_eq!(stored.entry.origin, PreviewOrigin::Developed);
+    assert!(!stored.stale);
+    assert_eq!(previews.status().made, made + 3, "each made once");
+    fs::rename(&away, &photo.path).unwrap();
+}
