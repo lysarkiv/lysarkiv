@@ -730,12 +730,17 @@ impl LibraryController {
 
     /// Drops the photos of subfolders when a folder shows without them.
     pub(super) fn scoped(&self, mut photos: Vec<LibraryPhoto>) -> Vec<LibraryPhoto> {
-        if let Some(Source::Folder(folder)) = &self.source
-            && !self.folders.subfolders
-        {
-            photos.retain(|photo| photo.path.parent() == Some(folder.as_path()));
-        }
+        photos.retain(|photo| self.in_scope(&photo.path));
         photos
+    }
+
+    fn in_scope(&self, path: &Path) -> bool {
+        match &self.source {
+            Some(Source::Folder(folder)) if !self.folders.subfolders => {
+                path.parent() == Some(folder.as_path())
+            }
+            _ => true,
+        }
     }
 
     /// Whether a photo a background synchronisation registered belongs in
@@ -836,8 +841,24 @@ impl LibraryController {
         if let Some(Source::Folder(folder)) = self.source.clone()
             && !self.reload_folder_rows(&folder)
         {
-            let rows = self.scoped(self.rows.clone());
-            self.replace_rows(rows);
+            // The thumbnail checks of the photos that stay, as a new list
+            // of rows has (#520): far ones are read from the catalog.
+            let kept: Vec<catalog_sqlite::PhotoId> = self
+                .rows
+                .iter()
+                .filter(|row| self.in_scope(&row.path))
+                .map(|row| row.id.clone())
+                .collect();
+            let checks: Vec<_> = self
+                .photos_of(&kept)
+                .iter()
+                .filter_map(|photo| library_index::ThumbnailRequest::of(photo))
+                .collect();
+            let mut rows = std::mem::take(&mut self.rows);
+            rows.retain(|row| self.in_scope(&row.path));
+            let index = std::mem::take(&mut self.metadata.index);
+            self.replace_rows_indexed(rows, index);
+            self.check_thumbnails(checks);
             self.refilter();
             self.set_scroll(self.scroll);
         }
@@ -1255,6 +1276,10 @@ impl LibraryController {
             .as_ref()
             .is_some_and(library_index::IndexService::background_paused);
         if let Some(index) = &self.index {
+            // An added folder being filed, its walk not queued yet.
+            if index.adding() {
+                scans.push(json!({ "state": "adding", "foreground": false }));
+            }
             for (volume, sync) in index.syncing() {
                 if let Some(folder) = sync.running {
                     scans.push(json!({

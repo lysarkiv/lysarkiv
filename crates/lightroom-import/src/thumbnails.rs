@@ -615,6 +615,10 @@ impl Task {
             Ok(made) => {
                 {
                     let mut progress = self.lock();
+                    // With the counts, so made and still to make always
+                    // add up to the same total while the catalog is read
+                    // below.
+                    progress.queued = self.queue.len();
                     progress.made += made.recorded.len() as u64;
                     progress.without_preview += made.without_preview.len() as u64;
                     progress.failed += made.failed.len() as u64;

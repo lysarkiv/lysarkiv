@@ -27,6 +27,24 @@ pub fn standin_slot() -> Arc<StandinSlot> {
     SLOT.with(Arc::clone)
 }
 
+/// Empties this UI thread's slot if it still holds `previews`: another
+/// Library on the thread may have filled it since. Does nothing while the
+/// thread is ending.
+pub fn clear_standin_slot(previews: Option<&Arc<OfflinePreviews>>) {
+    let _ = SLOT.try_with(|slot| {
+        if let Ok(mut held) = slot.0.write() {
+            let ours = match (held.as_ref(), previews) {
+                (Some(held), Some(previews)) => Arc::ptr_eq(held, previews),
+                (None, _) => false,
+                (Some(_), None) => false,
+            };
+            if ours {
+                *held = None;
+            }
+        }
+    });
+}
+
 impl StandinSlot {
     pub fn set(&self, previews: Option<Arc<OfflinePreviews>>) {
         if let Ok(mut slot) = self.0.write() {

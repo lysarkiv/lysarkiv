@@ -312,6 +312,13 @@ impl DescriptiveRecord {
         self.effective.hierarchical_keywords = hierarchical;
     }
 
+    /// Replaces the effective metadata with `effective`, newer than the
+    /// record's own (a copy kept apart from it, as the desktop Library's
+    /// rows keep theirs). The file's own and the edits stay as they are.
+    pub fn set_effective(&mut self, effective: Descriptive) {
+        self.effective = effective;
+    }
+
     /// This record with other edits, keeping the effective keywords.
     pub fn with_edits(&self, edits: DescriptiveEdits) -> Self {
         let mut record = Self::new(self.file.clone(), edits);

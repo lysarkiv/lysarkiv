@@ -365,7 +365,7 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
             .borrow()
             .photos()
             .iter()
-            .find(|photo| photo.file_name == name)
+            .find(|photo| photo.file_name() == name)
             .map(|photo| photo.id.clone())
             .unwrap_or_else(|| panic!("no {name}"))
     };
@@ -909,7 +909,7 @@ pub(super) fn lightroom_import_reports_a_dry_run_and_imports_as_one_undo_step() 
         .borrow()
         .photos()
         .iter()
-        .find(|photo| photo.file_name == "harbour.raf")
+        .find(|photo| photo.file_name() == "harbour.raf")
         .map(|photo| photo.id.clone())
         .expect("harbour");
     let culling_of = |id: &PhotoId| library.borrow().culling_of(id).expect("culling");
@@ -1357,7 +1357,7 @@ pub(super) fn lightroom_backfill_dry_runs_applies_and_undoes_as_one_step() {
             .borrow()
             .photos()
             .iter()
-            .find(|photo| photo.file_name == name)
+            .find(|photo| photo.file_name() == name)
             .map(|photo| photo.id.clone())
             .expect(name)
     };

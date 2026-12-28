@@ -114,7 +114,7 @@ fn path_of(
     editor: &Editor,
     photo: &PhotoId,
 ) -> Option<PathBuf> {
-    if let Some(row) = library.borrow().photo(photo) {
+    if let Some(row) = library.borrow().row(photo) {
         return Some(row.path.clone());
     }
     if editor.edits.borrow().photo_id() == Some(photo) {

@@ -24,7 +24,7 @@ use super::collections::Source;
 use super::filter::AvailabilityChoice;
 use super::folders::Place;
 use super::previews::format_bytes;
-use super::{LibraryController, group_digits};
+use super::{LibraryController, Row, group_digits};
 use crate::{AppWindow, OfflineChoice, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow};
 
 /// How often the stored previews are read again while the pass makes them.
@@ -141,8 +141,11 @@ impl OfflineShows {
 /// What an unsupported photo shows in the Loupe, Compare and Develop
 /// (#282): its embedded preview, kept as its thumbnail when the index read
 /// one, and the chip over it.
-fn unsupported_view(photo: &LibraryPhoto) -> (&'static str, &'static str) {
-    if photo.thumbnail.is_some() {
+fn unsupported_view(photo: &Row) -> (&'static str, &'static str) {
+    if photo
+        .details()
+        .is_some_and(|details| details.thumbnail.is_some())
+    {
         ("preview", "Not supported, embedded preview")
     } else {
         ("none", "Not supported, no preview")
@@ -261,29 +264,30 @@ impl LibraryController {
     /// The volume of the photo open in Develop or the Loupe, when its
     /// original is offline.
     pub fn develop_offline_volume(&self) -> Option<String> {
-        let photo = self.develop_photo.as_ref().and_then(|id| self.photo(id))?;
+        let photo = self.develop_photo.as_ref().and_then(|id| self.row(id))?;
         (photo.availability == Availability::Offline).then(|| self.volume_name(photo.volume))
     }
 
     /// Why the photo open in Develop or the Loupe cannot be exported, when
     /// the decoder does not support it (#282).
     pub fn develop_unsupported(&self) -> Option<String> {
-        let photo = self.develop_photo.as_ref().and_then(|id| self.photo(id))?;
+        let photo = self.develop_photo.as_ref().and_then(|id| self.row(id))?;
         Self::unsupported_reason(photo)
     }
 
     /// Whether `photo`'s volume is a network or external one.
-    fn on_offline_capable(&self, photo: &LibraryPhoto) -> bool {
+    fn on_offline_capable(&self, photo: &Row) -> bool {
         self.volume_status(photo.volume)
             .is_none_or(|status| status.volume.kind.offline_capable())
     }
 
     /// What `photo` shows while its original is offline; `None` while it
     /// is online (or missing).
-    pub fn offline_shows(&self, photo: &LibraryPhoto) -> Option<OfflineShows> {
+    pub fn offline_shows(&self, photo: &Row) -> Option<OfflineShows> {
         if photo.availability != Availability::Offline {
             return None;
         }
+        let details = photo.details();
         Some(match self.stored_preview(&photo.id) {
             Some(stale) => OfflineShows::Preview { stale },
             None if self.develop_photo.as_ref() == Some(&photo.id)
@@ -291,9 +295,14 @@ impl LibraryController {
             {
                 OfflineShows::Lightroom
             }
-            None if photo.thumbnail.is_some() => OfflineShows::Thumbnail,
+            None if details.is_some_and(|details| details.thumbnail.is_some()) => {
+                OfflineShows::Thumbnail
+            }
             // Its developed thumbnail, when one was made (#291).
-            None if photo_develops_without_preview(photo) && self.stores_developed(photo) => {
+            None if details.is_some_and(|details| {
+                photo_develops_without_preview(details) && self.stores_developed(details)
+            }) =>
+            {
                 OfflineShows::Thumbnail
             }
             None => OfflineShows::Nothing,
@@ -317,11 +326,14 @@ impl LibraryController {
     /// settings applied away are not in its preview or thumbnail yet. An
     /// unedited photo developed for want of an embedded preview (#291) has
     /// no edits pending: ◌.
-    pub(super) fn offline_badge(&self, photo: &LibraryPhoto) -> &'static str {
+    pub(super) fn offline_badge(&self, photo: &Row) -> &'static str {
         if photo.availability != Availability::Offline {
             return "";
         }
-        let edits_pending = self.looks.waiting(photo) && self.looks.has_develop_edits(&photo.id);
+        let edits_pending = photo
+            .details()
+            .is_some_and(|details| self.looks.waiting(details))
+            && self.looks.has_develop_edits(&photo.id);
         match self.stored_preview(&photo.id) {
             Some(true) => "↻",
             Some(false) if edits_pending => "↻",
@@ -332,7 +344,7 @@ impl LibraryController {
     }
 
     /// Whether `photo` passes the availability menu's choice.
-    pub(super) fn availability_matches(&self, photo: &LibraryPhoto) -> bool {
+    pub(super) fn availability_matches(&self, photo: &Row) -> bool {
         let Some(choice) = self.offline_view.availability else {
             return true;
         };
@@ -386,7 +398,7 @@ impl LibraryController {
     /// Whether the Lightroom reference should stand in for `photo` in
     /// Develop: offline without an offline preview.
     pub(super) fn wants_lightroom_fallback(&self, photo: Option<&PhotoId>) -> bool {
-        photo.and_then(|id| self.photo(id)).is_some_and(|photo| {
+        photo.and_then(|id| self.row(id)).is_some_and(|photo| {
             photo.availability == Availability::Offline && self.stored_preview(&photo.id).is_none()
         })
     }
@@ -401,7 +413,7 @@ impl LibraryController {
         let fallback = self.wants_lightroom_fallback(self.develop_photo.as_ref());
         self.reference.set_fallback(&app, fallback);
         let state = app.global::<OfflineViewState>();
-        let photo = self.develop_photo.as_ref().and_then(|id| self.photo(id));
+        let photo = self.develop_photo.as_ref().and_then(|id| self.row(id));
         let shows = photo.and_then(|photo| self.offline_shows(photo));
         let unsupported = photo.filter(|photo| photo.index_state == IndexState::Unsupported);
         let (kind, chip) = match (unsupported, shows) {
@@ -440,7 +452,7 @@ impl LibraryController {
         let candidate = self
             .compare_photo
             .as_ref()
-            .and_then(|id| self.photo(id))
+            .and_then(|id| self.row(id))
             .and_then(|photo| {
                 if photo.index_state == IndexState::Unsupported {
                     return Some(unsupported_view(photo).1);

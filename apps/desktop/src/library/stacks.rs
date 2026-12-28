@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use catalog_sqlite::{DeletedVersion, LibraryPhoto, PhotoId, Version, VersionId};
+use catalog_sqlite::{DeletedVersion, PhotoId, Version, VersionId};
 
 use super::{LibraryController, LibraryStep, Source};
 
@@ -87,7 +87,7 @@ impl LibraryController {
     }
 
     /// How many versions `photo`'s stack has here.
-    pub(super) fn stack_size(&self, photo: &LibraryPhoto) -> usize {
+    pub(super) fn stack_size(&self, photo: &super::Row) -> usize {
         match &self.stacks.scope {
             Some(scope) => scope.get(&photo.id).map_or(1, Vec::len),
             None => photo.version_count as usize,
@@ -164,7 +164,7 @@ impl LibraryController {
         self.stacks.any = !open_positions.is_empty()
             || positions
                 .keys()
-                .filter_map(|id| self.photo(id))
+                .filter_map(|id| self.row(id))
                 .any(|photo| self.stack_size(photo) > 1);
         self.grid = grid;
         self.positions = positions;
@@ -367,7 +367,7 @@ impl LibraryController {
     /// The selected cells' photos with the exact version each shows
     /// (`None`: the current one), in grid order. A photo whose stack is
     /// closed comes once.
-    pub fn selected_looks(&self) -> Vec<(&LibraryPhoto, Option<VersionId>)> {
+    pub fn selected_cell_ids(&self) -> Vec<(PhotoId, Option<VersionId>)> {
         let mut seen = HashSet::new();
         self.selected_cells()
             .into_iter()
@@ -375,7 +375,7 @@ impl LibraryController {
                 let photo = self.shown(index)?;
                 let version = self.stacks.cells.get(index).cloned().flatten();
                 seen.insert((photo.id.clone(), version.clone()))
-                    .then_some((photo, version))
+                    .then_some((photo.id.clone(), version))
             })
             .collect()
     }
@@ -560,7 +560,9 @@ impl LibraryController {
         version: Option<&Version>,
         wanted: &mut HashSet<String>,
     ) -> (Option<slint::Image>, bool) {
-        let photo = &self.rows[photo_row];
+        let Some(photo) = self.rows[photo_row].details() else {
+            return (None, false);
+        };
         let sources = super::looks::Sources {
             loader: self.loader.as_ref(),
             renderer: self.renderer.as_ref(),
@@ -576,12 +578,12 @@ impl LibraryController {
 
     /// A cell's caption: the file name, after the version's name when the
     /// cell shows one version of a stack.
-    pub(super) fn cell_name(photo: &LibraryPhoto, stack: &CellStack) -> String {
+    pub(super) fn cell_name(photo: &super::Row, stack: &CellStack) -> String {
         match &stack.version {
             Some(version) if stack.open || !version.current => {
-                format!("{}: {}", version.name, photo.file_name)
+                format!("{}: {}", version.name, photo.file_name())
             }
-            _ => photo.file_name.to_string(),
+            _ => photo.file_name().to_owned(),
         }
     }
 
@@ -609,7 +611,7 @@ impl LibraryController {
             .ok_or_else(|| format!("no photo at index {index}"))?
             .clone();
         if self.stack_size(&photo) < 2 {
-            return Err(format!("{} has no other versions here", photo.file_name));
+            return Err(format!("{} has no other versions here", photo.file_name()));
         }
         let id = photo.id.clone();
         let shown = self.stacks.cells.get(index).cloned().flatten();
@@ -633,7 +635,7 @@ impl LibraryController {
                 self.stacks.anchor = None;
             }
             self.refilter();
-            format!("Closed the stack of {}", photo.file_name)
+            format!("Closed the stack of {}", photo.file_name())
         } else {
             self.stacks.open.insert(id.clone());
             self.refilter();
@@ -655,7 +657,10 @@ impl LibraryController {
                 }
             }
             let size = self.stack_size(&photo);
-            format!("Opened the stack of {} ({size} versions)", photo.file_name)
+            format!(
+                "Opened the stack of {} ({size} versions)",
+                photo.file_name()
+            )
         };
         self.set_scroll(self.scroll);
         self.reveal_selection();
@@ -763,7 +768,7 @@ impl LibraryController {
                 Some(serde_json::json!({
                     "index": index,
                     "photo": photo.id.as_str(),
-                    "file": photo.file_name,
+                    "file": photo.file_name(),
                     "badge": stack.badge,
                     "open": stack.open,
                     "version": stack.version.as_ref().map(|version| version.id.as_str()),

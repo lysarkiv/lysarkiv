@@ -31,6 +31,32 @@ fn cpu_time() -> Duration {
     Duration::from_secs_f64(seconds)
 }
 
+/// This process's memory: the heap in use (what is allocated now, not
+/// what the allocator keeps for later) and the resident size, in MB.
+fn memory() -> String {
+    let mut stats = libc::malloc_statistics_t {
+        blocks_in_use: 0,
+        size_in_use: 0,
+        max_size_in_use: 0,
+        size_allocated: 0,
+    };
+    // SAFETY: a null zone asks for every zone's totals, written to `stats`.
+    unsafe { libc::malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("ps");
+    let rss: f64 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0.0);
+    format!(
+        "heap in use {:.0} MB, resident {:.0} MB",
+        stats.size_in_use as f64 / 1e6,
+        rss / 1e3
+    )
+}
+
 fn sidebar_row(library: &LibraryController, kind: &str, name: &str) -> Option<Value> {
     library.inspect_collections()["sidebar"]["rows"]
         .as_array()?
@@ -42,7 +68,8 @@ fn sidebar_row(library: &LibraryController, kind: &str, name: &str) -> Option<Va
 }
 
 /// `cargo test --release -p lysarkiv --test checks large_offline_bench --
-/// --ignored --nocapture`; `LYSARKIV_LARGE_OFFLINE` sets the photo count.
+/// --ignored --nocapture`; `LYSARKIV_LARGE_OFFLINE` sets the photo count
+/// and `LYSARKIV_LARGE_CAPTIONS=1` gives every photo its own caption.
 #[test]
 #[ignore = "a benchmark: about a minute"]
 fn large_offline_bench() {
@@ -59,6 +86,19 @@ fn large_offline_bench() {
         "bench518: fixture in {:.1} s",
         started.elapsed().as_secs_f64()
     );
+    // LYSARKIV_LARGE_CAPTIONS=1: a different caption on every photo, as real
+    // archives have more different descriptive metadata than the fixture's
+    // few keywords.
+    if lysarkiv_env::var("LYSARKIV_LARGE_CAPTIONS").is_some_and(|value| value == "1") {
+        let raw = rusqlite::Connection::open(&fixture.catalog).expect("lrcat");
+        raw.execute(
+            "INSERT INTO AgLibraryIPTC (caption, copyright, image)
+             SELECT 'Frame ' || id_local || ' of the harbour walk', 'Studio', id_local
+             FROM Adobe_images",
+            [],
+        )
+        .expect("captions");
+    }
 
     let catalog = workspace.join("catalog.sqlite3");
     let paths = library::LibraryPaths {
@@ -154,6 +194,7 @@ fn large_offline_bench() {
         std::thread::sleep(Duration::from_millis(500));
         child
     });
+    eprintln!("bench518: before opening Archive: {}", memory());
     let opened = Instant::now();
     super::click_id(&mut ui, &format!("sidebar.{key}"));
     let clicked = opened.elapsed();
@@ -185,14 +226,76 @@ fn large_offline_bench() {
         std::thread::sleep(Duration::from_millis(4));
     }
     eprintln!(
-        "bench518: whole folder ({} photos) after {} ms",
+        "bench518: whole folder ({} photos) after {} ms, {}",
         library.borrow().photos().len(),
-        opened.elapsed().as_millis()
+        opened.elapsed().as_millis(),
+        memory()
     );
     if let Some(mut sampler) = sampler {
         let _ = sampler.wait();
     }
     settle(&mut ui, &library, 20);
+    eprintln!("bench518: settled: {}", memory());
+
+    // Scroll through the folder a screen at a time, then back to the top.
+    let (width, height) = (1200.0, 800.0);
+    let started = Instant::now();
+    let mut ui_time = Duration::ZERO;
+    let mut slowest = Duration::ZERO;
+    let mut scroll = 0.0;
+    let end = 1.0e9;
+    let screens = 400;
+    for step in 0..=screens {
+        scroll = if step == screens {
+            end
+        } else {
+            scroll + height
+        };
+        let frame = Instant::now();
+        library.borrow_mut().viewport_changed(width, height, scroll);
+        library.borrow_mut().drain();
+        let took = frame.elapsed();
+        ui_time += took;
+        slowest = slowest.max(took);
+    }
+    eprintln!(
+        "bench518: scrolled {screens} screens and to the end in {} ms (UI thread {} ms, slowest step {} ms): {}",
+        started.elapsed().as_millis(),
+        ui_time.as_millis(),
+        slowest.as_millis(),
+        memory()
+    );
+    let frame = Instant::now();
+    library.borrow_mut().viewport_changed(width, height, 0.0);
+    library.borrow_mut().drain();
+    eprintln!(
+        "bench518: back to the top in {} ms: {}",
+        frame.elapsed().as_millis(),
+        memory()
+    );
+
+    // Select all, then read what an export of them reads before its
+    // dialog shows: their capture facts. Their whole rows for comparison.
+    library.borrow_mut().select_all();
+    let started = Instant::now();
+    let ids: Vec<_> = library
+        .borrow()
+        .selected_cell_ids()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let facts = library.borrow().capture_facts(&ids).len();
+    eprintln!(
+        "bench518: capture facts of {} selected photos ({facts} known) in {} ms",
+        ids.len(),
+        started.elapsed().as_millis()
+    );
+    let started = Instant::now();
+    let whole = library.borrow().whole_photos().len();
+    eprintln!(
+        "bench518: whole rows of {whole} photos in {} ms",
+        started.elapsed().as_millis()
+    );
 
     installed.shutdown();
     library.borrow_mut().shutdown();
@@ -526,14 +629,14 @@ fn thumbnails_made_while_a_folder_is_read_stay() {
     );
     let without: Vec<_> = library
         .borrow()
-        .photos()
+        .whole_photos()
         .iter()
         .filter(|photo| photo.thumbnail.is_none())
         .map(|photo| photo.id.clone())
         .collect();
     let made = |library: &LibraryController| -> Vec<_> {
         library
-            .photos()
+            .whole_photos()
             .iter()
             .filter(|photo| photo.thumbnail.is_some() && without.contains(&photo.id))
             .map(|photo| photo.id.clone())
@@ -552,12 +655,200 @@ fn thumbnails_made_while_a_folder_is_read_stay() {
     assert_eq!(library_ref.photos().len(), 1_000);
     for id in &fresh {
         let photo = library_ref
-            .photos()
+            .whole_photos()
             .into_iter()
             .find(|photo| photo.id == *id);
         assert!(photo.expect("shown").thumbnail.is_some(), "{id:?}");
     }
     drop(library_ref);
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// All Photos, like a big folder, keeps whole rows only near the screen
+/// (#520).
+#[test]
+fn all_photos_keeps_whole_rows_only_near_the_screen() {
+    let (mut ui, library, installed, _fixture, workspace) = imported("all", 3_000);
+    library.borrow_mut().viewport_changed(1_120.0, 700.0, 0.0);
+    library
+        .borrow_mut()
+        .show_source(library::Source::All)
+        .expect("All Photos");
+    pump(&mut ui, &library, "All Photos", LibraryController::is_idle);
+    let library_ref = library.borrow();
+    assert!(library_ref.photos().len() >= 3_000);
+    let held = library_ref.details_held();
+    assert!((1..1_000).contains(&held), "{held} whole rows held");
+    drop(library_ref);
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Photos added or changed while a big folder is read keep their values in
+/// the metadata browser once the whole folder is in (#520): the read's
+/// list is older than them.
+#[test]
+fn photos_changed_while_a_folder_is_read_keep_their_metadata() {
+    let (mut ui, library, installed, fixture, workspace) = imported("gaps", 1_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    let catalog =
+        catalog_sqlite::Library::open(&workspace.join("catalog.sqlite3")).expect("catalog");
+    let photos = catalog
+        .photos_under(&archive, &catalog_sqlite::PhotoFilter::default())
+        .expect("photos");
+    assert_eq!(photos.len(), 1_000);
+    let with_camera = |mut photo: catalog_sqlite::LibraryPhoto, camera: &str| {
+        photo.metadata.get_or_insert_with(Default::default).model = Some(camera.into());
+        photo
+    };
+    // Past the first photos the grid shows at once.
+    let updated = with_camera(photos[900].clone(), "Updated");
+    let mut added = with_camera(photos[901].clone(), "Added");
+    added.id = catalog_sqlite::PhotoId::from_catalog("added-520");
+    added.path = added.path.with_file_name("ADDED_520.dng");
+    added.file_name = "ADDED_520.dng".into();
+
+    let held = HeldFolderReads::new();
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    assert!(library.borrow().reading_folder());
+    library
+        .borrow_mut()
+        .inject_updated_photos(vec![updated, added]);
+    drop(held);
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    assert_eq!(library.borrow().photos().len(), 1_001);
+
+    crate::browse::show_grid(&ui.app, &library);
+    ui.render();
+    ui.app
+        .global::<crate::MetadataBrowserState>()
+        .invoke_toggle();
+    pump(
+        &mut ui,
+        &library,
+        "metadata counts",
+        LibraryController::is_idle,
+    );
+    let camera = slint::Model::iter(&ui.app.global::<crate::MetadataBrowserState>().get_columns())
+        .find(|column| column.id == "camera")
+        .expect("camera");
+    let count = |label: &str| {
+        slint::Model::iter(&camera.rows)
+            .find(|row| row.label == label)
+            .map(|row| row.count.to_string())
+    };
+    assert_eq!(count("Updated").as_deref(), Some("1"));
+    assert_eq!(count("Added").as_deref(), Some("1"));
+    assert_eq!(count("All").as_deref(), Some("1,001"));
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Info edits reach every selected photo of a big folder, also those far
+/// from the screen whose rows keep only what shows (#520): what the file
+/// says and the earlier edits are read from the catalog and kept.
+#[test]
+fn info_edits_of_a_big_folder_keep_each_photos_own_metadata() {
+    use photo_metadata::EditField;
+
+    let (mut ui, library, installed, fixture, workspace) = imported("info", 3_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    library.borrow_mut().viewport_changed(1_120.0, 700.0, 0.0);
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    let last = library.borrow().photos().last().expect("photos").id.clone();
+    assert!(!library.borrow().row(&last).expect("row").has_details());
+    let catalog =
+        catalog_sqlite::Library::open(&workspace.join("catalog.sqlite3")).expect("catalog");
+    let record = |id| {
+        catalog
+            .photo(id)
+            .expect("read")
+            .and_then(|photo| photo.descriptive)
+            .expect("record")
+    };
+    let before = record(&last);
+
+    library.borrow_mut().select_all();
+    for (field, text) in [(EditField::Title, "Harbour"), (EditField::Caption, "Tram")] {
+        library
+            .borrow_mut()
+            .edit_descriptive(field, text)
+            .expect("edit")
+            .expect("changed");
+    }
+    let after = record(&last);
+    assert_eq!(after.file(), before.file());
+    assert_eq!(after.edits().title.as_deref(), Some("Harbour"));
+    assert_eq!(after.edits().caption.as_deref(), Some("Tram"));
+    assert_eq!(after.effective().creators, before.effective().creators);
+    let library_ref = library.borrow();
+    let shown = library_ref.row(&last).expect("row").descriptive.clone();
+    assert_eq!(shown.as_deref(), Some(after.effective()));
+    drop(library_ref);
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// An Info edit made while a big folder is read stays once the whole
+/// folder is in (#520): the read's list is older than the edit.
+#[test]
+fn info_edits_while_a_folder_is_read_stay() {
+    use photo_metadata::EditField;
+
+    let (mut ui, library, installed, fixture, workspace) = imported("edit-load", 1_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    let held = HeldFolderReads::new();
+    // The volume above opens without a scan: only the worker's list comes.
+    let volume = archive.parent().expect("volume");
+    library.borrow_mut().browse_folder(volume).expect("open");
+    assert!(library.borrow().reading_folder());
+    // Time for the worker to read the folder and wait, held.
+    std::thread::sleep(Duration::from_millis(300));
+    library.borrow_mut().select_index(0);
+    let id = library.borrow().selected_id().expect("selected").clone();
+    library
+        .borrow_mut()
+        .edit_descriptive(EditField::Title, "Harbour")
+        .expect("edit")
+        .expect("changed");
+    drop(held);
+    // As soon as the list is in, not only once the indexer's update of the
+    // photo comes after it.
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder()
+    });
+    assert_eq!(library.borrow().photos().len(), 1_000);
+    let title = |library: &LibraryController| {
+        library
+            .row(&id)
+            .and_then(|row| row.effective_descriptive())
+            .and_then(|descriptive| descriptive.title.clone())
+    };
+    assert_eq!(title(&library.borrow()).as_deref(), Some("Harbour"));
+    pump(&mut ui, &library, "the indexer", LibraryController::is_idle);
+    assert_eq!(title(&library.borrow()).as_deref(), Some("Harbour"));
 
     installed.shutdown();
     library.borrow_mut().shutdown();
@@ -709,6 +1000,149 @@ fn the_place_stays_when_a_folder_is_read_again_twice() {
     assert_eq!(library.borrow().photos().len(), 1_000);
     assert_eq!(scroll(&ui), place);
     assert_eq!(library.borrow().selected_id(), Some(&ids[990]));
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// A big folder keeps a small row for every photo, and the whole catalog
+/// row only for photos near the screen (#520): scrolling to the end drops
+/// those at the top and reads them again on the way back, while filters,
+/// select all, the count, the metadata browser and Develop's sequence keep
+/// seeing every photo.
+#[test]
+fn a_big_folder_keeps_whole_rows_only_near_the_screen() {
+    use crate::library::culling::CullCommand;
+    use crate::library::filter::FilterChange;
+
+    let (mut ui, library, installed, fixture, workspace) = imported("rows", 3_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    let (width, height) = (1_120.0, 700.0);
+    library.borrow_mut().viewport_changed(width, height, 0.0);
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    let ids: Vec<catalog_sqlite::PhotoId> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 3_000);
+    // The fixture's photos have a few different keywords: rows with the
+    // same descriptive values share one copy, also after the keywords the
+    // import placed are put on them.
+    let copies: std::collections::HashSet<*const photo_metadata::Descriptive> = library
+        .borrow()
+        .photos()
+        .iter()
+        .filter_map(|photo| photo.descriptive.as_ref().map(std::sync::Arc::as_ptr))
+        .collect();
+    assert!((1..100).contains(&copies.len()), "{} copies", copies.len());
+    // Not the current photo, which the window shows apart from the grid.
+    let (first, last) = (ids[1].clone(), ids[2_999].clone());
+    assert_ne!(library.borrow().selected_id(), Some(&first));
+    let whole = |library: &LibraryController, id| library.row(id).expect("row").has_details();
+    assert!(whole(&library.borrow(), &first));
+    assert!(!whole(&library.borrow(), &last));
+
+    // To the end a screen at a time: the whole rows held stay few, and
+    // those at the top go.
+    let content = ui.app.global::<crate::LibraryState>().get_content_height();
+    let mut scroll = 0.0;
+    let mut most = 0;
+    while scroll < content {
+        scroll += height;
+        library.borrow_mut().viewport_changed(width, height, scroll);
+        most = most.max(library.borrow().details_held());
+    }
+    assert!(most < 1_600, "{most} whole rows held");
+    assert!(!whole(&library.borrow(), &first));
+    assert!(whole(&library.borrow(), &last));
+    // A photo far from the screen is still whole when asked for.
+    let catalog =
+        catalog_sqlite::Library::open(&workspace.join("catalog.sqlite3")).expect("catalog");
+    let read = catalog
+        .photo(&first)
+        .expect("read")
+        .expect("in the catalog");
+    assert_eq!(
+        library.borrow().photo(&first).expect("photo").into_owned(),
+        read
+    );
+
+    // Culling and filters see every photo.
+    library
+        .borrow_mut()
+        .cull(std::slice::from_ref(&first), CullCommand::Rating(5), false)
+        .expect("rate");
+    library
+        .borrow_mut()
+        .change_filter(&[FilterChange::MinRating(5, Some(true))]);
+    let shown: Vec<_> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    let rated: Vec<_> = catalog
+        .photos_under(
+            &archive,
+            &catalog_sqlite::PhotoFilter {
+                min_rating: 5,
+                ..Default::default()
+            },
+        )
+        .expect("rated")
+        .into_iter()
+        .map(|photo| photo.id)
+        .collect();
+    assert!(shown.contains(&first));
+    assert_eq!(shown, rated);
+    library.borrow_mut().change_filter(&[FilterChange::Clear]);
+
+    // Select all, the count and Develop's sequence.
+    library.borrow_mut().select_all();
+    assert_eq!(library.borrow().selection_ids().len(), 3_000);
+    let status = ui.app.global::<crate::LibraryState>().get_status_label();
+    assert!(status.starts_with("3,000 photos"), "{status}");
+    let sequence = library.borrow().sequence();
+    assert_eq!(sequence.len(), 3_000);
+    assert_eq!(
+        sequence.get(1).map(|entry| &entry.path),
+        library.borrow().row(&first).map(|row| &row.path)
+    );
+
+    // The metadata browser counts every photo.
+    crate::browse::show_grid(&ui.app, &library);
+    ui.render();
+    ui.app
+        .global::<crate::MetadataBrowserState>()
+        .invoke_toggle();
+    pump(
+        &mut ui,
+        &library,
+        "metadata counts",
+        LibraryController::is_idle,
+    );
+    // Every photo has the same camera here: the column folds into its
+    // header, with the count.
+    let camera = slint::Model::iter(&ui.app.global::<crate::MetadataBrowserState>().get_columns())
+        .find(|column| column.id == "camera")
+        .expect("camera");
+    assert!(
+        camera.header.ends_with("3,000 photos)"),
+        "{}",
+        camera.header
+    );
+
+    // Back at the top, the first photos are whole again.
+    library.borrow_mut().viewport_changed(width, height, 0.0);
+    assert!(whole(&library.borrow(), &first));
 
     installed.shutdown();
     library.borrow_mut().shutdown();

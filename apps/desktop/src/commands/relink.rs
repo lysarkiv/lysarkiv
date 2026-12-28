@@ -128,11 +128,11 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             }
             let (name, from) = {
                 let library = library.borrow();
-                let first = library.photo(&photos[0]);
+                let first = library.row(&photos[0]);
                 (
                     match photos.len() {
                         1 => first
-                            .map(|photo| photo.file_name.clone())
+                            .map(|photo| photo.file_name().to_owned())
                             .unwrap_or_default(),
                         count => format!("{count} photos"),
                     },

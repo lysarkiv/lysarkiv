@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
-use catalog_sqlite::{ExposureTime, LibraryPhoto, PhotoId};
+use catalog_sqlite::{ExposureTime, LibraryPhoto};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, VecModel};
 
@@ -299,7 +299,9 @@ fn label(field: Field, key: &str) -> String {
 }
 
 const FIELD_COUNT: usize = Field::ALL.len();
-type BucketIds = [u32; FIELD_COUNT];
+/// A photo's value in each column, as numbers into its [`Index`]'s
+/// buckets. Each [`super::Row`] keeps its own (#520).
+pub(super) type BucketIds = [u32; FIELD_COUNT];
 
 #[derive(Clone, Default)]
 struct Buckets {
@@ -307,14 +309,17 @@ struct Buckets {
     keys: Vec<Arc<str>>,
 }
 
+/// The values of each column of the source's photos. The photos' rows
+/// keep their numbers into it.
 #[derive(Default)]
 pub(super) struct Index {
-    pub(super) rows: HashMap<PhotoId, BucketIds>,
     buckets: Arc<[Buckets; FIELD_COUNT]>,
 }
 
 impl Index {
-    pub(super) fn insert(&mut self, photo: &LibraryPhoto) {
+    /// The numbers of `photo`'s values, adding the values this index does
+    /// not have yet.
+    pub(super) fn insert(&mut self, photo: &LibraryPhoto) -> BucketIds {
         let mut keys = [UNKNOWN; FIELD_COUNT];
         let mut size = String::new();
         let (focal, aperture, shutter, iso);
@@ -350,22 +355,37 @@ impl Index {
                 keys[Field::Size as usize] = &size;
             }
         }
-        let ids = std::array::from_fn(|i| {
-            if let Some(id) = self.buckets[i].by_key.get(keys[i]) {
-                return *id;
-            }
-            let buckets = &mut Arc::make_mut(&mut self.buckets)[i];
-            let key: Arc<str> = keys[i].into();
-            let id = buckets
+        std::array::from_fn(|i| self.bucket(i, keys[i]))
+    }
+
+    /// The numbers in this index of `ids`, numbers into `other`.
+    pub(super) fn adopt(&mut self, other: &Self, ids: BucketIds) -> BucketIds {
+        if Arc::ptr_eq(&self.buckets, &other.buckets) {
+            return ids;
+        }
+        std::array::from_fn(|i| {
+            let key = other.buckets[i]
                 .keys
-                .len()
-                .try_into()
-                .expect("too many metadata values");
-            buckets.keys.push(Arc::clone(&key));
-            buckets.by_key.insert(key, id);
-            id
-        });
-        self.rows.insert(photo.id.clone(), ids);
+                .get(ids[i] as usize)
+                .map_or(UNKNOWN, |key| &**key);
+            self.bucket(i, key)
+        })
+    }
+
+    fn bucket(&mut self, field: usize, key: &str) -> u32 {
+        if let Some(id) = self.buckets[field].by_key.get(key) {
+            return *id;
+        }
+        let buckets = &mut Arc::make_mut(&mut self.buckets)[field];
+        let key: Arc<str> = key.into();
+        let id = buckets
+            .keys
+            .len()
+            .try_into()
+            .expect("too many metadata values");
+        buckets.keys.push(Arc::clone(&key));
+        buckets.by_key.insert(key, id);
+        id
     }
 
     pub(super) fn predicate(&self, selection: &Selection) -> Predicate {

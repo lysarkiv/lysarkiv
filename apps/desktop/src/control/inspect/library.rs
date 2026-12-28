@@ -25,6 +25,9 @@ pub(in crate::control) fn add(
         let current = photo.and_then(|photo| library.photo(photo));
         let mut report = json!({
             "photos": library.photos().len(),
+            // Photos whose whole catalog row is in (#520): those near the
+            // screen.
+            "details_held": library.details_held(),
             "shown": library.shown_count(),
             "filter": inspect::filter(library.filter(), library.availability_filter()),
             "status": library_state.get_status_label().as_str(),
@@ -54,10 +57,13 @@ pub(in crate::control) fn add(
                 "thumbnail": photo.thumbnail.as_ref().map(|entry| format!("{}x{}", entry.width, entry.height)),
                 // What its tile shows: developed even unedited without an
                 // embedded preview (#291), and whether it is on screen.
-                "tile": tile(library.tile_look(photo)),
+                "tile": tile(library.tile_look(&photo)),
                 "volume": photo.volume.value(),
                 // What it shows while away (#227 step 3).
-                "offline_shows": library.offline_shows(photo).map(|shows| shows.kind()),
+                "offline_shows": library
+                    .row(&photo.id)
+                    .and_then(|row| library.offline_shows(row))
+                    .map(|shows| shows.kind()),
                 "stored_preview": library.stored_preview(&photo.id).map(|stale| {
                     if stale { "stale" } else { "current" }
                 }),

@@ -397,7 +397,7 @@ impl LibraryController {
                 PhotosToRemove::Photos(_) => "no photo is selected".to_owned(),
             });
         }
-        if let Some(stranger) = ids.iter().find(|id| self.photo(id).is_none()) {
+        if let Some(stranger) = ids.iter().find(|id| self.row(id).is_none()) {
             return Err(format!(
                 "photo {} is not in the grid's source",
                 stranger.as_str()
@@ -443,10 +443,9 @@ impl LibraryController {
             rejected,
             ..Default::default()
         };
-        dialog.review = dialog
-            .photos
+        dialog.review = self
+            .photos_of(&dialog.photos)
             .iter()
-            .filter_map(|id| self.photo(id))
             .map(|photo| {
                 ReviewPhoto::new(
                     photo,
@@ -630,7 +629,7 @@ impl LibraryController {
     fn offer_catalog_removal(&mut self, unmoved: &[(PhotoId, Unmoved)]) {
         let photos: Vec<PhotoId> = unmoved
             .iter()
-            .filter(|(id, _)| self.photo(id).is_some())
+            .filter(|(id, _)| self.row(id).is_some())
             .map(|(id, _)| id.clone())
             .collect();
         if photos.is_empty() {
@@ -677,7 +676,7 @@ impl LibraryController {
         let names: Vec<&str> = photos
             .iter()
             .take(NAMES_SHOWN)
-            .filter_map(|id| self.photo(id).map(|photo| photo.file_name.as_str()))
+            .filter_map(|id| self.row(id).map(|photo| photo.file_name()))
             .collect();
         let more = photos.len().saturating_sub(names.len());
         match more {
@@ -905,6 +904,7 @@ impl LibraryController {
         let mut unmoved = Vec::new();
         for id in photos {
             let photo = self.photo(id).ok_or("a photo is not in the source")?;
+            let photo = &*photo;
             if let Some(row) = reviewed.get(id)
                 && !row.trashable()
             {
@@ -1539,9 +1539,10 @@ impl LibraryController {
                 continue;
             }
             if let Some(&index) = self.row_of.get(&row.id)
+                && let Some(photo) = self.rows[index].details()
                 && let Some(image) =
                     self.looks
-                        .review_thumbnail(&self.rows[index], self.loader.as_ref(), wanted)
+                        .review_thumbnail(photo, self.loader.as_ref(), wanted)
             {
                 dialog.images.insert(row.id.clone(), image);
             }

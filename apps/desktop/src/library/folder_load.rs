@@ -19,18 +19,24 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
 use catalog_sqlite::{Library, LibraryPhoto, PhotoFilter, PhotoId};
+use library_index::ThumbnailRequest;
 
-use super::LibraryController;
 use super::collections::Source;
+use super::metadata_browser::Index;
+use super::{LibraryController, Row, rows};
 use crate::worker::{self, Job, Message};
 
 /// How many photos the grid shows before the rest are read: more than a
 /// large window shows.
 pub(super) const FIRST_PHOTOS: usize = 400;
 
+type Read = (Vec<Row>, Index, Vec<ThumbnailRequest>);
+
 /// The worker reading the folder's photos.
 pub(super) struct FolderLoad {
-    job: Job<Result<Vec<LibraryPhoto>, String>>,
+    /// The rows without their details, their metadata (#520) and what
+    /// the thumbnail rebuilder checks of them.
+    job: Job<Result<Read, String>>,
     folder: PathBuf,
     /// Include Subfolders, as the worker read with it.
     subfolders: bool,
@@ -75,6 +81,11 @@ impl LibraryController {
                             subfolders,
                             &PhotoFilter::default(),
                         )
+                    })
+                    .map(|photos| {
+                        let checks = rows::thumbnail_checks(&photos);
+                        let (rows, index) = rows::rows_of(photos);
+                        (rows, index, checks)
                     })
                     .map_err(|error| error.to_string());
                 // Read: a check can hold the worker here, before its list
@@ -157,8 +168,8 @@ impl LibraryController {
     /// Puts the rows that changed since `rows` were read in their place: a
     /// thumbnail from Lightroom's preview made meanwhile stays, rather than
     /// its tile going blank.
-    pub(super) fn keep_newer_rows(&self, rows: &mut Vec<LibraryPhoto>) {
-        let mut newer: HashMap<PhotoId, LibraryPhoto> = self
+    pub(super) fn keep_newer_rows(&self, rows: &mut Vec<Row>, index: &mut Index) {
+        let mut newer: HashMap<PhotoId, Row> = self
             .newer_rows
             .iter()
             .filter_map(|id| {
@@ -169,13 +180,28 @@ impl LibraryController {
         if newer.is_empty() {
             return;
         }
+        // Their metadata browser values as the Library's index has them,
+        // in the read's index.
+        let mut adopt = |mut photo: Row| {
+            photo.buckets = index.adopt(&self.metadata.index, photo.buckets);
+            photo
+        };
         for row in rows.iter_mut() {
             if let Some(photo) = newer.remove(&row.id) {
-                *row = photo;
+                *row = adopt(photo);
             }
         }
         // Added since they were read.
-        rows.extend(newer.into_values());
+        for photo in newer.into_values() {
+            rows.push(adopt(photo));
+        }
+    }
+
+    /// Applies `photos` as the indexer's update of them does, for checks.
+    #[doc(hidden)]
+    pub fn inject_updated_photos(&mut self, photos: Vec<LibraryPhoto>) {
+        self.upsert(photos);
+        self.refilter();
     }
 
     /// Whether the folder's photos are still being read.
@@ -209,10 +235,13 @@ impl LibraryController {
             return false;
         }
         match result {
-            Ok(mut rows) => {
-                self.keep_newer_rows(&mut rows);
+            Ok((mut rows, mut index, checks)) => {
+                let described = self.described_since_read(&rows);
+                self.keep_newer_rows(&mut rows, &mut index);
                 self.stop_noting_newer_rows();
-                self.replace_rows(rows);
+                self.read_described(&mut rows, &described);
+                self.replace_rows_indexed(rows, index);
+                self.check_thumbnails(checks);
                 self.refilter();
                 if let Some((wanted, shown)) = load.scroll
                     && self.scroll == shown

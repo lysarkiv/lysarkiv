@@ -14,8 +14,12 @@
 //!
 //! The catalog can also save those changes to a separate `.xmp` sidecar.
 
-use catalog_sqlite::{LibraryPhoto, PhotoId};
-use photo_metadata::{Descriptive, DescriptiveEdits, EditField, parse_keywords, same_keyword};
+use std::borrow::Borrow;
+
+use catalog_sqlite::PhotoId;
+use photo_metadata::{
+    Descriptive, DescriptiveEdits, DescriptiveRecord, EditField, parse_keywords, same_keyword,
+};
 use serde_json::{Value, json};
 
 use crate::InfoField;
@@ -62,15 +66,12 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn of(photo: &LibraryPhoto) -> Self {
-        let (file, edits) = photo
-            .descriptive
-            .as_deref()
-            .map_or_else(Default::default, |record| {
-                (record.file().clone(), record.edits().clone())
-            });
+    pub fn new(id: &PhotoId, descriptive: Option<&DescriptiveRecord>) -> Self {
+        let (file, edits) = descriptive.map_or_else(Default::default, |record| {
+            (record.file().clone(), record.edits().clone())
+        });
         Self {
-            id: photo.id.clone(),
+            id: id.clone(),
             file,
             edits,
         }
@@ -118,15 +119,14 @@ pub fn report(states: &[FieldState]) -> Vec<Value> {
 }
 
 /// Every field's state for `targets`.
-pub fn field_states(targets: &[Target]) -> Vec<FieldState> {
-    let effective: Vec<Descriptive> = targets.iter().map(Target::effective).collect();
+pub fn field_states(effective: &[&Descriptive]) -> Vec<FieldState> {
     EditField::ALL
         .into_iter()
-        .map(|field| field_state(&effective, field))
+        .map(|field| field_state(effective, field))
         .collect()
 }
 
-fn field_state(effective: &[Descriptive], field: EditField) -> FieldState {
+fn field_state<D: Borrow<Descriptive>>(effective: &[D], field: EditField) -> FieldState {
     if field == EditField::Keywords {
         let (common, some) = keyword_split(effective);
         let hint = if some.is_empty() {
@@ -152,7 +152,9 @@ fn field_state(effective: &[Descriptive], field: EditField) -> FieldState {
             hint,
         };
     }
-    let mut values = effective.iter().map(|descriptive| field.text(descriptive));
+    let mut values = effective
+        .iter()
+        .map(|descriptive| field.text(descriptive.borrow()));
     let first = values.next().unwrap_or_default();
     let mixed = values.any(|value| value != first);
     FieldState {
@@ -165,10 +167,11 @@ fn field_state(effective: &[Descriptive], field: EditField) -> FieldState {
 
 /// The keywords every photo has (in the first photo's order and spelling)
 /// and those only some have.
-fn keyword_split(effective: &[Descriptive]) -> (Vec<String>, Vec<String>) {
+fn keyword_split<D: Borrow<Descriptive>>(effective: &[D]) -> (Vec<String>, Vec<String>) {
     let Some((first, rest)) = effective.split_first() else {
         return (Vec::new(), Vec::new());
     };
+    let first = first.borrow();
     let has = |descriptive: &Descriptive, keyword: &str| {
         descriptive
             .keywords
@@ -178,13 +181,13 @@ fn keyword_split(effective: &[Descriptive]) -> (Vec<String>, Vec<String>) {
     let common: Vec<String> = first
         .keywords
         .iter()
-        .filter(|keyword| rest.iter().all(|other| has(other, keyword)))
+        .filter(|keyword| rest.iter().all(|other| has(other.borrow(), keyword)))
         .cloned()
         .collect();
     let mut some: Vec<String> = Vec::new();
     for keyword in effective
         .iter()
-        .flat_map(|descriptive| &descriptive.keywords)
+        .flat_map(|descriptive| &descriptive.borrow().keywords)
     {
         let listed = |list: &[String]| list.iter().any(|seen| same_keyword(seen, keyword));
         if !listed(&common) && !listed(&some) {
@@ -310,8 +313,13 @@ mod tests {
         changes.len()
     }
 
+    fn states_of(targets: &[Target]) -> Vec<FieldState> {
+        let effective: Vec<Descriptive> = targets.iter().map(Target::effective).collect();
+        field_states(&effective.iter().collect::<Vec<_>>())
+    }
+
     fn state(targets: &[Target], field: EditField) -> FieldState {
-        field_states(targets)
+        states_of(targets)
             .into_iter()
             .find(|state| state.field == field)
             .unwrap()
@@ -329,7 +337,7 @@ mod tests {
             ..with_keywords(&["Street", "Tram"])
         };
         let mut targets = [target("a", file)];
-        let states = field_states(&targets);
+        let states = states_of(&targets);
         assert_eq!(states.len(), EditField::ALL.len());
         assert_eq!(state(&targets, EditField::Title).value, "Harbour");
         assert_eq!(state(&targets, EditField::Creator).value, "A; B");
@@ -427,10 +435,13 @@ mod tests {
         let record = DescriptiveRecord::new(photo_file.clone(), edits.clone());
         let mut photo = crate::library::info::tests::photo(catalog_sqlite::IndexState::Indexed);
         photo.descriptive = Some(Box::new(record));
-        let target = Target::of(&photo);
+        let target = Target::new(&photo.id, photo.descriptive.as_deref());
         assert_eq!((target.file, target.edits), (photo_file, edits));
         photo.descriptive = None;
-        assert_eq!(Target::of(&photo).edits, DescriptiveEdits::default());
+        assert_eq!(
+            Target::new(&photo.id, photo.descriptive.as_deref()).edits,
+            DescriptiveEdits::default()
+        );
     }
 
     #[test]

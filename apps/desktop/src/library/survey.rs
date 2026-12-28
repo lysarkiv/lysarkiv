@@ -1137,10 +1137,9 @@ impl LibraryController {
             .into(),
         );
         let photos: Vec<LibraryPhoto> = self
-            .survey
-            .photos
-            .iter()
-            .filter_map(|id| self.row_of.get(id).map(|&row| self.rows[row].clone()))
+            .photos_of(&self.survey.photos)
+            .into_iter()
+            .map(std::borrow::Cow::into_owned)
             .collect();
         if photos.len() != count {
             // A rescan dropped a photo: survey the rest.
@@ -1253,7 +1252,8 @@ impl LibraryController {
                 label: label_value(photo.culling.color_label),
                 in_target: self.in_target(&photo.id),
                 offline: self
-                    .offline_shows(photo)
+                    .row(&photo.id)
+                    .and_then(|row| self.offline_shows(row))
                     .map_or("", OfflineShows::short)
                     .into(),
             });
@@ -1314,7 +1314,7 @@ impl LibraryController {
                 json!({
                     "index": index,
                     "id": id.as_str(),
-                    "name": photo.map(|photo| photo.file_name.as_str()),
+                    "name": photo.map(|photo| photo.file_name()),
                     "active": index == survey.current,
                     "selected": self.selection.contains(id),
                     "in_target": self.in_target(id),
@@ -1333,7 +1333,7 @@ impl LibraryController {
             "active": survey.current,
             "active_name": self
                 .survey_active()
-                .and_then(|id| self.row_of.get(&id).map(|&row| self.rows[row].file_name.clone())),
+                .and_then(|id| self.row_of.get(&id).map(|&row| self.rows[row].file_name().to_owned())),
             "columns": survey.arrangement.columns,
             "rows": survey.arrangement.rows,
             "stage": { "width": survey.viewport.0, "height": survey.viewport.1 },

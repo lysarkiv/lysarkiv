@@ -452,7 +452,7 @@ impl Shown {
         };
         let there = |id: &PhotoId| {
             let library = library.borrow();
-            library.photo(id).is_some() && !library.moving_to_trash(id)
+            library.row(id).is_some() && !library.moving_to_trash(id)
         };
         if there(&photo) {
             return;

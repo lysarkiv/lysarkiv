@@ -209,7 +209,7 @@ impl LibraryController {
         mounts: &[library_index::Mount],
         deadline: std::time::Instant,
     ) -> bool {
-        let Some(photo) = self.photo(id).filter(|_| self.positions.contains_key(id)) else {
+        let Some(photo) = self.row(id).filter(|_| self.positions.contains_key(id)) else {
             return false;
         };
         if Self::develop_blocker(photo).is_some() || self.trash_blocker(id).is_some() {

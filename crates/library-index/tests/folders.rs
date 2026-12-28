@@ -132,6 +132,31 @@ fn a_folder_inside_a_catalogued_folder_is_scanned_as_itself() {
     assert_eq!(deleted.availability, Availability::Missing);
 }
 
+/// From the moment a folder is added until its walk ends, the
+/// synchroniser is not idle: the catalog has the folder before its walk is
+/// queued, and nothing may look done in between.
+#[test]
+fn an_added_folder_is_busy_until_its_walk_ends() {
+    require_raw_fixtures!(FIXTURES);
+    let workspace = Workspace::new("adding");
+    workspace.populate();
+    let service = IndexService::new(workspace.config());
+    service.add_folder(&workspace.root());
+    assert!(service.adding() || !service.syncing().is_empty());
+    assert!(service.wait_synced(WAIT));
+    assert!(!service.adding());
+    let photos = workspace
+        .library()
+        .all_photos(&PhotoFilter::default())
+        .expect("photos");
+    assert_eq!(photos.len(), 3);
+    assert!(
+        photos
+            .iter()
+            .all(|photo| photo.index_state == IndexState::Indexed)
+    );
+}
+
 #[test]
 fn added_folders_synchronise_in_the_background_after_the_foreground() {
     require_raw_fixtures!(FIXTURES);

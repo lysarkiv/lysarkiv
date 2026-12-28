@@ -401,7 +401,48 @@ impl KeywordTree {
     /// Fills in a photo row's keyword scope, search text and effective
     /// descriptive keywords from its assigned keywords.
     pub fn annotate(&self, photo: &mut LibraryPhoto) {
-        let keywords = &mut photo.keywords;
+        let (names, hierarchical) = self.annotate_keywords(&mut photo.keywords);
+        match &mut photo.descriptive {
+            Some(record) => record.set_keywords(names, hierarchical),
+            None if !names.is_empty() => {
+                let mut record = DescriptiveRecord::new(Descriptive::default(), Default::default());
+                record.set_keywords(names, hierarchical);
+                photo.descriptive = Some(Box::new(record));
+            }
+            None => {}
+        }
+    }
+
+    /// [`Self::annotate`] for a row kept as its parts, with only its
+    /// effective descriptive metadata, maybe shared with other rows.
+    pub fn annotate_parts(
+        &self,
+        keywords: &mut PhotoKeywords,
+        descriptive: &mut Option<std::sync::Arc<Descriptive>>,
+    ) {
+        let (names, hierarchical) = self.annotate_keywords(keywords);
+        match descriptive {
+            Some(effective) => {
+                if effective.keywords != names || effective.hierarchical_keywords != hierarchical {
+                    let effective = std::sync::Arc::make_mut(effective);
+                    effective.keywords = names;
+                    effective.hierarchical_keywords = hierarchical;
+                }
+            }
+            None if !names.is_empty() => {
+                *descriptive = Some(std::sync::Arc::new(Descriptive {
+                    keywords: names,
+                    hierarchical_keywords: hierarchical,
+                    ..Descriptive::default()
+                }));
+            }
+            None => {}
+        }
+    }
+
+    /// Fills in `keywords`' scope and search text; returns the effective
+    /// keyword names and `|`-separated paths.
+    fn annotate_keywords(&self, keywords: &mut PhotoKeywords) -> (Vec<String>, Vec<String>) {
         keywords.assigned.retain(|id| self.contains(*id));
         keywords.assigned.sort();
         keywords.assigned.dedup();
@@ -442,15 +483,7 @@ impl KeywordTree {
             })
             .map(|id| self.path(*id).join("|"))
             .collect();
-        match &mut photo.descriptive {
-            Some(record) => record.set_keywords(names, hierarchical),
-            None if !names.is_empty() => {
-                let mut record = DescriptiveRecord::new(Descriptive::default(), Default::default());
-                record.set_keywords(names, hierarchical);
-                photo.descriptive = Some(Box::new(record));
-            }
-            None => {}
-        }
+        (names, hierarchical)
     }
 
     /// The keywords an export writes for a photo with `assigned`, for both

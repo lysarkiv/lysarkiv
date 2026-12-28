@@ -47,6 +47,7 @@ pub mod reference;
 pub mod relink;
 pub mod remove;
 pub mod resume;
+mod rows;
 pub mod sequence;
 pub mod settings;
 pub(crate) mod sidecars;
@@ -58,6 +59,7 @@ mod thumbnails;
 pub mod versions;
 pub mod volumes;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -68,8 +70,8 @@ use std::time::{Duration, Instant};
 
 use catalog_sqlite::{
     Availability, Culling, EditCatalog, Flag, ImportId, ImportOutcome, ImportState, IndexState,
-    Library, LibraryPhoto, PhotoFilter, PhotoId, ScanOutcome, TreeChange, TreeUndone, VolumeId,
-    VolumeState,
+    Library, LibraryPhoto, PhotoFilter, PhotoId, RowFacts, ScanOutcome, TreeChange, TreeUndone,
+    VolumeId, VolumeState,
 };
 use develop_settings::{DevelopSettings, ProcessVersion};
 use library_index::{
@@ -98,6 +100,7 @@ use looks::Looks;
 pub use navigation::NavKey;
 use navigation::navigate;
 pub use relink::{RemovalPlan, RemoveScope};
+pub use rows::Row;
 use sequence::{PhotoSequence, SequenceEntry};
 use thumbnails::ThumbnailLoader;
 
@@ -403,8 +406,11 @@ pub struct LibraryController {
     folders: folders::Folders,
     /// The collections, the target and the Archive sidebar's rows.
     sidebar: collections::Sidebar,
-    /// Every row of the source, in path order.
-    rows: Vec<LibraryPhoto>,
+    /// Every row of the source, in path order; whole rows only near the
+    /// screen (#520).
+    rows: Vec<Row>,
+    /// Whole rows read since those far from the screen were last dropped.
+    details_read: usize,
     row_of: HashMap<PhotoId, usize>,
     /// What the grid shows: the indices in `rows` of the photos that pass
     /// `filter`, in path order. Grid indices index this.
@@ -688,6 +694,7 @@ impl LibraryController {
             selection: HashSet::new(),
             anchor: None,
             stacks: stacks::Stacks::default(),
+            details_read: 0,
             history: LibraryHistory::default(),
             catalog_path,
             edit_catalog: None,
@@ -918,7 +925,10 @@ impl LibraryController {
                     elapsed.as_millis()
                 );
             }
-            let photo = self.row_of.get(&decoded.photo).map(|&row| &self.rows[row]);
+            let photo = self
+                .row_of
+                .get(&decoded.photo)
+                .and_then(|&row| self.rows[row].details());
             changed |= self.looks.decoded(photo, decoded, self.renderer.as_ref());
         }
         changed |= self.rebuild_missing_thumbnails();
@@ -935,7 +945,10 @@ impl LibraryController {
                 batch.1 += 1;
                 batch.2 += rendered.took;
             }
-            let photo = self.row_of.get(&rendered.photo).map(|&row| &self.rows[row]);
+            let photo = self
+                .row_of
+                .get(&rendered.photo)
+                .and_then(|&row| self.rows[row].details());
             changed |= self.looks.rendered(photo, rendered.key, rendered.pixels);
         }
         let volume_events: Vec<VolumeEvent> =
@@ -1009,11 +1022,16 @@ impl LibraryController {
             } => {
                 self.adopt_root(scanned, root.volume);
                 if folder {
+                    // The photos near the screen are read again.
                     let mut photos = self.scoped(photos);
+                    self.adopt_described_photos(&mut photos);
+                    let checks = rows::thumbnail_checks(&photos);
+                    let (mut rows, mut index) = rows::rows_of(photos);
                     self.awaiting_snapshot = false;
-                    self.keep_newer_rows(&mut photos);
+                    self.keep_newer_rows(&mut rows, &mut index);
                     self.forget_folder_load();
-                    self.replace_rows(photos);
+                    self.replace_rows_indexed(rows, index);
+                    self.check_thumbnails(checks);
                 }
                 self.folders_stale(true);
             }
@@ -1279,6 +1297,7 @@ impl LibraryController {
         for photo in &mut self.rows {
             if let Some(path) = moved(&photo.path) {
                 photo.path = path;
+                photo.sync();
             }
         }
         self.invalidate_sequence();
@@ -1308,6 +1327,7 @@ impl LibraryController {
                     self.looks.forget_failures(&photo.id);
                 }
                 photo.availability = availability;
+                photo.sync();
                 changed = true;
             }
         }
@@ -1433,28 +1453,35 @@ impl LibraryController {
         })
     }
 
-    /// Replaces every row, as a scan's snapshot does.
+    /// Replaces every row, as a scan's snapshot does. The whole rows of
+    /// the photos near the screen are read at the next tile update.
     fn replace_rows(&mut self, mut photos: Vec<LibraryPhoto>) {
-        self.adopt_row_keywords(&mut photos);
-        self.rows = photos;
-        self.metadata.index = metadata_browser::Index::default();
-        for photo in &mut self.rows {
-            self.metadata.index.insert(photo);
-            if let Some(culling) = self.culled.get(&photo.id) {
-                photo.culling = *culling;
+        self.adopt_described_photos(&mut photos);
+        let checks = rows::thumbnail_checks(&photos);
+        let (rows, index) = rows::rows_of(photos);
+        self.replace_rows_indexed(rows, index);
+        self.check_thumbnails(checks);
+    }
+
+    /// Replaces every row with `rows`, whose metadata `index` has.
+    fn replace_rows_indexed(&mut self, mut rows: Vec<Row>, index: metadata_browser::Index) {
+        // Those far from the screen go at the next tile update.
+        self.details_read = rows::DROP_AFTER;
+        self.metadata.index = index;
+        for row in &mut rows {
+            if let Some(culling) = self.culled.get(&row.id) {
+                row.culling = *culling;
             }
-            if let Some(edits) = self.described.get(&photo.id) {
-                adopt_descriptive(photo, edits);
-            }
+            row.sync();
         }
+        self.adopt_row_keywords(&mut rows);
+        rows.sort_by(|a, b| path_order(&a.path, &b.path));
+        rows.shrink_to_fit();
+        self.rows = rows;
         self.descriptive_changed();
-        self.rows.sort_by(|a, b| path_order(&a.path, &b.path));
         self.reindex();
         self.reload_stack_scope();
         self.load_framings();
-        if let Some(rebuilder) = &self.rebuilder {
-            rebuilder.check(self.rows.iter().filter_map(ThumbnailRequest::of));
-        }
     }
 
     /// Loads `photos` as the rows of `folder` without scanning it.
@@ -1487,7 +1514,7 @@ impl LibraryController {
                 if !uses_metadata {
                     return eligible;
                 }
-                let ids = self.metadata.index.rows[&photo.id];
+                let ids = photo.buckets;
                 let misses = eligible.then(|| predicate.misses(ids));
                 if let Some(count_rows) = &mut count_rows {
                     count_rows.push((ids, misses));
@@ -1543,19 +1570,30 @@ impl LibraryController {
     }
 
     /// Replaces rows by id and inserts new ones in path order.
-    fn upsert(&mut self, mut photos: Vec<LibraryPhoto>) {
-        self.adopt_row_keywords(&mut photos);
+    fn upsert(&mut self, photos: Vec<LibraryPhoto>) {
         let mut added = false;
         let reindexed: HashSet<PhotoId> = photos.iter().map(|photo| photo.id.clone()).collect();
         self.note_newer_rows(&reindexed);
-        for mut photo in photos {
-            self.metadata.index.insert(&photo);
+        let mut rows: Vec<Row> = photos
+            .into_iter()
+            .map(|mut photo| {
+                let buckets = self.metadata.index.insert(&photo);
+                if let Some(edits) = self.described.get(&photo.id) {
+                    adopt_descriptive(&mut photo.descriptive, edits);
+                }
+                let details = self
+                    .row_of
+                    .get(&photo.id)
+                    .is_some_and(|&row| self.rows[row].has_details());
+                Row::new(photo, details, buckets)
+            })
+            .collect();
+        self.adopt_row_keywords(&mut rows);
+        for mut photo in rows {
             if let Some(culling) = self.culled.get(&photo.id) {
                 photo.culling = *culling;
             }
-            if let Some(edits) = self.described.get(&photo.id) {
-                adopt_descriptive(&mut photo, edits);
-            }
+            photo.sync();
             self.stacks.forget(&photo.id);
             // A scan may have made its missing thumbnail meanwhile.
             self.looks.forget_failures(&photo.id);
@@ -1654,18 +1692,12 @@ impl LibraryController {
         }
         // Its saved preview is stale now and made again once the edits
         // stop (#526).
-        if let (Some(offline), Some(path)) =
-            (&self.offline, self.photo(photo).map(|p| p.path.clone()))
-        {
-            offline.edited(&path);
+        if let (Some(offline), Some(&row)) = (&self.offline, self.row_of.get(photo)) {
+            offline.edited(&self.rows[row].path);
         }
-        if let Some(&row) = self.row_of.get(photo) {
-            self.looks.refresh(
-                &self.rows[row],
-                self.renderer.as_ref(),
-                DEVELOP_DEBOUNCE,
-                mosaic,
-            );
+        if let Some(row) = self.photo(photo).map(Cow::into_owned) {
+            self.looks
+                .refresh(&row, self.renderer.as_ref(), DEVELOP_DEBOUNCE, mosaic);
         }
         if self.row_of.contains_key(photo) {
             self.update_tiles();
@@ -1703,11 +1735,14 @@ impl LibraryController {
     /// Queues the developed thumbnails of `photos`, whose settings just
     /// changed, after `delay`.
     fn refresh_looks(&mut self, photos: &[PhotoId], delay: Duration) {
-        for photo in photos {
-            if let Some(&row) = self.row_of.get(photo) {
-                self.looks
-                    .refresh(&self.rows[row], self.renderer.as_ref(), delay, None);
-            }
+        let photos: Vec<LibraryPhoto> = self
+            .photos_of(photos)
+            .into_iter()
+            .map(Cow::into_owned)
+            .collect();
+        for photo in &photos {
+            self.looks
+                .refresh(photo, self.renderer.as_ref(), delay, None);
         }
     }
 
@@ -1867,11 +1902,8 @@ impl LibraryController {
 
     /// The photos [`Self::selection_ids`] names, in grid order: what File >
     /// Export… exports from the Library.
-    pub fn selected_photos(&self) -> Vec<&LibraryPhoto> {
-        self.selection_ids()
-            .iter()
-            .filter_map(|id| self.row_of.get(id).map(|&row| &self.rows[row]))
-            .collect()
+    pub fn selected_photos(&self) -> Vec<Cow<'_, LibraryPhoto>> {
+        self.photos_of(&self.selection_ids())
     }
 
     /// Selects `ids` (those in the grid) with `current` the current photo,
@@ -2381,10 +2413,8 @@ impl LibraryController {
             .collect();
         for (id, state) in states {
             self.described.insert(id.clone(), state.edits.clone());
-            if let Some(&row) = self.row_of.get(id) {
-                adopt_descriptive(&mut self.rows[row], &state.edits);
-            }
         }
+        self.adopt_described(states.iter().map(|(id, state)| (id, &state.edits)));
         // The import placed keywords, maybe new ones (#228 steps 2 and 4).
         let mut keyword_photos: Vec<PhotoId> = states.iter().map(|(id, _)| id.clone()).collect();
         keyword_photos.extend(tree.keyword_photos());
@@ -2412,6 +2442,7 @@ impl LibraryController {
             self.culled.insert(id.clone(), *culling);
             if let Some(&row) = self.row_of.get(id) {
                 self.rows[row].culling = *culling;
+                self.rows[row].sync();
             }
         }
         if !self.filter.is_empty() {
@@ -2695,7 +2726,7 @@ impl LibraryController {
     /// develop edits: Develop's stand-in until the embedded preview is
     /// ready, or instead of it when it shows the edits (#108).
     pub fn thumbnail(&mut self, id: &PhotoId) -> Option<(slint::Image, bool)> {
-        let photo = &self.rows[*self.row_of.get(id)?];
+        let photo = self.rows[*self.row_of.get(id)?].details()?;
         self.looks.thumbnail(photo)
     }
 
@@ -2737,9 +2768,9 @@ impl LibraryController {
     /// leaves the rest (see [`crate::quit`]).
     pub fn stop_threads(&mut self) -> crate::quit::Threads {
         self.metadata.stop();
-        offline::standin_slot().set(None);
         let mut threads = self.sidecars.stop_threads();
         if let Some(offline) = self.offline.take() {
+            offline::clear_standin_slot(Some(&offline));
             threads.extend(offline.stop_threads());
         }
         if let Some(mut task) = self.lightroom_thumbnails.take() {
@@ -2780,7 +2811,7 @@ impl LibraryController {
     /// `photo` is shown large (Develop, Compare, Survey): As viewed keeps
     /// its preview.
     pub fn shown_large(&self, photo: Option<&PhotoId>) {
-        if let (Some(offline), Some(photo)) = (&self.offline, photo.and_then(|id| self.photo(id))) {
+        if let (Some(offline), Some(photo)) = (&self.offline, photo.and_then(|id| self.row(id))) {
             offline.shown(&photo.path);
         }
     }
@@ -2818,7 +2849,7 @@ impl LibraryController {
             .copied()
     }
 
-    pub fn selected_photo(&self) -> Option<&LibraryPhoto> {
+    pub fn selected_photo(&self) -> Option<&Row> {
         self.selected_index().and_then(|index| self.shown(index))
     }
 
@@ -2826,14 +2857,17 @@ impl LibraryController {
         self.selected.as_ref()
     }
 
-    /// A row of the open folder, shown or filtered out.
-    pub fn photo(&self, id: &PhotoId) -> Option<&LibraryPhoto> {
-        self.row_of.get(id).map(|&row| &self.rows[row])
+    /// The whole rows of [`Self::photos`], those far from the screen read
+    /// from the catalog.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn whole_photos(&self) -> Vec<Cow<'_, LibraryPhoto>> {
+        let ids: Vec<PhotoId> = self.photos().iter().map(|row| row.id.clone()).collect();
+        self.photos_of(&ids)
     }
 
     /// The photos the grid shows, in order.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn photos(&self) -> Vec<&LibraryPhoto> {
+    pub fn photos(&self) -> Vec<&Row> {
         let mut seen = HashSet::new();
         self.grid
             .iter()
@@ -2843,7 +2877,7 @@ impl LibraryController {
     }
 
     /// The photo at grid index `index`.
-    fn shown(&self, index: usize) -> Option<&LibraryPhoto> {
+    fn shown(&self, index: usize) -> Option<&Row> {
         self.grid.get(index).map(|&row| &self.rows[row])
     }
 
@@ -2885,11 +2919,11 @@ impl LibraryController {
     /// it cannot. An offline photo opens read-only from its offline preview
     /// (#227, step 3), and an unsupported one from its embedded preview
     /// (#282): see [`Self::read_only`].
-    pub fn develop_blocker(photo: &LibraryPhoto) -> Option<String> {
-        match photo.availability {
+    pub fn develop_blocker(photo: &(impl RowFacts + ?Sized)) -> Option<String> {
+        match photo.availability() {
             Availability::Missing => Some(format!(
                 "{} is missing: it was not found when its folder was last scanned",
-                photo.file_name
+                photo.file_name()
             )),
             Availability::Offline | Availability::Online => None,
         }
@@ -2897,20 +2931,18 @@ impl LibraryController {
 
     /// Whether `photo` opens read-only, never decoded: its original is
     /// offline, or the decoder does not support it.
-    pub fn read_only(photo: &LibraryPhoto) -> bool {
-        photo.availability == Availability::Offline || photo.index_state == IndexState::Unsupported
+    pub fn read_only(photo: &(impl RowFacts + ?Sized)) -> bool {
+        photo.availability() == Availability::Offline
+            || photo.index_state() == IndexState::Unsupported
     }
 
     /// Why an unsupported photo cannot be developed or exported.
-    pub fn unsupported_reason(photo: &LibraryPhoto) -> Option<String> {
-        (photo.index_state == IndexState::Unsupported).then(|| {
+    pub fn unsupported_reason(photo: &(impl RowFacts + ?Sized)) -> Option<String> {
+        (photo.index_state() == IndexState::Unsupported).then(|| {
             format!(
                 "{} is not supported: {}",
-                photo.file_name,
-                photo
-                    .index_message
-                    .as_deref()
-                    .unwrap_or("unknown camera or format")
+                photo.file_name(),
+                photo.index_message().unwrap_or("unknown camera or format")
             )
         })
     }
@@ -2918,12 +2950,12 @@ impl LibraryController {
     /// Why the photo cannot be exported (or developed from its original),
     /// if it cannot: offline or unsupported, besides
     /// [`Self::develop_blocker`].
-    pub fn export_blocker(photo: &LibraryPhoto) -> Option<String> {
+    pub fn export_blocker(photo: &(impl RowFacts + ?Sized)) -> Option<String> {
         if let Some(blocker) = Self::develop_blocker(photo) {
             return Some(blocker);
         }
-        if photo.availability == Availability::Offline {
-            return Some(format!("{} is offline", photo.file_name));
+        if photo.availability() == Availability::Offline {
+            return Some(format!("{} is offline", photo.file_name()));
         }
         Self::unsupported_reason(photo)
     }
@@ -2996,7 +3028,7 @@ impl LibraryController {
     /// The Info panel's photo: in the grid the current one, even if the
     /// filter hides it; on the stage the photo it shows (the Loupe's,
     /// #190, or Develop's), as it steps.
-    fn info_photo(&self) -> Option<&LibraryPhoto> {
+    fn info_photo(&self) -> Option<Cow<'_, LibraryPhoto>> {
         let on_stage = self
             .app
             .upgrade()
@@ -3006,14 +3038,13 @@ impl LibraryController {
         } else {
             self.selected.as_ref()
         };
-        let row = self.row_of.get(id?)?;
-        self.rows.get(*row)
+        self.photo(id?)
     }
 
     /// Shows the current photo's metadata in the Info panel (#191),
     /// reading its stored details once per photo.
     fn publish_info(&mut self) {
-        let Some(photo) = self.info_photo() else {
+        let Some(photo) = self.info_photo().map(Cow::into_owned) else {
             self.info_details = None;
             self.show_info(String::new(), Vec::new());
             self.publish_info_collections(None);
@@ -3033,21 +3064,18 @@ impl LibraryController {
                 }),
                 Err(_) => None,
             };
-            let saved_sidecar = self.saved_sidecar_name(photo);
+            let saved_sidecar = self.saved_sidecar_name(&photo);
             self.info_details = Some(InfoDetails {
                 id,
                 read: details,
                 saved_sidecar,
             });
         }
-        let Some(photo) = self.info_photo() else {
-            return;
-        };
         let details = self
             .info_details
             .as_ref()
             .and_then(|details| details.read.as_ref());
-        let mut sections = info::sections(photo, details);
+        let mut sections = info::sections(&photo, details);
         if let Some(name) = self
             .info_details
             .as_ref()
@@ -3055,7 +3083,7 @@ impl LibraryController {
         {
             info::show_saved_sidecar(&mut sections, name);
         }
-        let overlay = crate::info_overlay::Facts::of(photo, &sections);
+        let overlay = crate::info_overlay::Facts::of(&photo, &sections);
         let name = photo.file_name.clone();
         let id = photo.id.clone();
         self.publish_info_overlay(Some((id.clone(), overlay)));
@@ -3159,7 +3187,7 @@ impl LibraryController {
             .app
             .upgrade()
             .is_some_and(|app| app.global::<LayoutState>().get_info());
-        let mut report = info::report(photo, details, &self.info_sections, shown);
+        let mut report = info::report(&photo, details, &self.info_sections, shown);
         report["edit"] = self.edit_report();
         report["collections"] = self.info_collections_report();
         report["keywords"] = serde_json::json!(self.info_keyword_paths(&photo.id));
@@ -3185,11 +3213,8 @@ impl LibraryController {
     }
 
     /// The catalog's row for the photo open in Develop, if it is one.
-    pub fn develop_photo_row(&self) -> Option<&LibraryPhoto> {
-        self.develop_photo
-            .as_ref()
-            .and_then(|id| self.row_of.get(id))
-            .map(|&row| &self.rows[row])
+    pub fn develop_photo_row(&self) -> Option<Cow<'_, LibraryPhoto>> {
+        self.photo(self.develop_photo.as_ref()?)
     }
 
     /// The catalog's descriptive metadata for the photo open in Develop, if
@@ -3201,16 +3226,20 @@ impl LibraryController {
         };
         (
             photo.effective_descriptive().cloned(),
-            self.export_keywords(photo),
+            self.export_keywords(&*photo),
         )
     }
 
     /// `photo`'s keywords as an export writes them, from the keyword tree
     /// and its flags (#228); `None` for a photo without catalog metadata,
     /// whose file's own keywords are written.
-    pub fn export_keywords(&self, photo: &LibraryPhoto) -> Option<ExportKeywords> {
-        photo.descriptive.as_ref()?;
-        Some(self.keywords.tree.export_keywords(&photo.keywords.assigned))
+    pub fn export_keywords(&self, photo: &(impl RowFacts + ?Sized)) -> Option<ExportKeywords> {
+        photo.effective_descriptive()?;
+        Some(
+            self.keywords
+                .tree
+                .export_keywords(&photo.keywords().assigned),
+        )
     }
 
     /// The photos an Info panel edit applies to: on the stage the photo it
@@ -3241,11 +3270,13 @@ impl LibraryController {
             .as_ref()
             .is_some_and(|(ids, at, _)| *at == generation && *ids == targets);
         if !fresh {
-            let photos: Vec<Target> = targets
+            let empty = Descriptive::default();
+            let effective: Vec<&Descriptive> = targets
                 .iter()
-                .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
+                .filter_map(|id| self.row(id))
+                .map(|row| row.descriptive.as_deref().unwrap_or(&empty))
                 .collect();
-            let mut states = describe::field_states(&photos);
+            let mut states = describe::field_states(&effective);
             // Keywords come from the tree (#228 step 2).
             let keywords = self.keyword_field(&targets);
             for state in &mut states {
@@ -3346,11 +3377,7 @@ impl LibraryController {
         };
         set_strings(&self.info_suggestions, Vec::new());
         let targets = match from {
-            DraftTargets::Source => pending
-                .targets
-                .iter()
-                .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
-                .collect(),
+            DraftTargets::Source => self.targets_of(&pending.targets),
             DraftTargets::Catalog => self.draft_targets(&pending)?,
         };
         if pending.field == EditField::Keywords {
@@ -3382,11 +3409,10 @@ impl LibraryController {
     /// it. Photos no longer in the catalog are reported, not dropped
     /// silently.
     fn draft_targets(&mut self, pending: &PendingEdit) -> Result<Vec<Target>, String> {
-        let mut targets = Vec::with_capacity(pending.targets.len());
+        let mut targets = self.targets_of(&pending.targets);
         let mut gone = 0;
         for id in &pending.targets {
-            if let Some(&row) = self.row_of.get(id) {
-                targets.push(Target::of(&self.rows[row]));
+            if self.row_of.contains_key(id) {
                 continue;
             }
             let photo = self
@@ -3396,7 +3422,7 @@ impl LibraryController {
                 .photo(id)
                 .map_err(|error| format!("could not read photo {id}: {error}"))?;
             match photo {
-                Some(photo) => targets.push(Target::of(&photo)),
+                Some(photo) => targets.push(Target::new(&photo.id, photo.descriptive.as_deref())),
                 None => gone += 1,
             }
         }
@@ -3426,10 +3452,8 @@ impl LibraryController {
             .map_err(|error| format!("could not save the metadata: {error}"))?;
         for (id, edits) in states {
             self.described.insert(id.clone(), edits.clone());
-            if let Some(&row) = self.row_of.get(id) {
-                adopt_descriptive(&mut self.rows[row], edits);
-            }
         }
+        self.adopt_described(states.iter().map(|(id, edits)| (id, edits)));
         self.descriptive_changed();
         if !self.filter.text.is_empty() || !self.filter.keywords.is_empty() {
             self.refilter();
@@ -3512,6 +3536,7 @@ impl LibraryController {
     /// Refreshes the grid's and the filmstrip's tile slots and requests the
     /// thumbnails they need, dropping queued decodes neither needs.
     fn update_tiles(&mut self) {
+        self.read_details();
         let mut wanted = HashSet::new();
         let mut pending = Vec::new();
         self.looks.visible.clear();
@@ -3531,7 +3556,7 @@ impl LibraryController {
             // the indexer.
             let (online, offline): (Vec<PhotoId>, Vec<PhotoId>) =
                 pending.iter().cloned().partition(|id| {
-                    self.photo(id)
+                    self.row(id)
                         .is_some_and(|photo| photo.availability == Availability::Online)
                 });
             if let Some(index) = &self.index {
@@ -3568,7 +3593,10 @@ impl LibraryController {
         for id in std::mem::take(&mut self.looks.rebuild) {
             // Offline (or never read from its file): it waits, as missing,
             // for its drive to come back or a scan to read it.
-            if let Some(request) = self.photo(&id).and_then(ThumbnailRequest::of) {
+            if let Some(request) = self
+                .photo(&id)
+                .and_then(|photo| ThumbnailRequest::of(&photo))
+            {
                 rebuilder.rebuild(request);
             }
         }
@@ -3995,14 +4023,14 @@ impl LibraryController {
 /// Shows `edits` over `photo`'s own descriptive metadata.
 /// Shows `edits` on `photo`, keeping its keywords: they are the tree's
 /// (#228 step 2), never the edits'.
-fn adopt_descriptive(photo: &mut LibraryPhoto, edits: &DescriptiveEdits) {
+fn adopt_descriptive(descriptive: &mut Option<Box<DescriptiveRecord>>, edits: &DescriptiveEdits) {
     let mut edits = edits.clone();
     edits.keywords = None;
-    let record = match photo.descriptive.as_deref() {
+    let record = match descriptive.as_deref() {
         Some(record) => record.with_edits(edits),
         None => DescriptiveRecord::new(Descriptive::default(), edits),
     };
-    photo.descriptive = Some(Box::new(record));
+    *descriptive = Some(Box::new(record));
 }
 
 fn set_strings(model: &VecModel<SharedString>, strings: Vec<String>) {
@@ -4090,10 +4118,12 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> thumb
 /// first.
 /// Notes a visible photo that waits for its thumbnail: from the indexer
 /// when online, from Lightroom's previews when imported offline.
-fn note_pending(photo: &LibraryPhoto, pending: &mut Vec<PhotoId>) {
+fn note_pending(photo: &Row, pending: &mut Vec<PhotoId>) {
     let waits = match photo.availability {
         Availability::Online => true,
-        Availability::Offline => photo.thumbnail.is_none(),
+        Availability::Offline => photo
+            .details()
+            .is_none_or(|details| details.thumbnail.is_none()),
         Availability::Missing => false,
     };
     if photo.index_state == IndexState::Pending && waits && !pending.contains(&photo.id) {
@@ -4114,7 +4144,10 @@ fn publish_slots<T: Clone + PartialEq + 'static>(model: &VecModel<T>, desired: V
     }
 }
 
-fn tile_state(photo: &LibraryPhoto, has_image: bool, unreadable: bool) -> (TileState, &str) {
+fn tile_state(photo: &Row, has_image: bool, unreadable: bool) -> (TileState, &str) {
+    let (thumbnail, fingerprint) = photo.details().map_or((false, false), |details| {
+        (details.thumbnail.is_some(), details.fingerprint.is_some())
+    });
     match photo.availability {
         // Its thumbnail shows when kept; otherwise there is nothing to see
         // until its volume is back (#227 step 3).
@@ -4129,10 +4162,8 @@ fn tile_state(photo: &LibraryPhoto, has_image: bool, unreadable: bool) -> (TileS
         IndexState::Indexed if has_image => (TileState::Ready, ""),
         IndexState::Indexed if unreadable => (TileState::Ready, "No preview"),
         // No embedded preview: its developed look is on its way (#291).
-        IndexState::Indexed if photo.thumbnail.is_none() && photo.fingerprint.is_some() => {
-            (TileState::Ready, "Developing…")
-        }
-        IndexState::Indexed if photo.thumbnail.is_none() => (TileState::Ready, "No preview"),
+        IndexState::Indexed if !thumbnail && fingerprint => (TileState::Ready, "Developing…"),
+        IndexState::Indexed if !thumbnail => (TileState::Ready, "No preview"),
         IndexState::Indexed => (TileState::Ready, ""),
     }
 }
@@ -4189,6 +4220,16 @@ fn left_out_label(count: u64) -> String {
 fn count_label(count: usize, noun: &str) -> String {
     let grouped = group_digits(count);
     format!("{grouped} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// A Library dropped without [`LibraryController::shutdown`] (a check, say)
+/// still stops its background work and waits for it, so nothing writes to
+/// its catalog or cache afterwards. The app stops it first, which leaves
+/// nothing to wait for here.
+impl Drop for LibraryController {
+    fn drop(&mut self) {
+        crate::quit::join(self.stop_threads());
+    }
 }
 
 #[cfg(test)]

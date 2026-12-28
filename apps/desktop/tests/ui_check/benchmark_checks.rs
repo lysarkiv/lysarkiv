@@ -394,7 +394,7 @@ fn thumbnail_pass(
         }
         if embedded.is_none() {
             let controller = library.borrow();
-            let photos = controller.photos();
+            let photos = controller.whole_photos();
             // Files without an embedded preview have none to wait for.
             let all = !photos.is_empty()
                 && photos.iter().all(|photo| {
