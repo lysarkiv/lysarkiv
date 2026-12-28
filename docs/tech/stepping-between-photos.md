@@ -90,7 +90,9 @@ complete at Fit and then fades into it (#196).
   after a short pause on the photo so its edits show (`LOUPE_EDITS_PAUSE`,
   150 ms like the stepping dwell, or `NETWORK_PAUSE` on a network drive);
   that read makes its saved preview too, so it shows at once next time. If
-  its saved preview arrives during the pause, it waits again. The compare
+  its saved preview, or a developed tile of its current version (the
+  Library's `set_tile_hook`), arrives before the read starts, it shows
+  that and waits for a zoom again. The compare
   candidate follows the same stand-in rules. A zoom (click,
   pinch, Z, a zoom preset other than Fit), an edit, or switching from the
   Loupe to Develop reads the photo at once. The pool holds the read with

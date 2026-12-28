@@ -260,6 +260,9 @@ impl LibraryStep {
     }
 }
 
+/// What is given a photo's developed thumbnail when it is done.
+type TileHook = Box<dyn Fn(&PhotoId, slint::Image)>;
+
 /// The drives that are network shares (#526). An external disk counts as
 /// local: it reads about as fast as an internal one. A drive of unknown
 /// kind (known only from a path) does too, as it did before.
@@ -395,6 +398,9 @@ pub struct LibraryController {
     loader: Option<ThumbnailLoader>,
     /// Renders developed thumbnails (#108).
     renderer: Option<DevelopedRenderer>,
+    /// Given each photo's developed thumbnail of its current look when it
+    /// is done (browse.rs): the Loupe may be waiting for it (#526).
+    tile_hook: Option<TileHook>,
     wake_pending: Arc<AtomicBool>,
     /// Wakes the UI thread for background results.
     notify: thumbnails::Notify,
@@ -684,6 +690,7 @@ impl LibraryController {
             index,
             loader,
             renderer,
+            tile_hook: None,
             wake_pending,
             notify: Arc::clone(&notify),
             relinking: relink::Relinking::default(),
@@ -959,7 +966,20 @@ impl LibraryController {
                 .row_of
                 .get(&rendered.photo)
                 .and_then(|&row| self.rows[row].details());
+            // Kept only for a tile on screen, so handed over here: the
+            // Loupe's photo has none.
+            let tile = match (&self.tile_hook, photo, &rendered.pixels) {
+                (Some(_), Some(photo), Ok(Some(pixels)))
+                    if self.looks.current_key(photo).as_ref() == Some(&rendered.key) =>
+                {
+                    Some(slint::Image::from_rgba8(pixels.clone()))
+                }
+                _ => None,
+            };
             changed |= self.looks.rendered(photo, rendered.key, rendered.pixels);
+            if let (Some(hook), Some(tile)) = (&self.tile_hook, tile) {
+                hook(&rendered.photo, tile);
+            }
         }
         let volume_events: Vec<VolumeEvent> =
             std::iter::from_fn(|| self.volumes.as_ref().and_then(VolumeMonitor::try_event))

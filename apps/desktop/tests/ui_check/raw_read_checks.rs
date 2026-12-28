@@ -328,10 +328,19 @@ fn the_loupe_reads_an_edited_photo_without_its_edits_after_a_pause() {
     ui.key('e');
     assert!(lysarkiv::loupe::active(&ui.app));
     pump_for(&ui, &library, Duration::from_millis(20));
-    assert_eq!(ui.editor.develop.standin_source(), "thumbnail");
-    assert!(ui.editor.develop.edits_missing());
-    assert!(ui.editor.develop.read_held());
-    assert_eq!(pool(&ui).raw_reads, 0, "{:?}", pool(&ui));
+    let (source, held, stats) = (
+        ui.editor.develop.standin_source(),
+        ui.editor.develop.read_held(),
+        pool(&ui),
+    );
+    // The pause began inside the key press: on a slow machine it may be
+    // over already, and the read under way.
+    if opened.elapsed() < LOUPE_EDITS_PAUSE {
+        assert_eq!(source, "thumbnail");
+        assert!(ui.editor.develop.edits_missing());
+        assert!(held);
+        assert_eq!(stats.raw_reads, 0, "{stats:?}");
+    }
     // After the pause it is read, without a zoom, and its saved preview
     // is made from that read.
     wait(&ui, &library, "the read after the pause", &|| {
@@ -382,6 +391,7 @@ fn the_loupe_reads_an_edited_photo_without_its_edits_after_a_pause() {
         .expect("the Original's cell");
     run("library.select", json!({ "index": cell }));
     let (reads, opens) = (pool(&ui).raw_reads, pool(&ui).visible_opens);
+    let opened = Instant::now();
     ui.key('e');
     assert!(lysarkiv::loupe::active(&ui.app));
     let open = ui.editor.edits.borrow().version().cloned().expect("open");
@@ -395,13 +405,15 @@ fn the_loupe_reads_an_edited_photo_without_its_edits_after_a_pause() {
         "{source}"
     );
     assert!(ui.editor.develop.edits_missing());
-    assert!(ui.editor.develop.read_held());
-    assert_eq!(
-        (pool(&ui).raw_reads, pool(&ui).visible_opens),
-        (reads, opens),
-        "{:?}",
-        pool(&ui)
-    );
+    let (held, stats) = (ui.editor.develop.read_held(), pool(&ui));
+    if opened.elapsed() < LOUPE_EDITS_PAUSE {
+        assert!(held);
+        assert_eq!(
+            (stats.raw_reads, stats.visible_opens),
+            (reads, opens),
+            "{stats:?}"
+        );
+    }
     // Warm's RAW may still be held, which the Original shares: it opens
     // without a new read then.
     wait(
@@ -411,6 +423,42 @@ fn the_loupe_reads_an_edited_photo_without_its_edits_after_a_pause() {
         &|| pool(&ui).visible_opens == opens + 1,
     );
     assert!(lysarkiv::loupe::active(&ui.app));
+
+    // The third photo is edited in the Library, and opened before its
+    // developed tile is done. Develop is not pumped, so the pause cannot
+    // start a read: the tile arrives during it, shows the edits, and the
+    // Loupe waits for a zoom again.
+    ui.key('g');
+    let mut edit = develop_settings::Adjustments::default();
+    edit.light.exposure_ev = 1.0;
+    let transfer =
+        develop_settings::SettingsTransfer::new(edit, [develop_settings::Section::Light]);
+    library
+        .borrow_mut()
+        .paste_settings(std::slice::from_ref(&ids[2]), &transfer, "Paste Settings")
+        .expect("paste");
+    library.borrow_mut().select_id(&ids[2]);
+    let (reads, opens) = (pool(&ui).raw_reads, pool(&ui).visible_opens);
+    ui.key('e');
+    assert!(lysarkiv::loupe::active(&ui.app));
+    if ui.editor.develop.standin_source() != "developed thumbnail" {
+        assert!(ui.editor.develop.edits_missing());
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while ui.editor.develop.standin_source() != "developed thumbnail" {
+            assert!(Instant::now() < deadline, "timed out waiting for its tile");
+            library.borrow_mut().drain();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert!(!ui.editor.develop.edits_missing());
+    pump_for(&ui, &library, Duration::from_millis(600));
+    assert!(ui.editor.develop.read_held());
+    let stats = pool(&ui);
+    assert_eq!(
+        (stats.raw_reads, stats.visible_opens),
+        (reads, opens),
+        "{stats:?}"
+    );
 
     ui.editor.develop.shutdown();
     library.borrow_mut().shutdown();

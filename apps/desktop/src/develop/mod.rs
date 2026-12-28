@@ -2161,6 +2161,38 @@ impl DevelopController {
         }
     }
 
+    /// Whether the Loupe shows an edited photo without its edits and has
+    /// not started reading it (#526): its own developed Library tile would
+    /// show them.
+    pub fn wants_developed_tile(&self) -> bool {
+        self.in_loupe.get()
+            && self.edits_missing.get()
+            && !self.read_released.get()
+            && !self.presented.get()
+            && self
+                .pool
+                .borrow()
+                .as_ref()
+                .is_some_and(DevelopPool::current_waiting)
+    }
+
+    /// Shows the open photo's developed Library tile, done during the
+    /// Loupe's pause on it: its edits show, so its RAW is not read after
+    /// all, until a zoom (#526). The tile shows the photo's current
+    /// version; [`Self::wants_developed_tile`] is asked first.
+    pub fn show_developed_tile(&self, image: slint::Image) {
+        if !self.wants_developed_tile() {
+            return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        self.show_standin(&app, image, "developed thumbnail");
+        if let Some(pool) = self.pool.borrow_mut().as_mut() {
+            pool.defer_visible();
+        }
+    }
+
     /// Whether the open photo's stand-in shows it without its edits: the
     /// Loupe then reads it after a pause (#526).
     pub fn edits_missing(&self) -> bool {

@@ -102,6 +102,22 @@ pub fn install_callbacks(
     let controller = Rc::clone(library);
     state.on_wake(move || controller.borrow_mut().drain());
 
+    // A developed tile done while the Loupe waits to read its photo shows
+    // the edits, so the RAW need not be read (#526). The tile shows the
+    // current version.
+    let develop = Rc::downgrade(editor);
+    library.borrow_mut().set_tile_hook(move |photo, tile| {
+        let Some(editor) = develop.upgrade() else {
+            return;
+        };
+        let open = editor.edits.try_borrow().ok().is_some_and(|edits| {
+            edits.photo_id() == Some(photo) && edits.version().is_none_or(|version| version.current)
+        });
+        if open && editor.develop.wants_developed_tile() {
+            editor.develop.show_developed_tile(tile);
+        }
+    });
+
     // The open photo's original went offline or came back (#227 step 3).
     let (weak, controller, develop) =
         (app.as_weak(), Rc::downgrade(library), Rc::downgrade(editor));
