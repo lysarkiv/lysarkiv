@@ -239,7 +239,7 @@ the JSON, which names the LUT by fingerprint and name.
 
 ```json
 {
-  "format": "photo-workflow-lab-preset",
+  "format": "lysarkiv-preset",
   "version": 1,
   "name": "Classic Cuban Neg",
   "settings_schema": 15,

@@ -126,7 +126,7 @@ else another app put in the sidecar are kept as they are.
   caught too. `SidecarWritten::stamps` are the stamps after the write, for
   the archive to expect next time. `Any` skips the first check only.
 - **Backup** (decision 5): `SidecarBackup::Once` copies an existing sidecar
-  to `SIDECAR.pwl-backup` before it is first changed, unless that file
+  to `SIDECAR.lysarkiv-backup` before it is first changed, unless that file
   exists. The reader does not treat backups as sidecars.
 - **Atomic:** the bytes go to a hidden temporary file in the same folder
   (`.NAME.xmp.pwl-PID-N.tmp`), which is flushed (`fsync`), keeps the old

@@ -69,7 +69,7 @@ pub(super) fn run(
     let view = settle(&mut client)?;
     check(view["library"]["sidecars"]["conflicts"] == json!([]), "the conflict was resolved")?;
     check(
-        fs::read_to_string(photo.with_extension("xmp.pwl-backup"))? == outside,
+        fs::read_to_string(photo.with_extension("xmp.lysarkiv-backup"))? == outside,
         "the external edit was backed up before merging",
     )?;
     check(

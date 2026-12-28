@@ -51,8 +51,9 @@ press **Space** to see it larger; press **Space** again to go back.
   folder again does not bring them back.
 - **Move to Trash**: each photo's original goes to the Trash with its XMP
   sidecars and paired JPEG, and the photo leaves the archive. On a writable
-  share without a Mac Trash, Lysarkiv moves the files to `.pwl-deleted/` on the
-  same share instead. Neither move deletes files.
+  share without a Mac Trash, Lysarkiv moves the files to
+  `.lysarkiv-deleted/` on the same share instead. Files already held in
+  `.pwl-deleted/` can still be restored. Neither move deletes files.
 - **Delete Permanently…**: review the full list of files, including hidden
   rejects and companions, then confirm. There is no shortcut, and Undo
   cannot restore the files. A share might have its own recycle bin, but

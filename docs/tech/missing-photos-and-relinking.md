@@ -92,7 +92,7 @@ being touched. Nothing on disk is changed.
     folder, in ui_check and the control demo (`LYSARKIV_TRASH_DIR`,
     honoured only with `--control`); `NoTrash` by default under
     test mode. A failed Trash move never permanently deletes a file.
-  - `ShareTrash` uses `.pwl-deleted/<batch>/<relative path>` when a writable
+  - `ShareTrash` uses `.lysarkiv-deleted/<batch>/<relative path>` when a writable
     share has no Trash. It never copies files to another volume. The archive
     keeps the held file identities and removed rows for **Put Back** after
     restart. Each same-share move is recorded before it starts. On restart,

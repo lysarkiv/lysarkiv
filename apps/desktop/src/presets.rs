@@ -406,7 +406,7 @@ pub fn install(app: &AppWindow, library: &Rc<RefCell<LibraryController>>, editor
                 },
             };
             let format = preset_import::Format::of(&path);
-            if path.is_file() && format.is_some_and(|format| format != preset_import::Format::Pwl) {
+            if path.is_file() && format.is_some_and(|format| format != preset_import::Format::Lysarkiv) {
                 return ui.open_import(&path, params.text("group"));
             }
             ui.import(&path, params.text("group"))

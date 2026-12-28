@@ -48,7 +48,7 @@ atomically (a hidden `.<name>.partial` beside it, then a rename):
 
 ```json
 {
-  "format": "photo-workflow-lab-preset",
+  "format": "lysarkiv-preset",
   "version": 1,
   "name": "Punch",
   "settings_schema": 17,

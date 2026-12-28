@@ -64,6 +64,19 @@ fn preset_json(body: serde_json::Value) -> String {
 }
 
 #[test]
+fn a_legacy_preset_is_written_with_the_lysarkiv_format() {
+    let text = preset_json(serde_json::json!({
+        "format": "photo-workflow-lab-preset",
+        "controls": ["light.exposure"],
+        "adjustments": {"light": {"exposure_ev": 0.5}},
+    }));
+    let (preset, _) = Preset::decode(&text).unwrap();
+    let written = preset.encode();
+    assert!(written.contains("\"format\": \"lysarkiv-preset\""));
+    assert_eq!(Preset::decode(&written).unwrap().0.encode(), written);
+}
+
+#[test]
 fn a_preset_of_every_group_reproduces_every_value() {
     // Fails when a control or a section's structured value is added that a
     // preset does not carry: both come from the registry and Section::copy.

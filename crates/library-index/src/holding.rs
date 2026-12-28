@@ -7,7 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::copy::place;
 use crate::{Mount, Trash, mount_of};
 
-pub const HOLDING_FOLDER: &str = ".pwl-deleted";
+pub const HOLDING_FOLDER: &str = ".lysarkiv-deleted";
+const LEGACY_HOLDING_FOLDER: &str = ".pwl-deleted";
 
 pub struct ShareTrash<'a> {
     trash: &'a dyn Trash,
@@ -63,12 +64,6 @@ impl Trash for ShareTrash<'_> {
 impl ShareTrash<'_> {
     fn hold(&self, mount: &Mount, original: &Path, path: &Path) -> io::Result<PathBuf> {
         let relative = path.strip_prefix(&mount.path).map_err(io::Error::other)?;
-        if !inside(relative) || relative.starts_with(HOLDING_FOLDER) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not an original on this share",
-            ));
-        }
         original_path(&mount.path, relative)?;
         let target = Path::new(HOLDING_FOLDER).join(&self.batch).join(relative);
         if mount_of(self.mounts, &mount.path.join(&target))
@@ -110,8 +105,12 @@ impl ShareTrash<'_> {
 }
 
 pub fn is_held(path: &Path) -> bool {
-    path.components()
-        .any(|part| part.as_os_str() == HOLDING_FOLDER)
+    path.components().any(is_holding_folder)
+}
+
+fn is_holding_folder(part: Component<'_>) -> bool {
+    let name = part.as_os_str();
+    name == HOLDING_FOLDER || name == LEGACY_HOLDING_FOLDER
 }
 
 pub fn share_key(mount: &Mount) -> String {
@@ -135,7 +134,7 @@ fn inside(path: &Path) -> bool {
 /// Reject symlinked parents; never follow a replacement holding directory
 /// to a different location when restoring or emptying.
 pub fn held_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
-    if !inside(relative) || !relative.starts_with(HOLDING_FOLDER) {
+    if !inside(relative) || !relative.components().next().is_some_and(is_holding_folder) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a holding-folder file",
@@ -182,7 +181,17 @@ fn parents(root: &Path, relative: &Path, create: bool) -> io::Result<()> {
 
 /// Removes only empty directories left by a put back or empty operation.
 pub fn prune_holding_parents(root: &Path, file: &Path) {
-    let holding = root.join(HOLDING_FOLDER);
+    let Ok(relative) = file.strip_prefix(root) else {
+        return;
+    };
+    let Some(folder) = relative
+        .components()
+        .next()
+        .filter(|part| is_holding_folder(*part))
+    else {
+        return;
+    };
+    let holding = root.join(folder);
     for dir in file
         .ancestors()
         .skip(1)

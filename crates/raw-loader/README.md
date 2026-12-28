@@ -298,7 +298,7 @@ descriptive properties it owns (`SidecarField`) from every top-level
 byte, refuses a packet the reader cannot read, and checks the result
 through the reader before returning it. `write_xmp_sidecar(photo, ...)`
 picks the sidecar file, checks that it has not changed since the catalog
-read it, refuses a read-only one, can keep a one-time `.pwl-backup`, and
+read it, refuses a read-only one, can keep a one-time `.lysarkiv-backup`, and
 replaces it atomically (temporary file in the same folder, fsync, rename).
 A JPEG or DNG paired with another photo of the same name writes only its
 own `<name>.<ext>.xmp`; the reader keeps its old order for now. See

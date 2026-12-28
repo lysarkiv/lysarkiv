@@ -113,9 +113,10 @@ you can **Merge Archive Values** for the reported photos or leave the
 files as they are. Turn on **Merge changed sidecars** to prefer your
 archive values automatically. **Merge other apps' sidecars** is on by
 default: the app keeps other fields (such as develop settings), and keeps
-the first copy as `.xmp.pwl-backup` before changing the file. Turn this off
-to write only new sidecars or ones this archive created and no other app
-has changed.
+the first copy as `.xmp.lysarkiv-backup` before changing the file. Older
+`.xmp.pwl-backup` files are kept as the original backups. Turn this off
+to write only new sidecars or ones this archive created and no other
+app has changed.
 
 Saving sidecars doesn't write develop settings, culling, GPS coordinates,
 or serial numbers. It never writes metadata back into the photo itself.

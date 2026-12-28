@@ -402,7 +402,7 @@ fn classify_file(
             }
             Err(why) => other(&why),
         },
-        Some(Format::Pwl) => other("not a Lightroom or Camera Raw file"),
+        Some(Format::Lysarkiv) => other("not a Lightroom or Camera Raw file"),
         None => other("not a profile or preset"),
     }
 }

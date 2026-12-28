@@ -25,7 +25,8 @@ use crate::presets::{
 use crate::{MASK_EDITS, Mask, MaskEdits, MaskShape};
 
 /// The `format` of a mask preset file.
-pub const FORMAT: &str = "photo-workflow-lab-mask-preset";
+pub const FORMAT: &str = "lysarkiv-mask-preset";
+const LEGACY_FORMAT: &str = "photo-workflow-lab-mask-preset";
 
 /// The mask preset file format version written by this build.
 ///
@@ -97,7 +98,10 @@ impl MaskPreset {
     pub fn decode(text: &str) -> Result<Self, PresetError> {
         let value: Value = serde_json::from_str(text)
             .map_err(|error| PresetError::Malformed(error.to_string()))?;
-        if value.get("format").and_then(Value::as_str) != Some(FORMAT) {
+        if !matches!(
+            value.get("format").and_then(Value::as_str),
+            Some(FORMAT | LEGACY_FORMAT)
+        ) {
             return Err(PresetError::NotAPreset);
         }
         let version = value
@@ -422,12 +426,14 @@ mod tests {
     fn a_preset_round_trips_and_is_clamped() {
         let preset = burn();
         let text = preset.encode();
-        assert!(text.contains("\"format\": \"photo-workflow-lab-mask-preset\""));
+        assert!(text.contains("\"format\": \"lysarkiv-mask-preset\""));
         assert!(
             !text.contains("contrast"),
             "zero edits are left out: {text}"
         );
         assert_eq!(MaskPreset::decode(&text).expect("decode"), preset);
+        let legacy = text.replace("lysarkiv-mask-preset", "photo-workflow-lab-mask-preset");
+        assert_eq!(MaskPreset::decode(&legacy).expect("old format"), preset);
 
         let wild = MaskPreset::new(
             "  Wild  ",
@@ -449,7 +455,7 @@ mod tests {
             Err(PresetError::NewerFormat { found: 2, .. })
         ));
         assert!(matches!(
-            MaskPreset::decode("{\"format\": \"photo-workflow-lab-preset\"}"),
+            MaskPreset::decode("{\"format\": \"lysarkiv-preset\"}"),
             Err(PresetError::NotAPreset)
         ));
     }

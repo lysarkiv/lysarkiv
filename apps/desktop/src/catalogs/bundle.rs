@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 pub const EXTENSION: &str = "lysarkiv";
 const DATABASE: &str = "archive.sqlite3";
+const LEGACY_DATABASE: &str = "pwl.sqlite3";
 pub(super) const FOLDERS: [&str; 4] = [PREVIEWS, THUMBNAILS, LUTS, SETTINGS];
 pub(super) const LOCK: &str = "lock";
 pub(crate) const PREVIEWS: &str = "previews";
@@ -26,12 +27,28 @@ pub fn validate(path: &Path) -> Result<(), String> {
 }
 
 pub fn database(bundle: &Path) -> PathBuf {
-    bundle.join(DATABASE)
+    let current = bundle.join(DATABASE);
+    if current
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        let legacy = bundle.join(LEGACY_DATABASE);
+        if legacy
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+        {
+            return legacy;
+        }
+    }
+    current
 }
 
 pub fn containing(catalog: &Path) -> Option<&Path> {
     catalog.parent().filter(|parent| {
-        has_extension(parent) && catalog.file_name().is_some_and(|n| n == DATABASE)
+        has_extension(parent)
+            && catalog
+                .file_name()
+                .is_some_and(|n| n == DATABASE || n == LEGACY_DATABASE)
     })
 }
 

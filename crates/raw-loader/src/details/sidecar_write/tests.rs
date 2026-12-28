@@ -370,9 +370,9 @@ fn another_apps_sidecar_is_merged_with_a_one_time_backup() {
     )
     .unwrap();
     assert!(first.written && !first.created);
-    assert_eq!(first.backup.as_deref(), Some("DSCF0003.xmp.pwl-backup"));
+    assert_eq!(first.backup.as_deref(), Some("DSCF0003.xmp.lysarkiv-backup"));
     assert_eq!(
-        fs::read_to_string(dir.join("DSCF0003.xmp.pwl-backup")).unwrap(),
+        fs::read_to_string(dir.join("DSCF0003.xmp.lysarkiv-backup")).unwrap(),
         LIGHTROOM_SIDECAR
     );
     let merged = fs::read_to_string(&sidecar).unwrap();
@@ -399,15 +399,38 @@ fn another_apps_sidecar_is_merged_with_a_one_time_backup() {
     assert!(second.written);
     assert_eq!(second.backup, None);
     assert_eq!(
-        fs::read_to_string(dir.join("DSCF0003.xmp.pwl-backup")).unwrap(),
+        fs::read_to_string(dir.join("DSCF0003.xmp.lysarkiv-backup")).unwrap(),
         LIGHTROOM_SIDECAR
     );
     assert_eq!(
         names(&dir),
-        ["DSCF0003.RAF", "DSCF0003.xmp", "DSCF0003.xmp.pwl-backup"]
+        ["DSCF0003.RAF", "DSCF0003.xmp", "DSCF0003.xmp.lysarkiv-backup"]
     );
     // Backup files are not sidecars to the reader.
     assert_eq!(xmp_sidecar_stamps(&raw).len(), second.stamps.len());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_legacy_backup_is_kept_without_making_a_second_one() {
+    let dir = scratch("legacy-backup");
+    let raw = photo(&dir, "DSCF0003.RAF");
+    fs::write(dir.join("DSCF0003.xmp"), LIGHTROOM_SIDECAR).unwrap();
+    let legacy = dir.join("DSCF0003.xmp.pwl-backup");
+    fs::write(&legacy, b"original sidecar").unwrap();
+    let result = write_xmp_sidecar(
+        &raw,
+        &write(
+            &descriptive(),
+            SidecarExpectation::Unchanged(xmp_sidecar_stamps(&raw)),
+            SidecarBackup::Once,
+        ),
+    )
+    .unwrap();
+    assert!(result.written);
+    assert_eq!(result.backup, None);
+    assert_eq!(fs::read(legacy).unwrap(), b"original sidecar");
+    assert!(!dir.join("DSCF0003.xmp.lysarkiv-backup").exists());
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -603,7 +626,7 @@ fn unreadable_or_odd_sidecars_are_left_alone() {
     assert!(
         !names(&dir)
             .iter()
-            .any(|name| name.ends_with(".tmp") || name.ends_with(".pwl-backup"))
+            .any(|name| name.ends_with(".tmp") || name.ends_with(".lysarkiv-backup"))
     );
     fs::remove_dir_all(dir).unwrap();
 }

@@ -542,7 +542,7 @@ fn the_format_is_read_from_the_content_not_the_name() {
         (b"<html></html>", None),
         (
             b"  {\"format\": \"photo-workflow-lab-preset\"}",
-            Some(Format::Pwl),
+            Some(Format::Lysarkiv),
         ),
         (b"not a preset", None),
         (b"", None),
@@ -646,7 +646,7 @@ fn a_pwl_preset_chosen_alone_goes_into_my_looks() {
     let workspace = Workspace::new("pwl-alone");
     let store = workspace.store();
     let plan = plan(&mixed().join("Synthetic Look.json"), &store, None).expect("plan");
-    assert_eq!(plan.items[0].format, Some(Format::Pwl));
+    assert_eq!(plan.items[0].format, Some(Format::Lysarkiv));
     assert_eq!(
         plan.items[0].group,
         develop_settings::presets::DEFAULT_GROUP

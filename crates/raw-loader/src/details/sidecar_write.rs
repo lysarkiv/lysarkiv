@@ -18,8 +18,8 @@
 //!   from the ones given. They are checked before reading, after reading and
 //!   again just before the rename.
 //! - **Backup** (decision 5): [`SidecarBackup::Once`] copies an existing
-//!   sidecar to `SIDECAR.pwl-backup` before its first change, unless that
-//!   file already exists.
+//!   sidecar to `SIDECAR.lysarkiv-backup` before its first change, unless a
+//!   current or legacy backup already exists.
 //! - **Atomic:** the new bytes go to a hidden temporary file in the same
 //!   folder, are flushed to disk (`fsync`), and are renamed over the
 //!   sidecar; the folder is flushed after. A failure at any step leaves the
@@ -57,7 +57,7 @@ pub enum SidecarExpectation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidecarBackup {
     Skip,
-    /// Copy it to `SIDECAR.pwl-backup` unless that file already exists.
+    /// Copy it to `SIDECAR.lysarkiv-backup` unless a backup already exists.
     Once,
 }
 
@@ -167,7 +167,8 @@ impl From<MergeError> for SidecarWriteError {
 }
 
 /// What a backup file is called: the sidecar's name plus this.
-pub const SIDECAR_BACKUP_SUFFIX: &str = ".pwl-backup";
+pub const SIDECAR_BACKUP_SUFFIX: &str = ".lysarkiv-backup";
+const LEGACY_BACKUP_SUFFIX: &str = ".pwl-backup";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -494,14 +495,21 @@ fn read_existing(
     Ok(Some((bytes, metadata.permissions())))
 }
 
-/// Copies `bytes` (the sidecar as read) to `SIDECAR.pwl-backup`, the same
+/// Copies `bytes` (the sidecar as read) to `SIDECAR.lysarkiv-backup`, the same
 /// atomic way, unless a backup exists already.
 fn make_backup(path: &Path, bytes: &[u8]) -> Result<Option<String>, SidecarWriteError> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(SIDECAR_BACKUP_SUFFIX);
-    let backup = path.with_file_name(name);
-    if fs::symlink_metadata(&backup).is_ok() {
-        return Ok(None);
+    let with_suffix = |suffix| {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(suffix);
+        path.with_file_name(name)
+    };
+    let backup = with_suffix(SIDECAR_BACKUP_SUFFIX);
+    for candidate in [&backup, &with_suffix(LEGACY_BACKUP_SUFFIX)] {
+        match fs::symlink_metadata(candidate) {
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
     replace(&backup, bytes, None, &mut |_| Ok(()), false)?;
     Ok(Some(file_name(&backup)))

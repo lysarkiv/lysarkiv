@@ -785,7 +785,7 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
     let b = workspace.shoot.join("b.pef");
     let b_sidecar = workspace.shoot.join("b.xmp");
     std::fs::write(&b_sidecar, b"not moved before interruption").unwrap();
-    let interrupted = holding.join("interrupted/Shoot");
+    let interrupted = share.join(".pwl-deleted/interrupted/Shoot");
     std::fs::create_dir_all(&interrupted).unwrap();
     let record = |path: &Path, name: &str| {
         let mut file = library_index::Trashed::record(path.to_path_buf(), path.to_path_buf());
@@ -986,7 +986,6 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     );
     let shoot = &workspace.shoot;
     let share = shoot.parent().unwrap();
-    let holding = share.join(library_index::HOLDING_FOLDER);
     let mounts = super::fake_mounts::fake_mounts();
     mounts.add_share(share, false);
     let mut ui = Harness::start(&workspace.paths.catalog);
@@ -1011,7 +1010,7 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
 
     // Interrupted moves that cannot simply be rolled back.
     let mut catalog = Library::open(&workspace.paths.catalog).unwrap();
-    let batch = holding.join("stuck/Shoot");
+    let batch = share.join(".pwl-deleted/stuck/Shoot");
     std::fs::create_dir_all(&batch).unwrap();
     let intend = |catalog: &mut Library, id: &PhotoId, name: &str| {
         let path = shoot.join(name);

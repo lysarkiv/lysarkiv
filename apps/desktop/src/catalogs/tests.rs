@@ -55,6 +55,43 @@ fn create_never_replaces_and_open_refuses_missing_unrelated_or_locked_files() {
 }
 
 #[test]
+fn a_bundle_with_the_old_database_opens_in_place() {
+    let dir = Workspace::new("old-database");
+    let path = dir.0.join("Trip.lysarkiv");
+    fs::create_dir(&path).unwrap();
+    let old_db = path.join("pwl.sqlite3");
+    let mut catalog = catalog_sqlite::Library::open(&old_db).unwrap();
+    let collection = catalog
+        .create_collection(catalog_sqlite::CollectionKind::Collection, "Trip", None)
+        .unwrap();
+    drop(catalog);
+
+    assert!(bundle::is_available(&path));
+    let lock = prepare(&path, false).unwrap();
+    let database = bundle::database(&lock.path);
+    assert_eq!(database, old_db);
+    assert!(!path.join("archive.sqlite3").exists());
+    let layout = crate::layout::Layout::path_for(&database);
+    assert_eq!(layout, path.join("settings/layout"));
+    let catalog = catalog_sqlite::Library::open(&database).unwrap();
+    assert_eq!(
+        catalog.collection(collection.id).unwrap().unwrap().name,
+        "Trip"
+    );
+    drop(catalog);
+    drop(lock);
+
+    let current_db = path.join("archive.sqlite3");
+    drop(catalog_sqlite::Library::open(&current_db).unwrap());
+    assert_eq!(bundle::database(&path), current_db);
+    assert!(old_db.is_file());
+    fs::remove_file(&current_db).unwrap();
+    fs::create_dir(&current_db).unwrap();
+    assert!(!bundle::is_available(&path));
+    assert!(prepare(&path, false).is_err());
+}
+
+#[test]
 fn a_failed_lock_does_not_leave_a_bundle_that_blocks_retry() {
     let dir = Workspace::new("failed-lock");
     let path = dir.0.join("Trip.lysarkiv");

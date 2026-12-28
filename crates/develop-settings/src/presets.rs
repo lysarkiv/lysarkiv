@@ -65,7 +65,8 @@ use crate::settings::{
 use crate::tone_curve::{CurvePoints, ToneCurveAdjustments};
 
 /// The `format` of a preset file.
-pub const FORMAT: &str = "photo-workflow-lab-preset";
+pub const FORMAT: &str = "lysarkiv-preset";
+const LEGACY_FORMAT: &str = "photo-workflow-lab-preset";
 
 /// The preset file format version written by this build.
 ///
@@ -645,7 +646,10 @@ impl Preset {
         let object = value
             .as_object()
             .ok_or_else(|| PresetError::Malformed("not a JSON object".to_owned()))?;
-        if object.get("format").and_then(Value::as_str) != Some(FORMAT) {
+        if !matches!(
+            object.get("format").and_then(Value::as_str),
+            Some(FORMAT | LEGACY_FORMAT)
+        ) {
             return Err(PresetError::NotAPreset);
         }
         let version = object
