@@ -142,7 +142,7 @@ pub fn start(
     // A hidden app is otherwise napped and its UI thread throttled.
     let control = Control {
         info,
-        _awake: window_chrome::keep_responsive("photo-workflow control channel"),
+        _awake: window_chrome::keep_responsive("Lysarkiv control channel"),
     };
     server::spawn(
         listener,

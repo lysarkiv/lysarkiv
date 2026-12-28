@@ -469,7 +469,7 @@ mod tests {
         fn new(name: &str) -> Self {
             static NEXT: AtomicU32 = AtomicU32::new(0);
             let path = std::env::temp_dir().join(format!(
-                "photo-workflow-trash-{name}-{}-{}",
+                "lysarkiv-trash-{name}-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

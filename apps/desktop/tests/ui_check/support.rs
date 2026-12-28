@@ -722,7 +722,7 @@ pub(super) fn three_fixtures() -> PathBuf {
     static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     FOLDER
         .get_or_init(|| {
-            const PREFIX: &str = "photo-workflow-three-fixtures-";
+            const PREFIX: &str = "lysarkiv-three-fixtures-";
             let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
             let temp = std::env::temp_dir();
             // Earlier runs' folders: hard links, unless the copy fallback ran.

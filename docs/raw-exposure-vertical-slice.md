@@ -38,7 +38,7 @@ throwaway archive to experiment:
 
 ```sh
 cargo run --release --locked -p lysarkiv -- \
-  --catalog /tmp/photo-workflow-try.lysarkiv fixtures/raw/pentax-k10d-iso100.pef
+  --catalog /tmp/lysarkiv-try.lysarkiv fixtures/raw/pentax-k10d-iso100.pef
 ```
 
 Drag the exposure slider (dragging is relative, so pressing never jumps the
