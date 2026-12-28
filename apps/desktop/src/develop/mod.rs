@@ -76,6 +76,12 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 /// shows. A zoom or an edit reads at once.
 pub const NETWORK_PAUSE: Duration = Duration::from_millis(400);
 
+/// How long the Loupe waits on an edited photo shown without its edits (no
+/// saved preview, no developed tile of its own) before it reads the RAW to
+/// show them (#526): the same as the pool's rapid-stepping dwell, so a held
+/// arrow key reads none. On a network drive it waits [`NETWORK_PAUSE`].
+pub const LOUPE_EDITS_PAUSE: Duration = Duration::from_millis(150);
+
 /// How long the crop tool's view takes to glide to a new fit.
 const CROP_FIT_EASE: Duration = Duration::from_millis(160);
 
@@ -518,10 +524,6 @@ pub fn needs_reopen(open: Option<(SourceVariant, Option<bool>)>, edits: EditPara
 /// decoded. The chip never shows the edit summary (#344): that is in
 /// Develop's panels, `ui.inspect`, the trace and the diagnostics overlay.
 pub const DEVELOPING: &str = "Developing";
-
-/// The Loupe's chip while an edited photo shows a stand-in without its
-/// edits and its RAW is not read (#526).
-pub const EDITS_NOT_SHOWN: &str = "Edits not shown yet. Zoom or open in Develop to see them.";
 
 /// A frame is a draft while the view is moving or visible tiles of the
 /// target level are still being developed.
@@ -1176,7 +1178,6 @@ impl DevelopController {
                     app.set_frame_held(false);
                 }
             }
-            self.show_held_status(&app);
             app.window().request_redraw();
         }
         if offline {
@@ -1211,10 +1212,9 @@ impl DevelopController {
 
     /// Holds the RAW read of a photo just shown (#526). Develop on a local
     /// disk reads at once; on a network drive after [`NETWORK_PAUSE`]. The
-    /// Loupe never reads early: it shows the photo's stand-in and reads
-    /// only for a zoom past it ([`Self::read_now`]) or when Develop takes
-    /// over. It prefetches no neighbour. A photo already decoded (parked
-    /// or prefetched) shows at once.
+    /// Loupe does not read early ([`Self::hold_loupe_read`]). It
+    /// prefetches no neighbour. A photo already decoded (parked or
+    /// prefetched) shows at once.
     fn hold_read(&self, pool: &mut DevelopPool, now: Instant) {
         let loupe = self.in_loupe.get();
         pool.set_prefetching(!loupe);
@@ -1222,10 +1222,29 @@ impl DevelopController {
             return;
         }
         if loupe {
-            pool.defer_visible();
+            self.hold_loupe_read(pool, now);
         } else if self.network.get() {
             pool.delay_visible(now + NETWORK_PAUSE);
         }
+    }
+
+    /// The Loupe shows the photo's stand-in and reads its RAW only for a
+    /// zoom past it ([`Self::read_now`]) or when Develop takes over (#526).
+    /// An edited photo whose stand-in lacks its edits is read after a
+    /// pause on it instead, [`LOUPE_EDITS_PAUSE`] or [`NETWORK_PAUSE`], so
+    /// its edits show; that read makes its saved preview too.
+    fn hold_loupe_read(&self, pool: &mut DevelopPool, now: Instant) {
+        pool.release_visible();
+        if !self.edits_missing.get() {
+            pool.defer_visible();
+            return;
+        }
+        let pause = if self.network.get() {
+            NETWORK_PAUSE
+        } else {
+            LOUPE_EDITS_PAUSE
+        };
+        pool.delay_visible(now + pause);
     }
 
     /// Follows the stage while the open photo's read is held (#526):
@@ -1246,11 +1265,8 @@ impl DevelopController {
         if let Some(pool) = self.pool.borrow_mut().as_mut() {
             pool.set_prefetching(false);
             if !self.read_released.get() {
-                pool.defer_visible();
+                self.hold_loupe_read(pool, Instant::now());
             }
-        }
-        if let Some(app) = self.app.upgrade() {
-            self.show_held_status(&app);
         }
     }
 
@@ -2132,31 +2148,23 @@ impl DevelopController {
         drop(standins);
         if let (Some(app), Some(image)) = (self.app.upgrade(), image) {
             self.show_standin(&app, image, source);
-            self.show_held_status(&app);
+            // Its edits show now: the Loupe need not read it after all,
+            // unless the pause is over and the read has started.
+            if self.in_loupe.get()
+                && !self.read_released.get()
+                && !self.edits_missing.get()
+                && let Some(pool) = self.pool.borrow_mut().as_mut()
+                && pool.visible_held(Instant::now())
+            {
+                pool.defer_visible();
+            }
         }
     }
 
-    /// The status chip while the Loupe holds the open photo's read (#526):
-    /// none when its stand-in shows it as it is, otherwise
-    /// [`EDITS_NOT_SHOWN`].
-    fn show_held_status(&self, app: &AppWindow) {
-        if !self.in_loupe.get() || self.read_released.get() || self.presented.get() {
-            return;
-        }
-        let status = if self.edits_missing.get() {
-            EDITS_NOT_SHOWN
-        } else {
-            ""
-        };
-        app.set_status_label(status.into());
-    }
-
-    /// Whether the Loupe says the open photo's edits are not shown (#526).
-    pub fn edits_not_shown(&self) -> bool {
-        self.in_loupe.get()
-            && !self.read_released.get()
-            && !self.presented.get()
-            && self.edits_missing.get()
+    /// Whether the open photo's stand-in shows it without its edits: the
+    /// Loupe then reads it after a pause (#526).
+    pub fn edits_missing(&self) -> bool {
+        self.edits_missing.get()
     }
 
     fn opened(&self, opened: &OpenedImage) {

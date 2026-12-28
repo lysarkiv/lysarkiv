@@ -1,13 +1,13 @@
 //! When Develop and the Loupe read a photo's RAW (#526): Develop on a
 //! network drive reads it only after a short pause on the photo, or at
-//! once for a zoom; the Loupe never reads it early, edited or not, until a
-//! zoom or Develop needs it.
+//! once for a zoom; the Loupe reads it only for a zoom or Develop, or after
+//! a pause on an edited photo it cannot show with its edits otherwise.
 
 use super::*;
-use catalog_sqlite::{Library, VolumeIdentity, VolumeKind, VolumeState};
+use catalog_sqlite::{Library, PreviewOrigin, VolumeIdentity, VolumeKind, VolumeState};
 use library_index::VolumeEvent;
-use lysarkiv::develop::NETWORK_PAUSE;
 use lysarkiv::develop::{InputHost, install_input};
+use lysarkiv::develop::{LOUPE_EDITS_PAUSE, NETWORK_PAUSE};
 use serde_json::json;
 
 struct Setup {
@@ -287,10 +287,10 @@ fn tile_look(library: &RefCell<LibraryController>, photo: &PhotoId) -> Option<&'
 
 /// An edited photo with no saved preview and no developed thumbnail, and an
 /// edited version that is not its photo's current one: the Loupe never
-/// shows another look as theirs, says their edits are not shown yet, and
-/// reads neither until a zoom (#526).
+/// shows another look as theirs, and reads each after a short pause on it
+/// so its edits show, which makes its saved preview too (#526).
 #[test]
-fn the_loupe_says_when_an_edited_photo_shows_without_its_edits() {
+fn the_loupe_reads_an_edited_photo_without_its_edits_after_a_pause() {
     require_raw_fixtures!(@three);
     let workspace =
         std::env::temp_dir().join(format!("desktop-loupe-edited-{}", std::process::id()));
@@ -309,27 +309,43 @@ fn the_loupe_says_when_an_edited_photo_shows_without_its_edits() {
     let archive = Library::open(&catalog).expect("catalog");
     let editor = Rc::clone(&ui.editor);
     let run = |command, params| editor.commands.execute(command, &params).expect(command);
-    let status = |ui: &Harness| ui.app.get_status_label().to_string();
+    let saved = |photo: &PhotoId| {
+        archive
+            .stored_preview(photo)
+            .expect("catalog")
+            .is_some_and(|preview| {
+                preview.entry.origin == PreviewOrigin::Developed && !preview.stale
+            })
+    };
 
     // The first photo, edited; its tile is still the camera's picture.
     let current = archive.current_version(&ids[0]).expect("version");
     edit_behind_the_library(&catalog, &current);
     assert_eq!(tile_look(&library, &ids[0]), Some("embedded"));
+    assert!(!saved(&ids[0]));
     library.borrow_mut().select_id(&ids[0]);
+    let opened = Instant::now();
     ui.key('e');
     assert!(lysarkiv::loupe::active(&ui.app));
-    pump_for(&ui, &library, Duration::from_millis(600));
+    pump_for(&ui, &library, Duration::from_millis(20));
     assert_eq!(ui.editor.develop.standin_source(), "thumbnail");
-    assert!(ui.editor.develop.edits_not_shown());
-    assert_eq!(status(&ui), lysarkiv::develop::EDITS_NOT_SHOWN);
+    assert!(ui.editor.develop.edits_missing());
     assert!(ui.editor.develop.read_held());
     assert_eq!(pool(&ui).raw_reads, 0, "{:?}", pool(&ui));
-    // A zoom reads it, and the note goes.
-    ui.app.global::<DevelopInput>().invoke_toggle_zoom();
-    assert!(!ui.editor.develop.edits_not_shown());
-    assert_ne!(status(&ui), lysarkiv::develop::EDITS_NOT_SHOWN);
-    pump_develop(&ui, "the zoomed photo");
-    assert_eq!(pool(&ui).raw_reads, 1);
+    // After the pause it is read, without a zoom, and its saved preview
+    // is made from that read.
+    wait(&ui, &library, "the read after the pause", &|| {
+        pool(&ui).raw_reads == 1
+    });
+    assert!(
+        opened.elapsed() >= LOUPE_EDITS_PAUSE,
+        "{:?}",
+        opened.elapsed()
+    );
+    assert!(lysarkiv::loupe::active(&ui.app));
+    pump_develop(&ui, "its first frame");
+    wait(&ui, &library, "its saved preview", &|| saved(&ids[0]));
+    assert_eq!(pool(&ui).raw_reads, 1, "{:?}", pool(&ui));
 
     // The second photo gets a version, Warm, which becomes current and is
     // edited, so its tile is developed. Its Original, edited otherwise
@@ -365,23 +381,36 @@ fn the_loupe_says_when_an_edited_photo_shows_without_its_edits() {
         .position(|entry| entry.version.as_ref() == Some(&original))
         .expect("the Original's cell");
     run("library.select", json!({ "index": cell }));
-    let reads = pool(&ui).raw_reads;
+    let (reads, opens) = (pool(&ui).raw_reads, pool(&ui).visible_opens);
     ui.key('e');
     assert!(lysarkiv::loupe::active(&ui.app));
     let open = ui.editor.edits.borrow().version().cloned().expect("open");
     assert_eq!(open.id, original);
     assert!(!open.current);
-    pump_for(&ui, &library, Duration::from_millis(600));
+    pump_for(&ui, &library, Duration::from_millis(20));
     // Not Warm's developed tile, and not the camera's preview.
     let source = ui.editor.develop.standin_source();
     assert!(
         !matches!(source, "developed thumbnail" | "embedded preview"),
         "{source}"
     );
-    assert!(ui.editor.develop.edits_not_shown());
-    assert_eq!(status(&ui), lysarkiv::develop::EDITS_NOT_SHOWN);
+    assert!(ui.editor.develop.edits_missing());
     assert!(ui.editor.develop.read_held());
-    assert_eq!(pool(&ui).raw_reads, reads, "{:?}", pool(&ui));
+    assert_eq!(
+        (pool(&ui).raw_reads, pool(&ui).visible_opens),
+        (reads, opens),
+        "{:?}",
+        pool(&ui)
+    );
+    // Warm's RAW may still be held, which the Original shares: it opens
+    // without a new read then.
+    wait(
+        &ui,
+        &library,
+        "the Original opened after the pause",
+        &|| pool(&ui).visible_opens == opens + 1,
+    );
+    assert!(lysarkiv::loupe::active(&ui.app));
 
     ui.editor.develop.shutdown();
     library.borrow_mut().shutdown();
