@@ -91,7 +91,8 @@ fn rows_match_files(catalog: &Path, store: &ThumbnailStore, root: &Path) -> (usi
 #[test]
 fn quitting_during_thumbnail_moves_leaves_every_row_naming_its_file() {
     require_raw_fixtures!(FIXTURES);
-    let base = std::env::temp_dir().join(format!("lysarkiv234-offline-quit-{}", std::process::id()));
+    let base =
+        std::env::temp_dir().join(format!("lysarkiv234-offline-quit-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
     let base = fs::canonicalize(&base).unwrap();

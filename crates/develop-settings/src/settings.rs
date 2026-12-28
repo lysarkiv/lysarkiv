@@ -3984,7 +3984,10 @@ mod tests {
         };
         assert!(!plain.encode().contains("profile\""), "{}", plain.encode());
         assert_eq!(plain.to_edit_parameters().expect("valid").profile, None);
-        assert_eq!(plain.profile_file(Some("Lysarkiv Test Camera"), false), None);
+        assert_eq!(
+            plain.profile_file(Some("Lysarkiv Test Camera"), false),
+            None
+        );
 
         let mut settings = plain.clone();
         settings.adjustments.profile =
@@ -4036,7 +4039,8 @@ mod tests {
         let (file, missing_key) = settled(&settings);
         assert_eq!(file, "missing");
         assert_ne!(missing_key, settings.render_key());
-        let parts = camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", 1.0);
+        let parts =
+            camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", 1.0);
         let bytes = camera_profiles::write(&parts);
         std::fs::write(dir.join("synthetic.dcp"), &bytes).expect("profile");
         camera_profiles::set_dirs(vec![dir.clone()]);
@@ -4519,7 +4523,8 @@ mod tests {
 
     #[test]
     fn a_resolved_lut_reaches_the_render_and_strength_zero_is_inactive() {
-        let dir = std::env::temp_dir().join(format!("lysarkiv-settings-lut-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("lysarkiv-settings-lut-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let source = dir.join("Invert.cube");

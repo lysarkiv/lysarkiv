@@ -305,7 +305,8 @@ mod tests {
         use image_domain::{
             CameraProfile, LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, ProfileRef,
         };
-        let parts = camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", 2.0);
+        let parts =
+            camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", 2.0);
         let profile: &'static CameraProfile =
             Box::leak(Box::new(CameraProfile::new(parts).expect("valid")));
         let stage = ProfileStage::bind(

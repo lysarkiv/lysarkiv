@@ -403,8 +403,10 @@ pub fn watch_folders(editor: &Rc<Editor>) -> Rc<slint::Timer> {
 pub fn synthetic_profiles_for_tests() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir =
-            std::env::temp_dir().join(format!("lysarkiv254-desktop-profiles-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "lysarkiv254-desktop-profiles-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).expect("profiles folder");
         for (name, file, strength) in [
             ("Lysarkiv Synthetic", "synthetic.dcp", 1.0),
@@ -483,7 +485,8 @@ mod tests {
             &ProfileAdjustments::named("Lysarkiv Synthetic"),
             Some("Other Camera")
         ));
-        let (chosen, _) = resolve(ProfileRequest::Named("Lysarkiv Synthetic Strong"), camera).unwrap();
+        let (chosen, _) =
+            resolve(ProfileRequest::Named("Lysarkiv Synthetic Strong"), camera).unwrap();
         assert_eq!(chosen.name, "Lysarkiv Synthetic Strong");
         assert_eq!(chosen.hash.len(), 64);
         let error = resolve(ProfileRequest::Named("Absent"), camera).unwrap_err();

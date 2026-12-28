@@ -355,7 +355,10 @@ fn accent_field_can_undo_after_committing_a_swatch_name() {
 }
 
 fn check_accent_field_undo(before: &str, original: &str, typed: &str, saved: &str) {
-    let dir = std::env::temp_dir().join(format!("lysarkiv-accent-undo-{saved}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "lysarkiv-accent-undo-{saved}-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let mut ui = Harness::start(&catalog);

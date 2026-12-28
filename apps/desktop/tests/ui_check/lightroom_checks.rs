@@ -306,8 +306,10 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
     use catalog_sqlite::{EditCatalog, PhotoId};
 
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
-    let workspace =
-        PathBuf::from("/tmp").join(format!("lysarkiv319-lightroom-develop-{}", std::process::id()));
+    let workspace = PathBuf::from("/tmp").join(format!(
+        "lysarkiv319-lightroom-develop-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let fixture = synthetic::create(&workspace.join("lightroom")).expect("fixture");

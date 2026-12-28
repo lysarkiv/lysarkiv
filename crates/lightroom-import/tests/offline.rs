@@ -584,8 +584,10 @@ fn the_first_scan_after_the_share_mounts_adopts_the_offline_photos() {
 
 #[test]
 fn an_images_develop_settings_read_through_the_preset_mapping() {
-    let folder =
-        std::env::temp_dir().join(format!("lysarkiv175-lightroom-develop-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!(
+        "lysarkiv175-lightroom-develop-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).expect("folder");
     let path = folder.join("Synthetic.lrcat");

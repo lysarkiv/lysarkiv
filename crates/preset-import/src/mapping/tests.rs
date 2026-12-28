@@ -393,8 +393,10 @@ fn a_curve_with_too_many_points_is_skipped_not_bent() {
 /// choice (#293); Lightroom's built-in legacy profiles are no DCP file.
 #[test]
 fn camera_profiles_are_carried_by_name() {
-    let dir =
-        std::env::temp_dir().join(format!("lysarkiv-preset-import-profiles-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "lysarkiv-preset-import-profiles-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).expect("dir");
     std::fs::write(
         dir.join("synthetic.dcp"),
@@ -416,7 +418,10 @@ fn camera_profiles_are_carried_by_name() {
     );
     assert_eq!(installed.preset.parts(), [Section::Profile]);
     let applied = installed.preset.apply_to(&Adjustments::default());
-    assert_eq!(applied.profile, ProfileAdjustments::named("Lysarkiv Synthetic"));
+    assert_eq!(
+        applied.profile,
+        ProfileAdjustments::named("Lysarkiv Synthetic")
+    );
     assert!(installed.missing_tools().is_empty());
 
     let absent = preset("CameraProfile = \"Synthetic Film - F\"");

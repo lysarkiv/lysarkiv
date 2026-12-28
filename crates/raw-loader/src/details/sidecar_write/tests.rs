@@ -370,7 +370,10 @@ fn another_apps_sidecar_is_merged_with_a_one_time_backup() {
     )
     .unwrap();
     assert!(first.written && !first.created);
-    assert_eq!(first.backup.as_deref(), Some("DSCF0003.xmp.lysarkiv-backup"));
+    assert_eq!(
+        first.backup.as_deref(),
+        Some("DSCF0003.xmp.lysarkiv-backup")
+    );
     assert_eq!(
         fs::read_to_string(dir.join("DSCF0003.xmp.lysarkiv-backup")).unwrap(),
         LIGHTROOM_SIDECAR
@@ -404,7 +407,11 @@ fn another_apps_sidecar_is_merged_with_a_one_time_backup() {
     );
     assert_eq!(
         names(&dir),
-        ["DSCF0003.RAF", "DSCF0003.xmp", "DSCF0003.xmp.lysarkiv-backup"]
+        [
+            "DSCF0003.RAF",
+            "DSCF0003.xmp",
+            "DSCF0003.xmp.lysarkiv-backup"
+        ]
     );
     // Backup files are not sidecars to the reader.
     assert_eq!(xmp_sidecar_stamps(&raw).len(), second.stamps.len());

@@ -109,7 +109,8 @@ fn preset_import_profile_review_uses_catalog_cameras_and_applies_choices() {
         NoteKind, install_later_for_tests, note, synthetic_profiles_for_tests,
     };
 
-    let workspace = std::env::temp_dir().join(format!("lysarkiv436-profiles-ui-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv436-profiles-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let catalog = workspace.join("catalog.sqlite3");
     let source = workspace.join("Uncovered/photo.dng");
@@ -349,7 +350,8 @@ fn preset_import_profile_review_uses_catalog_cameras_and_applies_choices() {
 
 #[test]
 fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
-    let workspace = std::env::temp_dir().join(format!("lysarkiv368-migrate-ui-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv368-migrate-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");
@@ -657,7 +659,8 @@ fn the_lightroom_review_lists_kinds_imports_the_ticked_ones_once() {
 
 #[test]
 fn settings_profiles_imports_lists_and_removes_with_a_note() {
-    let workspace = std::env::temp_dir().join(format!("lysarkiv368-profiles-ui-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv368-profiles-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");
@@ -736,7 +739,8 @@ fn settings_profiles_imports_lists_and_removes_with_a_note() {
 
 #[test]
 fn the_profile_section_explains_a_profile_that_is_not_here() {
-    let workspace = std::env::temp_dir().join(format!("lysarkiv368-note-ui-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv368-note-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");

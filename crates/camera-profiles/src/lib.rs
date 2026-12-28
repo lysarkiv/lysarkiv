@@ -227,8 +227,8 @@ mod tests {
 
     #[test]
     fn a_neutral_synthetic_profile_keeps_greys() {
-        let profile =
-            CameraProfile::new(synthetic_parts("Flat", "Lysarkiv Test Camera", 0.0)).expect("valid");
+        let profile = CameraProfile::new(synthetic_parts("Flat", "Lysarkiv Test Camera", 0.0))
+            .expect("valid");
         let leaked: &'static CameraProfile = Box::leak(Box::new(profile));
         let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let stage = image_domain::ProfileStage::bind(
@@ -251,11 +251,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lysarkiv254-library-{}", std::process::id()));
         let nested = dir.join("Camera A");
         std::fs::create_dir_all(&nested).expect("temp dir");
-        let standard = write(&synthetic_parts("Adobe Standard", "Lysarkiv Test Camera", 0.5));
+        let standard = write(&synthetic_parts(
+            "Adobe Standard",
+            "Lysarkiv Test Camera",
+            0.5,
+        ));
         std::fs::write(dir.join("standard.dcp"), &standard).expect("writes");
         std::fs::write(
             nested.join("look.dcp"),
-            write(&synthetic_parts("Lysarkiv Look", "Lysarkiv Test Camera", 1.0)),
+            write(&synthetic_parts(
+                "Lysarkiv Look",
+                "Lysarkiv Test Camera",
+                1.0,
+            )),
         )
         .expect("writes");
         std::fs::write(
@@ -317,7 +325,11 @@ mod tests {
         // while the index in use keeps answering.
         std::fs::write(
             nested.join("fresh.dcp"),
-            write(&synthetic_parts("Lysarkiv Fresh", "Lysarkiv Test Camera", 1.0)),
+            write(&synthetic_parts(
+                "Lysarkiv Fresh",
+                "Lysarkiv Test Camera",
+                1.0,
+            )),
         )
         .expect("writes");
         let before = settled();

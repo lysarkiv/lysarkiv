@@ -318,8 +318,12 @@ impl Cache {
 }
 
 fn cache_for(path: Option<PathBuf>) -> Result<Cache, Box<dyn Error>> {
-    if let Some(current) = path.or_else(|| lysarkiv_env::var_os(CACHE_VARIABLE).map(PathBuf::from)) {
-        return Ok(Cache { current, legacy: None });
+    if let Some(current) = path.or_else(|| lysarkiv_env::var_os(CACHE_VARIABLE).map(PathBuf::from))
+    {
+        return Ok(Cache {
+            current,
+            legacy: None,
+        });
     }
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     Ok(Cache::under(Path::new(&home)))

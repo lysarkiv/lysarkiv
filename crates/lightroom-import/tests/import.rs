@@ -544,7 +544,8 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
     };
     assert!(original.current && !copy.current);
     assert_eq!(copy.name, "Copy 1");
-    let connection = rusqlite::Connection::open(workspace.0.join("archive.sqlite3")).expect("catalog");
+    let connection =
+        rusqlite::Connection::open(workspace.0.join("archive.sqlite3")).expect("catalog");
     let members = |name| {
         let mut query = connection.prepare(
             "SELECT version_id FROM collection_photos WHERE collection_id = ?1 ORDER BY version_id",

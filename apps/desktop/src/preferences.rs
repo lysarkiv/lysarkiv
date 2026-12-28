@@ -1318,8 +1318,10 @@ mod tests {
     use super::*;
 
     fn workspace(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("lysarkiv-preferences-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "lysarkiv-preferences-{name}-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

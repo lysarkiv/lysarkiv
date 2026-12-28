@@ -764,7 +764,8 @@ mod tests {
         camera_profiles::set_dirs(vec![profiles.clone()]);
         let photo = PhotoId::from_catalog("a");
         let mut settings = DevelopSettings::default();
-        settings.adjustments.profile = develop_settings::ProfileAdjustments::named("Lysarkiv Synthetic");
+        settings.adjustments.profile =
+            develop_settings::ProfileAdjustments::named("Lysarkiv Synthetic");
         let metadata = PhotoMetadata {
             make: Some("Lysarkiv".into()),
             model: Some("Index Camera".into()),
@@ -784,7 +785,8 @@ mod tests {
             .expect("cached");
         assert!(store.contains_developed(&cached));
 
-        let parts = camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Index Camera", 1.0);
+        let parts =
+            camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Index Camera", 1.0);
         std::fs::write(
             profiles.join("synthetic.dcp"),
             camera_profiles::write(&parts),

@@ -269,7 +269,8 @@ fn settings_is_a_view_in_the_main_window_and_goes_back_to_where_you_were() {
 
 #[test]
 fn corrupt_app_preferences_fall_back_to_defaults_with_a_visible_warning() {
-    let dir = std::env::temp_dir().join(format!("lysarkiv-settings-corrupt-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("lysarkiv-settings-corrupt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     std::fs::write(catalog.with_extension("preferences"), "broken").unwrap();
@@ -299,7 +300,10 @@ fn corrupt_app_preferences_fall_back_to_defaults_with_a_visible_warning() {
 
 #[test]
 fn failed_migration_keeps_the_legacy_layout_and_failed_edits_do_not_apply() {
-    let dir = std::env::temp_dir().join(format!("lysarkiv-settings-write-error-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "lysarkiv-settings-write-error-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let legacy = "appearance=warm\nlaunch=import\n";
@@ -337,7 +341,10 @@ fn failed_migration_keeps_the_legacy_layout_and_failed_edits_do_not_apply() {
 
 #[test]
 fn preference_edits_preserve_unknown_keys_and_values() {
-    let dir = std::env::temp_dir().join(format!("lysarkiv-settings-future-keys-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "lysarkiv-settings-future-keys-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let path = catalog.with_extension("preferences");

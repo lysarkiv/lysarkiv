@@ -26,7 +26,8 @@ fn value(adjustments: &develop_settings::Adjustments, id: ControlId) -> f32 {
 fn presets_are_saved_applied_amended_and_managed_by_command() {
     require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
-    let workspace = std::env::temp_dir().join(format!("lysarkiv188-presets-ui-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv188-presets-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");
@@ -717,7 +718,8 @@ fn favourites_are_added_from_the_row_menus_and_follow_their_presets() {
     use slint::platform::{PointerEventButton, WindowEvent};
 
     let fixtures = three_fixtures();
-    let workspace = std::env::temp_dir().join(format!("lysarkiv439-favourites-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv439-favourites-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");
@@ -888,8 +890,10 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
 
     let fixtures =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/preset-import/tests/fixtures");
-    let workspace =
-        std::env::temp_dir().join(format!("lysarkiv175-preset-import-ui-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!(
+        "lysarkiv175-preset-import-ui-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");
@@ -1203,7 +1207,8 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
 fn the_amount_names_what_switches_at_any_amount() {
     require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
-    let workspace = std::env::temp_dir().join(format!("lysarkiv256-amount-note-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv256-amount-note-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");
@@ -1294,8 +1299,10 @@ fn a_large_preset_import_shows_progress_and_stops_on_cancel() {
     use crate::{CullState, PresetImportState};
 
     const COUNT: usize = 3_000;
-    let workspace =
-        std::env::temp_dir().join(format!("lysarkiv-preset-import-many-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!(
+        "lysarkiv-preset-import-many-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&workspace);
     let pack = workspace.join("Synthetic Many");
     std::fs::create_dir_all(&pack).expect("pack");
@@ -1446,8 +1453,10 @@ fn a_large_preset_import_shows_progress_and_stops_on_cancel() {
 fn imports_and_preset_changes_never_write_the_presets_at_once() {
     use std::sync::atomic::Ordering;
 
-    let workspace =
-        std::env::temp_dir().join(format!("lysarkiv-preset-import-crossing-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!(
+        "lysarkiv-preset-import-crossing-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&workspace);
     let templates = |dir: &Path, prefix: &str| {
         std::fs::create_dir_all(dir).expect("pack");

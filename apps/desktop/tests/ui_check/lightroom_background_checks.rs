@@ -600,7 +600,10 @@ fn imports(catalog: &Path) -> usize {
 #[test]
 fn lightroom_write_pause_refuses_direct_develop_callbacks_and_keeps_browsing() {
     require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
-    let dir = std::env::temp_dir().join(format!("lysarkiv-background-edit-ui-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "lysarkiv-background-edit-ui-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let source =

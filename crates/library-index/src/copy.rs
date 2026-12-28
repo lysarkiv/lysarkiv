@@ -1398,7 +1398,8 @@ mod tests {
             |number: u32| root.join(format!("{TEMP_PREFIX}4000000-{number}{RESERVE_SUFFIX}"));
         // A copy stopped between reserving and renaming: its empty file
         // holds the photo's name.
-        let mut note = File::create_new(root.join(".pwl-import-4000000-1.reserve")).expect("marker");
+        let mut note =
+            File::create_new(root.join(".pwl-import-4000000-1.reserve")).expect("marker");
         reserve(&mut note, "IMG_0001.CR3", &root.join("IMG_0001.CR3")).expect("reserved");
         drop(note);
         // Another's reservation was since replaced by a real photo.

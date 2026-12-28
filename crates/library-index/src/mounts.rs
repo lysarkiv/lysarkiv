@@ -736,7 +736,10 @@ mod tests {
 
     fn key(name: &str) -> MountKey {
         MountKey {
-            path: PathBuf::from(format!("/Volumes/lysarkiv308-{name}-{}", std::process::id())),
+            path: PathBuf::from(format!(
+                "/Volumes/lysarkiv308-{name}-{}",
+                std::process::id()
+            )),
             fsid: 7,
         }
     }

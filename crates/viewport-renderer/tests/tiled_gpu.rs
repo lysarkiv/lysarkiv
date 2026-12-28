@@ -615,7 +615,8 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
 /// 3 for one 3D sRGB-encoded HueSatMap whose value scales differ from 1)
 /// vary which steps it has.
 fn synthetic_stage(strength: f32, tone_curve: bool, maps: usize) -> ProfileStage {
-    let mut parts = camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", strength);
+    let mut parts =
+        camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", strength);
     if !tone_curve {
         parts.tone_curve = None;
     }

@@ -764,8 +764,10 @@ fn an_edit_made_offline_makes_the_preview_stale_until_the_share_is_back() {
 #[test]
 fn a_profile_installed_later_makes_the_developed_preview_out_of_date() {
     require_raw_fixtures!(FIXTURES);
-    let profiles =
-        std::env::temp_dir().join(format!("lysarkiv254-offline-profiles-{}", std::process::id()));
+    let profiles = std::env::temp_dir().join(format!(
+        "lysarkiv254-offline-profiles-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&profiles);
     fs::create_dir_all(&profiles).unwrap();
     camera_profiles::set_dirs(vec![profiles.clone()]);

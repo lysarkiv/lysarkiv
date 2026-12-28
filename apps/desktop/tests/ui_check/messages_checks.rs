@@ -26,7 +26,8 @@ fn messages(library: &LibraryController) -> Vec<Value> {
 fn an_unreadable_folder_is_a_message_and_a_package_is_skipped() {
     require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
-    let workspace = std::env::temp_dir().join(format!("lysarkiv411-messages-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv411-messages-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let trip = workspace.join("Trip");
     let locked = trip.join("Locked");

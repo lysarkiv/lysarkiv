@@ -213,7 +213,8 @@ fn imported(
     synthetic::LargeOfflineFixture,
     PathBuf,
 ) {
-    let workspace = PathBuf::from("/tmp").join(format!("lysarkiv518-{name}-{}", std::process::id()));
+    let workspace =
+        PathBuf::from("/tmp").join(format!("lysarkiv518-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let fixture =

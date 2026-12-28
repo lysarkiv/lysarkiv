@@ -550,7 +550,8 @@ fn the_compare_companion_binds_a_profile_installed_while_it_shows() {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("lysarkiv254-pool-profiles-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("lysarkiv254-pool-profiles-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).expect("profiles folder");
     camera_profiles::set_dirs(vec![dir.clone()]);

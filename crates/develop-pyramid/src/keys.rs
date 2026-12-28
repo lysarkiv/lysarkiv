@@ -1254,7 +1254,8 @@ mod tests {
         // pixel its ranges read (`viewport_renderer::reference`'s
         // `range_masks_read_the_pixel_before_the_camera_profile`), so it
         // leaves the stage and the scene its ranges read as they are.
-        let parts = camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", 1.0);
+        let parts =
+            camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", 1.0);
         let profile: &'static image_domain::CameraProfile = Box::leak(Box::new(
             image_domain::CameraProfile::new(parts).expect("valid"),
         ));

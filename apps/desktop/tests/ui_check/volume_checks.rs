@@ -78,7 +78,8 @@ fn reported(
 fn offline_greys_without_a_write_missing_is_missing_and_the_question_is_asked() {
     require_raw_fixtures!(ORIGINALS);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
-    let workspace = std::env::temp_dir().join(format!("lysarkiv227-volumes-ui-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv227-volumes-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let folder = workspace.join("photos");
     std::fs::create_dir_all(&folder).expect("workspace");

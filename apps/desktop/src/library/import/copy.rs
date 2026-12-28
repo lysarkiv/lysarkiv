@@ -815,7 +815,8 @@ mod tests {
 
     #[test]
     fn the_folders_written_in_are_flushed_up_to_the_destinations_own() {
-        let root = std::env::temp_dir().join(format!("lysarkiv-import-sync-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("lysarkiv-import-sync-{}", std::process::id()));
         let destination = root.join("Pictures");
         let day = destination.join("2026/2026-12-12");
         std::fs::create_dir_all(&day).expect("folders");
