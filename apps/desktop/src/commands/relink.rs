@@ -132,7 +132,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
                 (
                     match photos.len() {
                         1 => first
-                            .map(|photo| photo.file_name.clone())
+                            .map(|photo| photo.file_name().to_owned())
                             .unwrap_or_default(),
                         count => format!("{count} photos"),
                     },

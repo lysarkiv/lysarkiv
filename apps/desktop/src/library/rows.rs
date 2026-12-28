@@ -11,7 +11,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use catalog_sqlite::{
@@ -48,8 +48,9 @@ pub struct Row {
     pub id: PhotoId,
     pub path: PathBuf,
     pub volume: VolumeId,
-    pub file_name: String,
-    pub format: String,
+    /// The file name and format when the catalog's differ from what the
+    /// path says, which is rare: both come from the path otherwise (#520).
+    names: Option<Box<Names>>,
     pub availability: Availability,
     pub missing_when_scanned: bool,
     pub index_state: IndexState,
@@ -80,8 +81,7 @@ impl Row {
                 id: photo.id.clone(),
                 path: photo.path.clone(),
                 volume: photo.volume,
-                file_name: photo.file_name.clone(),
-                format: photo.format.clone(),
+                names: Names::of(&photo.path, &photo.file_name, &photo.format),
                 availability: photo.availability,
                 missing_when_scanned: photo.missing_when_scanned,
                 index_state: photo.index_state,
@@ -117,11 +117,10 @@ impl Row {
             preview: _,
         } = photo;
         Self {
+            names: Names::of(&path, &file_name, &format),
             id,
             path,
             volume,
-            file_name,
-            format,
             availability,
             missing_when_scanned,
             index_state,
@@ -133,6 +132,23 @@ impl Row {
             version_count,
             buckets,
             details: None,
+        }
+    }
+
+    /// The photo's file name, as the catalog has it.
+    pub fn file_name(&self) -> &str {
+        match &self.names {
+            Some(names) => &names.file_name,
+            None => path_name(&self.path),
+        }
+    }
+
+    /// The photo's format (its lower-case extension), as the catalog has
+    /// it.
+    pub fn format(&self) -> Cow<'_, str> {
+        match &self.names {
+            Some(names) => Cow::Borrowed(&names.format),
+            None => Cow::Owned(path_format(&self.path).to_ascii_lowercase()),
         }
     }
 
@@ -213,8 +229,8 @@ impl Row {
         photo.id.clone_from(&self.id);
         photo.path.clone_from(&self.path);
         photo.volume = self.volume;
-        photo.file_name.clone_from(&self.file_name);
-        photo.format.clone_from(&self.format);
+        photo.file_name = self.file_name().to_owned();
+        photo.format = self.format().into_owned();
         photo.availability = self.availability;
         photo.missing_when_scanned = self.missing_when_scanned;
         photo.index_state = self.index_state;
@@ -243,8 +259,8 @@ impl Row {
         photo.id == self.id
             && photo.path == self.path
             && photo.volume == self.volume
-            && photo.file_name == self.file_name
-            && photo.format == self.format
+            && photo.file_name == self.file_name()
+            && photo.format == self.format()
             && photo.availability == self.availability
             && photo.missing_when_scanned == self.missing_when_scanned
             && photo.index_state == self.index_state
@@ -267,7 +283,7 @@ impl RowFacts for Row {
     }
 
     fn file_name(&self) -> &str {
-        &self.file_name
+        Row::file_name(self)
     }
 
     fn availability(&self) -> Availability {
@@ -293,6 +309,43 @@ impl RowFacts for Row {
     fn effective_descriptive(&self) -> Option<&Descriptive> {
         self.descriptive.as_deref()
     }
+}
+
+/// A photo's file name and format, kept apart only when they are not what
+/// its path says.
+#[derive(Clone, Debug)]
+struct Names {
+    file_name: String,
+    format: String,
+}
+
+impl Names {
+    fn of(path: &Path, file_name: &str, format: &str) -> Option<Box<Self>> {
+        let extension = path_format(path);
+        let derived = file_name == path_name(path)
+            && format.eq_ignore_ascii_case(extension)
+            && !format.bytes().any(|byte| byte.is_ascii_uppercase());
+        (!derived).then(|| {
+            Box::new(Self {
+                file_name: file_name.to_owned(),
+                format: format.to_owned(),
+            })
+        })
+    }
+}
+
+/// The file name the catalog writes for `path`.
+fn path_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+}
+
+/// The extension the catalog writes, lower-cased, as `path`'s format.
+fn path_format(path: &Path) -> &str {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
 }
 
 fn effective_of(record: Option<&DescriptiveRecord>) -> Option<Arc<Descriptive>> {
@@ -757,5 +810,23 @@ mod tests {
         assert_eq!(record.effective().title.as_deref(), Some("Bridge"));
         assert_eq!(record.effective().keywords, ["Tram"]);
         assert!(row.agrees(row.details().expect("details")));
+    }
+
+    #[test]
+    fn a_rows_file_name_and_format_are_the_catalogs() {
+        let row = Row::new(photo(), false, Default::default());
+        assert!(row.names.is_none());
+        assert_eq!(row.file_name(), "IMG_1.RAF");
+        assert_eq!(row.format(), "raf");
+        // A catalog row whose name is not its path's, kept as it is.
+        let odd = LibraryPhoto {
+            file_name: "other.raf".into(),
+            format: "RAF".into(),
+            ..photo()
+        };
+        let row = Row::new(odd.clone(), false, Default::default());
+        assert_eq!(row.file_name(), "other.raf");
+        assert_eq!(row.format(), "RAF");
+        assert_eq!(row.photo(None).file_name, odd.file_name);
     }
 }

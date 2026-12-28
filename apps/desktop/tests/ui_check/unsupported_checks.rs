@@ -47,7 +47,7 @@ fn id_of(library: &RefCell<LibraryController>, name: &str) -> PhotoId {
         .borrow()
         .photos()
         .iter()
-        .find(|photo| photo.file_name == name)
+        .find(|photo| photo.file_name() == name)
         .map(|photo| photo.id.clone())
         .unwrap_or_else(|| panic!("no {name}"))
 }

@@ -246,7 +246,7 @@ fn offline_greys_without_a_write_missing_is_missing_and_the_question_is_asked() 
         .borrow()
         .photos()
         .into_iter()
-        .find(|photo| photo.file_name == ORIGINALS[1])
+        .find(|photo| photo.file_name() == ORIGINALS[1])
         .cloned()
         .expect("still listed");
     assert_eq!(gone.availability, Availability::Missing);

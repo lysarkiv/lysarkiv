@@ -41,7 +41,7 @@ fn names(library: &RefCell<LibraryController>) -> Vec<String> {
         .borrow()
         .photos()
         .iter()
-        .map(|photo| photo.file_name.clone())
+        .map(|photo| photo.file_name().to_owned())
         .collect()
 }
 
@@ -50,7 +50,7 @@ fn id_of(library: &RefCell<LibraryController>, name: &str) -> PhotoId {
         .borrow()
         .photos()
         .iter()
-        .find(|photo| photo.file_name == name)
+        .find(|photo| photo.file_name() == name)
         .unwrap_or_else(|| panic!("no {name}"))
         .id
         .clone()

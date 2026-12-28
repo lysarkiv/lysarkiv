@@ -1314,7 +1314,7 @@ impl LibraryController {
                 json!({
                     "index": index,
                     "id": id.as_str(),
-                    "name": photo.map(|photo| photo.file_name.as_str()),
+                    "name": photo.map(|photo| photo.file_name()),
                     "active": index == survey.current,
                     "selected": self.selection.contains(id),
                     "in_target": self.in_target(id),
@@ -1333,7 +1333,7 @@ impl LibraryController {
             "active": survey.current,
             "active_name": self
                 .survey_active()
-                .and_then(|id| self.row_of.get(&id).map(|&row| self.rows[row].file_name.clone())),
+                .and_then(|id| self.row_of.get(&id).map(|&row| self.rows[row].file_name().to_owned())),
             "columns": survey.arrangement.columns,
             "rows": survey.arrangement.rows,
             "stage": { "width": survey.viewport.0, "height": survey.viewport.1 },

@@ -289,7 +289,7 @@ pub(super) fn the_loupe_culls_and_steps_in_the_grids_order() {
         .borrow()
         .photos()
         .iter()
-        .map(|photo| photo.file_name.clone())
+        .map(|photo| photo.file_name().to_owned())
         .collect();
     let name = |index: usize| names[index].clone();
     let info_photo = |ui: &Harness| ui.app.global::<InfoState>().get_photo().to_string();

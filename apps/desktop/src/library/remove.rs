@@ -676,7 +676,7 @@ impl LibraryController {
         let names: Vec<&str> = photos
             .iter()
             .take(NAMES_SHOWN)
-            .filter_map(|id| self.row(id).map(|photo| photo.file_name.as_str()))
+            .filter_map(|id| self.row(id).map(|photo| photo.file_name()))
             .collect();
         let more = photos.len().saturating_sub(names.len());
         match more {

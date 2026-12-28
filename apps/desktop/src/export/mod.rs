@@ -1380,7 +1380,7 @@ pub fn jobs(
             }),
             None => left_out.other.push(format!(
                 "{}: its develop settings cannot be read",
-                photo.file_name
+                photo.file_name()
             )),
         }
     }

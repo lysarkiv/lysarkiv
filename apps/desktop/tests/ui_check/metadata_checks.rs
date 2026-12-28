@@ -283,7 +283,7 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
         assert_eq!(browser.get_height(), height);
         assert!(column(&ui, "size").collapsed);
         assert_eq!(library.borrow().shown_count(), 1);
-        assert_eq!(library.borrow().photos()[0].file_name, "trip-c.nef");
+        assert_eq!(library.borrow().photos()[0].file_name(), "trip-c.nef");
         assert!(
             column(&ui, "focal_length")
                 .rows
@@ -313,7 +313,7 @@ fn metadata_browser_counts_the_current_source_and_restores_its_filter() {
         assert_eq!(library.borrow().shown_count(), 4);
         browser.invoke_pick("lens".into(), "".into(), false, false);
         assert_eq!(library.borrow().shown_count(), 1);
-        assert_eq!(library.borrow().photos()[0].file_name, "trip-b.jpg");
+        assert_eq!(library.borrow().photos()[0].file_name(), "trip-b.jpg");
         library.borrow_mut().shutdown();
     })
     .join()
@@ -549,7 +549,7 @@ pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_search
             .borrow()
             .photos()
             .into_iter()
-            .find(|photo| photo.file_name.contains(name))
+            .find(|photo| photo.file_name().contains(name))
             .cloned()
             .expect("photo")
     };

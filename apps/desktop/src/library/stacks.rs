@@ -581,9 +581,9 @@ impl LibraryController {
     pub(super) fn cell_name(photo: &super::Row, stack: &CellStack) -> String {
         match &stack.version {
             Some(version) if stack.open || !version.current => {
-                format!("{}: {}", version.name, photo.file_name)
+                format!("{}: {}", version.name, photo.file_name())
             }
-            _ => photo.file_name.to_string(),
+            _ => photo.file_name().to_owned(),
         }
     }
 
@@ -611,7 +611,7 @@ impl LibraryController {
             .ok_or_else(|| format!("no photo at index {index}"))?
             .clone();
         if self.stack_size(&photo) < 2 {
-            return Err(format!("{} has no other versions here", photo.file_name));
+            return Err(format!("{} has no other versions here", photo.file_name()));
         }
         let id = photo.id.clone();
         let shown = self.stacks.cells.get(index).cloned().flatten();
@@ -635,7 +635,7 @@ impl LibraryController {
                 self.stacks.anchor = None;
             }
             self.refilter();
-            format!("Closed the stack of {}", photo.file_name)
+            format!("Closed the stack of {}", photo.file_name())
         } else {
             self.stacks.open.insert(id.clone());
             self.refilter();
@@ -657,7 +657,10 @@ impl LibraryController {
                 }
             }
             let size = self.stack_size(&photo);
-            format!("Opened the stack of {} ({size} versions)", photo.file_name)
+            format!(
+                "Opened the stack of {} ({size} versions)",
+                photo.file_name()
+            )
         };
         self.set_scroll(self.scroll);
         self.reveal_selection();
@@ -765,7 +768,7 @@ impl LibraryController {
                 Some(serde_json::json!({
                     "index": index,
                     "photo": photo.id.as_str(),
-                    "file": photo.file_name,
+                    "file": photo.file_name(),
                     "badge": stack.badge,
                     "open": stack.open,
                     "version": stack.version.as_ref().map(|version| version.id.as_str()),

@@ -236,7 +236,7 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
             .borrow()
             .photos()
             .iter()
-            .position(|photo| photo.file_name == name)
+            .position(|photo| photo.file_name() == name)
             .unwrap_or_else(|| panic!("no {name}"));
         library.borrow_mut().select_index(index);
     };
