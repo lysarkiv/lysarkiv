@@ -9,6 +9,8 @@ use catalog_sqlite::{
     UNLIMITED_PREVIEW_BUDGET, VolumeId,
 };
 
+use slint::ComponentHandle;
+
 use super::library::{Context, always};
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::library::Place;
@@ -36,6 +38,64 @@ pub(super) fn register(registry: &Registry, context: &Context) {
         .menu("Archive"),
         context.when(always),
         context.run(|_, library, _, _| library.borrow_mut().show_offline_previews()),
+    );
+
+    // Render Previews for This Folder (#526).
+    registry.register(
+        CommandSpec::new(
+            "library.previews.render_folder",
+            "Render Previews for This Folder",
+            "Makes the missing and stale saved previews of every photo in a folder (`folder`, \
+             a path; the source's without it, with its subfolders when Include Subfolders is \
+             on), whatever the drive's policy, in the background. Each is the photo's look \
+             with its edits, at the screen's size. A bar along the bottom of the window shows \
+             how far it is, with Stop.",
+        )
+        .menu("Archive")
+        .param(ParamSpec::optional(
+            "folder",
+            ParamKind::Text,
+            "The folder's path.",
+        ))
+        .param(ParamSpec::optional(
+            "subfolders",
+            ParamKind::Bool,
+            "With `folder`: its subfolders' photos too.",
+        )),
+        context.when(|app| app.global::<crate::LibraryState>().get_place_source()),
+        context.run(|_, library, _, params| {
+            let folder = params.text("folder").map(Path::new);
+            let subfolders = params.bool("subfolders").unwrap_or(false);
+            library
+                .borrow_mut()
+                .render_folder_previews(folder.map(|folder| (folder, subfolders)))
+        }),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.previews.render_stop",
+            "Stop Rendering Previews",
+            "Stops Render Previews for This Folder. The previews it made stay.",
+        ),
+        context.when(|app| {
+            app.global::<crate::OfflinePreviewsState>()
+                .get_render_running()
+        }),
+        context.run(|_, library, _, _| library.borrow_mut().stop_folder_previews()),
+    );
+
+    registry.register(
+        CommandSpec::new(
+            "library.previews.render_dismiss",
+            "Dismiss",
+            "Hides the bar of Render Previews for This Folder once it has ended.",
+        ),
+        context.when(|app| {
+            let state = app.global::<crate::OfflinePreviewsState>();
+            state.get_render_visible() && !state.get_render_running()
+        }),
+        context.run(|_, library, _, _| library.borrow_mut().dismiss_folder_previews()),
     );
 
     registry.register(

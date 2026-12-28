@@ -120,7 +120,10 @@ each external disk or share keeps to show its photos while it is away:
 None (thumbnails only), As viewed,
 Selected (picked, rated, recent or collected photos) or All, each with
 its cost in disk and time, plus the budget for viewed previews and Free
-Space Now. Right-click a folder for Available Offline or Not Offline, or a
+Space Now. Archive > Render Previews for This Folder makes the missing and
+stale previews of the folder's photos in the background, with a bar along
+the bottom of the window that shows how far it is and has Stop.
+Right-click a folder for Available Offline or Not Offline, or a
 collection for Available Offline. Away, photos open read-only in the
 Loupe, Compare, Survey and Develop from their offline preview (a chip
 says when only a Lightroom preview or the thumbnail is kept; the grid

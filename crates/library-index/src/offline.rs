@@ -30,6 +30,13 @@
 //!   for the budget's eviction order. An edited photo's preview is rendered
 //!   from the file instead (decision 16), as is the embedded one of a photo
 //!   on this Mac shown before its stand-in was handed over (#441).
+//! - **Render Previews for This Folder** (#526). [`OfflinePreviews::render_folder`]
+//!   makes the missing and stale previews of every photo in one folder, on
+//!   the same thread, ahead of the policy's work. See [`folder`].
+
+mod folder;
+
+pub use folder::{FolderRender, FolderRenderState};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -400,6 +407,8 @@ pub struct OfflineStatus {
     pub moved_thumbnails: u64,
     /// Passes completed.
     pub passes: u64,
+    /// Render Previews for This Folder, running or last run (#526).
+    pub folder: Option<FolderRender>,
 }
 
 impl OfflineStatus {
@@ -474,6 +483,9 @@ struct Requests {
     /// Photos edited lately (#526): stale at once, made again once their
     /// edits stop for [`EDIT_QUIET`].
     edited: Vec<Edited>,
+    /// Render Previews for This Folder, asked for and not started yet: the
+    /// folder, and whether its subfolders count.
+    folder: Option<(PathBuf, bool)>,
 }
 
 struct Edited {
@@ -512,6 +524,13 @@ struct Shared {
     cancel: AtomicBool,
     long_edge: AtomicU32,
     develop: Mutex<DevelopSource>,
+    /// Stops the folder's render under way: set by a stop, a new folder or
+    /// quitting.
+    folder_cancel: AtomicBool,
+    /// A folder's previews are being made.
+    folder_busy: AtomicBool,
+    /// The folder's progress, as [`OfflineStatus::folder`] shows it.
+    folder: Mutex<Option<FolderRender>>,
 }
 
 impl Shared {
@@ -561,6 +580,9 @@ impl OfflinePreviews {
             cancel: AtomicBool::new(false),
             long_edge: AtomicU32::new(config.long_edge),
             develop: Mutex::new(DevelopSource::default()),
+            folder_cancel: AtomicBool::new(false),
+            folder_busy: AtomicBool::new(false),
+            folder: Mutex::new(None),
         });
         let store = config.store.clone();
         let catalog_path = config.catalog_path.clone();
@@ -735,11 +757,14 @@ impl OfflinePreviews {
     }
 
     pub fn status(&self) -> OfflineStatus {
-        self.shared
+        let mut status = self
+            .shared
             .status
             .lock()
             .map(|status| status.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        status.folder = self.folder_render();
+        status
     }
 
     /// Whether the last request has been fully handled.
@@ -753,6 +778,8 @@ impl OfflinePreviews {
             && !requests.handling
             && !requests.free_now
             && !requests.clear
+            && requests.folder.is_none()
+            && !self.shared.folder_busy.load(Ordering::Acquire)
             && self.shared.settled.load(Ordering::Acquire) == requests.generation
     }
 
@@ -929,6 +956,7 @@ impl OfflinePreviews {
     /// Shared, so it takes `&self`; the thread is handed over once.
     pub fn stop_threads(&self) -> Vec<JoinHandle<()>> {
         self.shared.cancel.store(true, Ordering::Release);
+        self.shared.folder_cancel.store(true, Ordering::Release);
         self.request(|requests| requests.stop = true);
         self.thread
             .lock()
@@ -994,6 +1022,8 @@ struct Pass {
     /// key and size (#526): one smaller only because its photo is, is not
     /// made again on every view.
     made_at: HashSet<(String, u32)>,
+    /// A render for Render Previews for This Folder: its stop cancels it.
+    for_folder: bool,
 }
 
 impl Pass {
@@ -1005,6 +1035,7 @@ impl Pass {
             totals: OfflineStatus::default(),
             last_status: Instant::now(),
             made_at: HashSet::new(),
+            for_folder: false,
         }
     }
 
@@ -1036,6 +1067,7 @@ impl Pass {
                         .min();
                     if !requests.shown.is_empty()
                         || !requests.discard.is_empty()
+                        || requests.folder.is_some()
                         || edits.is_some_and(|left| left.is_zero())
                         || (replan && (quiet.is_zero() || requests.free_now))
                     {
@@ -1075,6 +1107,13 @@ impl Pass {
                         continue;
                     }
                 }
+            }
+            // A folder the user asked for goes before the policy's work.
+            if self.folder_asked() {
+                if let Err(Interrupt::Stop) = self.render_folder(generation) {
+                    return;
+                }
+                continue;
             }
             if !replan {
                 // Only shown photos: no need to plan every volume.
@@ -1161,7 +1200,7 @@ impl Pass {
     /// Handles what the UI asked for meanwhile; `Err` when the pass must
     /// stop or plan again.
     fn checkpoint(&mut self, generation: u64) -> Result<(), Interrupt> {
-        let (shown, discard, stop, current) = {
+        let (shown, discard, stop, current, folder) = {
             let Ok(mut requests) = self.shared.requests.lock() else {
                 return Err(Interrupt::Stop);
             };
@@ -1190,6 +1229,7 @@ impl Pass {
                 std::mem::take(&mut requests.discard),
                 requests.stop,
                 requests.generation,
+                requests.folder.is_some(),
             )
         };
         let (shown, edited) = shown;
@@ -1214,7 +1254,9 @@ impl Pass {
         if let Ok(mut requests) = self.shared.requests.lock() {
             requests.handling = false;
         }
-        if current != generation {
+        // A folder asked for stops the policy's work, which plans again
+        // after it.
+        if current != generation || folder {
             return Err(Interrupt::Replan);
         }
         Ok(())
@@ -1468,9 +1510,14 @@ impl Pass {
                 settings,
                 render_key,
             } => {
+                let cancel = if self.for_folder {
+                    &self.shared.folder_cancel
+                } else {
+                    &self.shared.cancel
+                };
                 let control = RenderControl {
                     workers: NonZeroUsize::new(2),
-                    cancel: Some(&self.shared.cancel),
+                    cancel: Some(cancel),
                     worker_start: Some(set_utility_priority),
                 };
                 let source = decoded.map_or(DevelopedSource::File(path), DevelopedSource::Decoded);

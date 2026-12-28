@@ -29,6 +29,7 @@ mod developed;
 mod filmstrip;
 pub mod filter;
 mod folder_load;
+mod folder_previews;
 mod folders;
 pub mod grid;
 mod import;
@@ -996,6 +997,7 @@ impl LibraryController {
         changed |= self.drain_sidecars();
         changed |= self.refresh_folders_if_due();
         changed |= self.poll_preview_flags();
+        self.publish_folder_render();
         changed |= std::mem::take(&mut self.folders.dirty);
         changed |= self.drain_relink();
         changed |= self.drain_import();

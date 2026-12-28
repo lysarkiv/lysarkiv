@@ -83,6 +83,7 @@ mod film_browser_checks;
 mod film_checks;
 mod flag_toggle_checks;
 mod folder_checks;
+mod folder_preview_checks;
 mod folder_sync_checks;
 mod generated_ui_checks;
 mod grid_return_checks;

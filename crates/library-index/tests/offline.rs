@@ -20,9 +20,9 @@ use catalog_sqlite::{
 };
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
 use library_index::{
-    IndexConfig, IndexEvent, IndexService, MonitorOptions, Mount, MountSource, OfflineConfig,
-    OfflinePreviews, PREVIEW_LONG_EDGE, PassActivity, Reach, RefreshReason, ThumbnailStore,
-    VolumeEvent, VolumeMonitor, identity_from_mount, probe_directory,
+    FolderRenderState, IndexConfig, IndexEvent, IndexService, MonitorOptions, Mount, MountSource,
+    OfflineConfig, OfflinePreviews, PREVIEW_LONG_EDGE, PassActivity, Reach, RefreshReason,
+    ThumbnailStore, VolumeEvent, VolumeMonitor, identity_from_mount, probe_directory,
 };
 
 const FIXTURES: [&str; 3] = [
@@ -1089,4 +1089,113 @@ fn a_photo_without_an_embedded_preview_keeps_its_last_thumbnail_while_away() {
         .offline_thumbnail(&photo.path)
         .expect("the new one stands in");
     assert_eq!(entry.cache_key, new);
+}
+
+/// Render Previews for This Folder (#526): makes each photo's developed
+/// look at the screen's size, whatever the drive's policy, skips photos
+/// whose preview is current, and makes stale ones again.
+#[test]
+fn render_previews_for_a_folder_makes_missing_and_stale_ones() {
+    require_raw_fixtures!(FIXTURES);
+    let setup = Setup::new("render-folder");
+    let previews = setup.previews(plenty);
+    previews.set_long_edge(1024);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 0, "as viewed: none made yet");
+    let folder = setup.share.join("2024");
+    save_exposure(&setup, &setup.photos[0], 0.5);
+
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!(render.state, FolderRenderState::Finished, "{render:?}");
+    assert_eq!((render.photos, render.total), (3, 3));
+    assert_eq!((render.done, render.made, render.failed), (3, 3, 0));
+    let library = setup.library();
+    for photo in &setup.photos {
+        let stored = library.stored_preview(&photo.id).unwrap().expect("made");
+        assert_eq!(stored.entry.origin, PreviewOrigin::Developed);
+        assert_eq!(stored.entry.width.max(stored.entry.height), 1024);
+        assert!(!stored.stale);
+        assert!(previews.stored_view(&photo.path).expect("view").current);
+    }
+    assert_eq!(setup.preview_files(), 3);
+    settle(&previews);
+    assert_eq!(setup.preview_files(), 3, "kept within the budget");
+
+    // Again: every preview is current, nothing to make.
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!(render.state, FolderRenderState::Finished);
+    assert_eq!((render.photos, render.total, render.made), (3, 0, 0));
+
+    // An edit makes one out of date (the pass has not planned since):
+    // only that one is made again.
+    let photo = &setup.photos[1];
+    let before = library.stored_preview(&photo.id).unwrap().expect("kept");
+    save_exposure(&setup, photo, -0.5);
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!((render.total, render.made), (1, 1), "{render:?}");
+    let after = library.stored_preview(&photo.id).unwrap().expect("made");
+    assert!(!after.stale);
+    assert_ne!(after.entry.cache_key, before.entry.cache_key);
+
+    previews.dismiss_folder_render();
+    assert_eq!(previews.status().folder, None);
+}
+
+/// Render Previews for This Folder stops when asked, keeps what it made,
+/// and goes on from there when asked again. A drive that is not connected
+/// ends it with a message.
+#[test]
+fn render_previews_for_a_folder_can_be_stopped() {
+    require_raw_fixtures!(FIXTURES);
+    let setup = Setup::new("render-folder-stop");
+    let previews = setup.previews(plenty);
+    previews.set_long_edge(1024);
+    settle(&previews);
+    let folder = setup.share.join("2024");
+
+    previews.render_folder(&folder, false);
+    let deadline = std::time::Instant::now() + SETTLE;
+    while previews
+        .folder_render()
+        .is_none_or(|render| render.made == 0)
+    {
+        assert!(std::time::Instant::now() < deadline, "the first preview");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    previews.stop_folder_render();
+    assert!(previews.wait_settled(SETTLE));
+    let render = previews.status().folder.expect("progress");
+    assert_eq!(render.state, FolderRenderState::Stopped, "{render:?}");
+    assert!(render.made < 3, "{render:?}");
+    assert_eq!(
+        setup.preview_files() as u64,
+        render.made,
+        "what it made stays"
+    );
+
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let rest = previews.status().folder.expect("progress");
+    assert_eq!(rest.state, FolderRenderState::Finished);
+    assert_eq!((rest.total, rest.made), (3 - render.made, 3 - render.made));
+    assert_eq!(setup.preview_files(), 3);
+
+    setup.unplug();
+    previews.render_folder(&folder, false);
+    assert!(previews.wait_settled(SETTLE));
+    let away = previews.status().folder.expect("progress");
+    assert_eq!(away.state, FolderRenderState::Ended);
+    assert!(
+        away.message
+            .as_deref()
+            .is_some_and(|message| message.ends_with("is not connected.")),
+        "{away:?}"
+    );
+    setup.plug_back();
 }

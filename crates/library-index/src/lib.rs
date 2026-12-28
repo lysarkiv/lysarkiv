@@ -66,9 +66,9 @@ pub use mounts::{
 };
 pub use offline::{
     DevelopedLook, ESTIMATED_EMBEDDED_READ, ESTIMATED_PREVIEW_BYTES, ESTIMATED_RAW_READ,
-    FREE_SPACE_FLOOR, LocalPreviewStatus, OfflineConfig, OfflinePreviews, OfflineStatus,
-    PassActivity, PolicyCost, StoredView, VolumePreviewStatus, WantedPreview, free_bytes,
-    preview_long_edge,
+    FREE_SPACE_FLOOR, FolderRender, FolderRenderState, LocalPreviewStatus, OfflineConfig,
+    OfflinePreviews, OfflineStatus, PassActivity, PolicyCost, StoredView, VolumePreviewStatus,
+    WantedPreview, free_bytes, preview_long_edge,
 };
 pub use rebuild::{RebuildOutcome, Rebuilt, ThumbnailRebuilder, ThumbnailRequest};
 pub use relink::{

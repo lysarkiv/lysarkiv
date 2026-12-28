@@ -76,6 +76,24 @@ on).
   (`StandinRequest::stored_only`) and shows it, when current, in place
   of the developed thumbnail; a change of edits drops it from the
   stand-ins (`Standins::forget_developed`).
+- **Render Previews for This Folder (#526).** `render_folder(folder,
+  subfolders)` (`library.previews.render_folder`, Archive menu; the
+  source's folder, with its subfolders when Include Subfolders is on, or a
+  whole volume) makes the developed look of every photo in the folder
+  whose saved preview doesn't show it yet: missing ones, camera previews,
+  stale or out of date ones. It ignores the drive's policy (the user asked
+  for them); they are kept like viewed ones, within the budget, unless
+  the policy pins them. It runs on the pass's thread, one photo at a time
+  and ahead of the policy's work, handling shown and edited photos
+  between two photos; a photo Develop is reading waits until the end so
+  its RAW is read once. `stop_folder_render` cancels the render under way
+  (`folder_cancel`) and keeps what was made. It also ends when the drive
+  is not connected, five photos in a row can't be read, the disk is
+  nearly full (`FREE_SPACE_FLOOR`), or unpinned previews fill the budget.
+  `folder_render()` (and `OfflineStatus::folder`) has its progress; the
+  desktop shows it in a bar along the bottom of the window
+  (`PreviewRenderStatus`, Stop, then Dismiss) and in `ui.inspect`'s
+  `library.folder_render`. A new pass plans when it ends.
 - **Eviction.** Unpinned previews (viewed, or no longer qualifying) share
   the budget, least recently shown first; previews of an offline volume
   are never evicted, pinned or not. `free_space_now` (Free Space Now)

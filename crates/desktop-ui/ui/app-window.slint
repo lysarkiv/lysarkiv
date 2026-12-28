@@ -49,7 +49,7 @@ import { VersionsDialog, VersionsState } from "versions.slint";
 export { VersionsState }
 export { DropdownItem } from "dropdown.slint";
 export { ImportProfileRow } from "import-profiles.slint";
-import { OfflineChip, OfflineChoice, OfflineFill, OfflineNotice, OfflinePreviewsSheet, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow } from "offline.slint";
+import { OfflineChip, OfflineChoice, OfflineFill, OfflineNotice, OfflinePreviewsSheet, OfflinePreviewsState, OfflineViewState, OfflineVolumeRow, PreviewRenderStatus } from "offline.slint";
 import { PresetDialog, PresetMenuGroup, PresetMenuItem, PresetRow, PresetState } from "presets.slint";
 import { LutDialog, LutPanelState, LutRow, LutState } from "luts.slint";
 import { PresetImportCount, PresetImportDialog, PresetImportRow, PresetImportState } from "preset-import.slint";
@@ -652,6 +652,11 @@ export component AppWindow inherits Window {
                 enabled: Commands.is-enabled("library.previews.show");
                 activated => { Commands.run("library.previews.show", ""); }
             }
+            MenuItem {
+                title: "Render Previews for This Folder";
+                enabled: Commands.is-enabled("library.previews.render_folder");
+                activated => { Commands.run("library.previews.render_folder", ""); }
+            }
             // Missing photos and relinking (#227 step 4).
             MenuItem {
                 title: "Find Missing Folder…";
@@ -1247,7 +1252,8 @@ export component AppWindow inherits Window {
                     - (LibraryState.header-shown ? Metrics.header-height : 0px)
                     - (ExportState.status-visible ? Metrics.bar-height : 0px)
                     - (ImportState.status-visible || ImportState.offer-visible ? Metrics.bar-height : 0px)
-                    - (LightroomState.status-visible ? Metrics.bar-height : 0px);
+                    - (LightroomState.status-visible ? Metrics.bar-height : 0px)
+                    - (OfflinePreviewsState.render-visible ? Metrics.bar-height : 0px);
                 sidebar-width: root.library-sidebar-width;
                 sidebar-max: root.side-panel-max;
                 visible: LibraryState.active;
@@ -1260,6 +1266,7 @@ export component AppWindow inherits Window {
         if ExportState.status-visible: ExportStatus { }
         if ImportState.status-visible || ImportState.offer-visible: ImportStatus { }
         if LightroomState.status-visible: LightroomStatus { }
+        PreviewRenderStatus { }
     }
 
     // Settings (#423): over the view, which stays as it was under it, and
