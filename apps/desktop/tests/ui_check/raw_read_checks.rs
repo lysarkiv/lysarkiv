@@ -1,13 +1,14 @@
 //! When Develop and the Loupe read a photo's RAW (#526): Develop on a
 //! network drive reads it only after a short pause on the photo, or at
-//! once for a zoom; the Loupe reads nothing while a preview shows the photo
-//! as it is, until a zoom or Develop needs it.
+//! once for a zoom; the Loupe never reads it early, edited or not, until a
+//! zoom or Develop needs it.
 
 use super::*;
 use catalog_sqlite::{Library, VolumeIdentity, VolumeKind, VolumeState};
 use library_index::VolumeEvent;
 use lysarkiv::develop::NETWORK_PAUSE;
 use lysarkiv::develop::{InputHost, install_input};
+use serde_json::json;
 
 struct Setup {
     ui: Harness,
@@ -179,11 +180,11 @@ fn develop_on_a_network_drive_reads_after_a_pause_or_a_zoom() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The Loupe on photos shown as they are by their previews reads no RAW and prefetches no
-/// neighbour, however long a photo shows; a zoom reads it, and so does
-/// Develop when it takes over the photo.
+/// The Loupe reads no RAW and prefetches no neighbour, however long a
+/// photo shows, an edited one without a saved preview included; a zoom
+/// reads it, and so does Develop when it takes over the photo.
 #[test]
-fn the_loupe_reads_no_raw_while_a_preview_shows() {
+fn the_loupe_reads_no_raw_until_a_zoom() {
     require_raw_fixtures!(@three);
     let workspace = std::env::temp_dir().join(format!("desktop-loupe-read-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -196,10 +197,35 @@ fn the_loupe_reads_no_raw_while_a_preview_shows() {
         return;
     };
 
-    // The Loupe on each: its preview shows and no RAW is read.
-    library.borrow_mut().select_id(&ids[1]);
+    // The third photo is edited, and has no saved preview yet: only its
+    // developed thumbnail shows it as it is.
+    let mut edit = develop_settings::Adjustments::default();
+    edit.light.exposure_ev = 1.0;
+    let transfer =
+        develop_settings::SettingsTransfer::new(edit, [develop_settings::Section::Light]);
+    library
+        .borrow_mut()
+        .paste_settings(std::slice::from_ref(&ids[2]), &transfer, "Paste Settings")
+        .expect("paste");
+    wait(&ui, &library, "its developed thumbnail", &|| {
+        let library = library.borrow();
+        library
+            .photos()
+            .iter()
+            .find(|photo| photo.id == ids[2])
+            .is_some_and(|photo| library.tile_look(photo) == (Some("developed"), true))
+    });
+
+    // The Loupe on each: no RAW is read, not even for the edited photo
+    // without a saved preview, however long it stays.
+    library.borrow_mut().select_id(&ids[2]);
     ui.key('e');
     assert!(lysarkiv::loupe::active(&ui.app));
+    pump_for(&ui, &library, Duration::from_millis(1000));
+    assert_eq!(ui.editor.develop.standin_source(), "developed thumbnail");
+    assert!(ui.editor.develop.read_held());
+    assert_eq!(pool(&ui).raw_reads, 0, "{:?}", pool(&ui));
+    ui.press_key(Key::LeftArrow);
     pump_for(&ui, &library, Duration::from_millis(600));
     assert!(ui.editor.develop.read_held());
     ui.press_key(Key::LeftArrow);
@@ -235,5 +261,94 @@ fn the_loupe_reads_no_raw_while_a_preview_shows() {
     ui.editor.develop.shutdown();
     library.borrow_mut().shutdown();
     drop((library, ui));
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// Saves +1 EV to `version` straight to the catalog, behind the Library's
+/// back: it has no developed thumbnail and no saved preview of it.
+fn edit_behind_the_library(catalog: &Path, version: &catalog_sqlite::VersionId) {
+    let mut edits = catalog_sqlite::EditCatalog::open(catalog).expect("edits");
+    let mut document = edits.load_version(version).expect("document");
+    let exposure = develop_settings::control(ControlId::EXPOSURE.as_str()).expect("exposure");
+    document.preview(exposure, 1.0).expect("preview");
+    assert!(document.commit_control(exposure));
+    edits.save_version(version, &document).expect("save");
+}
+
+/// An edited photo with no saved preview and no developed thumbnail, and an
+/// edited version that is not its photo's current one: the Loupe never
+/// shows them unedited from the camera's preview, and reads neither (#526).
+#[test]
+fn the_loupe_never_shows_an_edited_photo_unedited() {
+    require_raw_fixtures!(@three);
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-loupe-edited-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let Some(Setup {
+        ui,
+        library,
+        ids,
+        catalog,
+    }) = setup(&workspace)
+    else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let archive = Library::open(&catalog).expect("catalog");
+    let editor = Rc::clone(&ui.editor);
+    let run = |command, params| editor.commands.execute(command, &params).expect(command);
+
+    // The first photo, edited.
+    let current = archive.current_version(&ids[0]).expect("version");
+    edit_behind_the_library(&catalog, &current);
+    let look = {
+        let library = library.borrow();
+        library
+            .photos()
+            .iter()
+            .find(|photo| photo.id == ids[0])
+            .and_then(|photo| library.tile_look(photo).0)
+    };
+    assert_eq!(look, Some("embedded"), "no developed thumbnail");
+    library.borrow_mut().select_id(&ids[0]);
+    ui.key('e');
+    assert!(lysarkiv::loupe::active(&ui.app));
+    assert_eq!(ui.editor.develop.standin_source(), "thumbnail");
+    pump_for(&ui, &library, Duration::from_millis(600));
+    assert_eq!(ui.editor.develop.standin_source(), "thumbnail");
+    assert!(ui.editor.develop.read_held());
+    assert_eq!(pool(&ui).raw_reads, 0, "{:?}", pool(&ui));
+
+    // The second photo gets a version, Warm, which becomes current; its
+    // Original, no longer current, is edited and opened from the stack.
+    ui.key('g');
+    library.borrow_mut().select_id(&ids[1]);
+    let original = archive.current_version(&ids[1]).expect("version");
+    run("library.versions.new", json!({"name": "Warm"}));
+    run("view.grid", json!({}));
+    edit_behind_the_library(&catalog, &original);
+    run("library.stack.toggle", json!({}));
+    let cell = library
+        .borrow()
+        .sequence()
+        .entries()
+        .iter()
+        .position(|entry| entry.version.as_ref() == Some(&original))
+        .expect("the Original's cell");
+    run("library.select", json!({ "index": cell }));
+    ui.key('e');
+    assert!(lysarkiv::loupe::active(&ui.app));
+    let open = ui.editor.edits.borrow().version().cloned().expect("open");
+    assert_eq!(open.id, original);
+    assert!(!open.current);
+    pump_for(&ui, &library, Duration::from_millis(600));
+    assert_ne!(ui.editor.develop.standin_source(), "embedded preview");
+    assert!(ui.editor.develop.read_held());
+    assert_eq!(pool(&ui).raw_reads, 0, "{:?}", pool(&ui));
+
+    ui.editor.develop.shutdown();
+    library.borrow_mut().shutdown();
+    drop((library, ui, archive));
     let _ = std::fs::remove_dir_all(&workspace);
 }

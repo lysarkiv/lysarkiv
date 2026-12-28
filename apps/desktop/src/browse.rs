@@ -968,5 +968,6 @@ pub(crate) fn surroundings(
         network: false,
         version: None,
         look: None,
+        edited: false,
     }
 }

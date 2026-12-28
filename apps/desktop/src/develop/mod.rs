@@ -61,7 +61,7 @@ use crate::{
     set_unavailable, set_unavailable_because,
 };
 use input::{ViewInput, ViewTarget};
-use preview_service::standin::{StandinOrigin, StandinRequest};
+use preview_service::standin::StandinRequest;
 use standins::Standins;
 
 /// How often finished planes and tiles are collected and the draft → settled
@@ -75,11 +75,6 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(16);
 /// and adds little to a read that takes seconds while the saved preview
 /// shows. A zoom or an edit reads at once.
 pub const NETWORK_PAUSE: Duration = Duration::from_millis(400);
-
-/// How long the Loupe on a local disk waits for a photo's saved preview
-/// before it reads the RAW, when the preview has not arrived yet (#526).
-/// It comes from the disk in a few tens of milliseconds.
-const LOUPE_WAIT: Duration = Duration::from_millis(150);
 
 /// How long the crop tool's view takes to glide to a new fit.
 const CROP_FIT_EASE: Duration = Duration::from_millis(160);
@@ -308,6 +303,10 @@ pub struct Surroundings {
     /// The open photo's [`standins::look_of`] its stored edits, so a
     /// stand-in kept under other edits is not shown (#526).
     pub look: Option<u64>,
+    /// Whether the open photo's own settings change its look
+    /// ([`library_index::shows_develop_edits`]): its camera preview would
+    /// show it unedited, so it is never its stand-in (#526).
+    pub edited: bool,
 }
 
 impl Surroundings {
@@ -705,8 +704,10 @@ pub struct DevelopController {
     /// Counts photos opened, so a stand-in fading out after one is never
     /// hidden from the next.
     opened_photos: Cell<u64>,
-    /// Whether the stand-in is the Library's developed thumbnail, which the
-    /// embedded preview does not replace (#108).
+    /// Whether only the photo's saved developed preview may replace its
+    /// stand-in: the stand-in is the Library's developed thumbnail (#108),
+    /// or the photo is edited and its camera preview would show it
+    /// unedited (#526).
     developed_standin: Cell<bool>,
     /// What the open photo's stand-in was last (#526): "saved developed
     /// preview", "developed thumbnail", "embedded preview" or "thumbnail".
@@ -719,10 +720,8 @@ pub struct DevelopController {
     /// Whether the open photo's RAW may be read now: a zoom or an edit
     /// asked for it, or Develop showed it after the Loupe (#526).
     read_released: Cell<bool>,
-    /// Whether the open photo's own stand-in has arrived.
-    standin_answered: Cell<bool>,
     /// Whether the stage shows the Loupe, as last seen (#526): the Loupe
-    /// reads no RAW while the photo's saved preview shows.
+    /// reads no RAW until a zoom asks for it.
     in_loupe: Cell<bool>,
     /// The pool texture of the frame on screen (see [`frame_image`]).
     shown_frame: RefCell<Option<FrameImage>>,
@@ -825,7 +824,6 @@ impl DevelopController {
             offline: Cell::new(false),
             network: Cell::new(false),
             read_released: Cell::new(false),
-            standin_answered: Cell::new(false),
             in_loupe: Cell::new(false),
             shown_frame: RefCell::new(None),
             edits: Cell::new(edits),
@@ -1109,22 +1107,26 @@ impl DevelopController {
         self.offline.set(offline);
         self.network.set(around.network);
         self.read_released.set(false);
-        self.standin_answered.set(false);
         if let Some(loupe) = self.stage_loupe() {
             self.in_loupe.set(loupe);
         }
         // Offline, the stand-in is the offline preview, developed if it was
         // rendered with the photo's settings: it is asked for anyway.
         let developed = !offline && around.developed_thumbnail && around.thumbnail.is_some();
-        self.developed_standin.set(developed);
-        // A developed thumbnail is the open photo's stand-in: its embedded
-        // preview would show it unedited. Its saved preview, rendered with
-        // its edits at the screen's size, is better still (#526).
+        let edited = !offline && around.edited;
+        self.developed_standin.set(developed || edited);
+        // An edited photo's embedded preview would show it unedited: its
+        // stand-in is its saved preview, rendered with its edits at the
+        // screen's size, or meanwhile the Library thumbnail (#526).
         let version = self.version.borrow();
         let open = StandinRequest::new(path.clone(), edits.geometry)
             .with_version(version.as_deref())
             .with_look(around.look);
-        let open = if developed { open.stored_only() } else { open };
+        let open = if developed || edited {
+            open.stored_only()
+        } else {
+            open
+        };
         let window = std::iter::once(open).chain(around.standins);
         self.standins.borrow_mut().set_window(window.collect());
         if let Some(app) = self.app.upgrade() {
@@ -1149,9 +1151,11 @@ impl DevelopController {
                 (_, Some(image)) if developed => {
                     self.show_standin(&app, image, "developed thumbnail");
                 }
-                (Some(image), _) => self.show_standin(&app, image, "embedded preview"),
-                (None, Some(image)) => self.show_standin(&app, image, "thumbnail"),
-                (None, None) => {
+                (Some(image), _) if !edited => {
+                    self.show_standin(&app, image, "embedded preview");
+                }
+                (_, Some(image)) => self.show_standin(&app, image, "thumbnail"),
+                (_, None) => {
                     app.set_standin_visible(false);
                     app.set_standin_image(slint::Image::default());
                     app.set_frame_held(false);
@@ -1191,83 +1195,43 @@ impl DevelopController {
 
     /// Holds the RAW read of a photo just shown (#526). Develop on a local
     /// disk reads at once; on a network drive after [`NETWORK_PAUSE`]. The
-    /// Loupe reads nothing while a stand-in shows the photo as it is (its
-    /// saved preview, or the camera preview of a photo without edits), and
-    /// waits a moment for one ([`LOUPE_WAIT`], or the network pause). An
-    /// edited photo without a saved preview is read, which also makes the
-    /// preview. The Loupe prefetches no neighbour.
-    /// A photo already decoded (parked or prefetched) shows at once.
+    /// Loupe never reads early: it shows the photo's stand-in and reads
+    /// only for a zoom past it ([`Self::read_now`]) or when Develop takes
+    /// over. It prefetches no neighbour. A photo already decoded (parked
+    /// or prefetched) shows at once.
     fn hold_read(&self, pool: &mut DevelopPool, now: Instant) {
         let loupe = self.in_loupe.get();
         pool.set_prefetching(!loupe);
         if self.read_released.get() {
             return;
         }
-        let pause = if self.network.get() {
-            NETWORK_PAUSE
-        } else {
-            LOUPE_WAIT
-        };
-        if loupe && self.fitting_standin_shows() {
+        if loupe {
             pool.defer_visible();
-        } else if loupe || self.network.get() {
-            pool.delay_visible(now + pause);
+        } else if self.network.get() {
+            pool.delay_visible(now + NETWORK_PAUSE);
         }
     }
 
-    /// Follows the stage and the stand-in while the open photo's read is
-    /// held (#526): Develop after the Loupe reads at once, the Loupe keeps
-    /// holding once a fitting stand-in shows, and on a local disk reads at
-    /// once when only another stand-in arrived.
+    /// Follows the stage while the open photo's read is held (#526):
+    /// Develop after the Loupe reads at once, and the Loupe stops
+    /// prefetching.
     fn follow_read_hold(&self) {
-        if let Some(loupe) = self.stage_loupe()
-            && loupe != self.in_loupe.get()
-        {
-            self.in_loupe.set(loupe);
-            if loupe {
-                if let Some(pool) = self.pool.borrow_mut().as_mut() {
-                    pool.set_prefetching(false);
-                }
-            } else {
-                self.read_now();
-                return;
-            }
-        }
-        if !self.in_loupe.get() || self.read_released.get() {
-            return;
-        }
-        let fitting = self.fitting_standin_shows();
-        let mut pool = self.pool.borrow_mut();
-        let Some(pool) = pool.as_mut() else {
+        let Some(loupe) = self.stage_loupe() else {
             return;
         };
-        if !pool.visible_held(Instant::now()) {
+        if loupe == self.in_loupe.get() {
             return;
         }
-        if fitting {
-            pool.defer_visible();
-        } else if self.standin_answered.get() && !self.network.get() {
-            pool.release_visible();
+        self.in_loupe.set(loupe);
+        if !loupe {
+            self.read_now();
+            return;
         }
-    }
-
-    /// Whether the open photo's stand-in shows it as it is (#526): its
-    /// saved preview rendered with its edits, or for a photo without edits
-    /// its camera preview or the saved copy of it.
-    fn fitting_standin_shows(&self) -> bool {
-        let Some(path) = self.path() else {
-            return false;
-        };
-        let origin = self
-            .standins
-            .borrow()
-            .origin(&path, self.version.borrow().as_deref());
-        match origin {
-            Some(StandinOrigin::DevelopedPreview) => true,
-            Some(StandinOrigin::Embedded | StandinOrigin::OfflinePreview) => {
-                !self.developed_standin.get()
+        if let Some(pool) = self.pool.borrow_mut().as_mut() {
+            pool.set_prefetching(false);
+            if !self.read_released.get() {
+                pool.defer_visible();
             }
-            Some(StandinOrigin::Thumbnail) | None => false,
         }
     }
 
@@ -2116,9 +2080,6 @@ impl DevelopController {
             .standins
             .borrow_mut()
             .drain(path.as_deref().map(|path| (path, version.as_deref())));
-        if arrived.is_some() {
-            self.standin_answered.set(true);
-        }
         self.show_candidate_standin();
         if arrived.is_none() || self.presented.get() {
             return;
@@ -2127,7 +2088,7 @@ impl DevelopController {
             return;
         };
         let standins = self.standins.borrow();
-        // An edited photo shows its developed thumbnail until its saved
+        // An edited photo shows its Library thumbnail until its saved
         // preview, rendered with its edits, arrives (#526).
         let saved = standins.developed(&path, version.as_deref());
         let (image, source) = if saved.is_some() || self.developed_standin.get() {

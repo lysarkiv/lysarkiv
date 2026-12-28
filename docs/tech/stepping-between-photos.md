@@ -79,11 +79,11 @@ complete at Fit and then fades into it (#196).
   steps come about 250 to 350 ms apart, and a network read takes seconds
   and cannot be stopped, so stepping through photos reads none of them.
   Neighbours are prefetched only once the open photo is read, so after the
-  same pause. The Loupe never prefetches, and reads nothing while a stand-in
-  shows the photo as it is (its saved preview rendered with its edits, or
-  the camera preview of a photo without edits); it waits `LOUPE_WAIT`
-  (150 ms, or the network pause) for one, and an edited photo without a
-  saved preview is read, which also makes the preview. A zoom (click,
+  same pause. The Loupe never prefetches and never reads early: it shows
+  the stand-in until a zoom or Develop needs the RAW. An edited photo (its
+  own settings change its look) is never shown from its camera preview,
+  which would show it unedited: it shows its saved preview, or until there
+  is one the Library thumbnail. A zoom (click,
   pinch, Z, a zoom preset other than Fit), an edit, or switching from the
   Loupe to Develop reads the photo at once. The pool holds the read with
   `delay_visible`, `defer_visible` and `release_visible`, and stops

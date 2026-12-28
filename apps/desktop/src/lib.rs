@@ -874,6 +874,7 @@ impl Editor {
         let mut around = around;
         around.version = edits.version().cloned();
         around.look = Some(develop::standins::look_of(edits.document().committed()));
+        around.edited = library_index::shows_develop_edits(edits.document().committed());
         *self.edits.borrow_mut() = edits;
         let image_id = ImageId::new(self.image_id.get().get() + 1);
         self.image_id.set(image_id);
