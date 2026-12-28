@@ -20,7 +20,10 @@ archive file, so you can always change your mind.
 
 - **Import and organise.** Bring photos in from a card or a folder, where
   they are or copied to a destination. Folders, collections and keywords
-  keep them findable.
+  keep them findable. Coming from Lightroom Classic?
+  [Import its catalog](docs/guide/lightroom.md#importing-a-lightroom-catalog),
+  with ratings, keywords, collections and, if you like, develop settings as
+  a starting point.
 - **Cull from the keyboard.** Flags, stars and colour labels, a filter bar,
   side-by-side Compare and an N-up Survey.
 - **Develop RAW files on the GPU.** Light, colour, detail, lens
