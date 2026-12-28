@@ -13,6 +13,7 @@
 //! Export use. A collection shows only the versions it holds, and a smart
 //! collection with a rule on a look only the versions that match.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use catalog_sqlite::{DeletedVersion, LibraryPhoto, PhotoId, Version, VersionId};
@@ -87,7 +88,7 @@ impl LibraryController {
     }
 
     /// How many versions `photo`'s stack has here.
-    pub(super) fn stack_size(&self, photo: &LibraryPhoto) -> usize {
+    pub(super) fn stack_size(&self, photo: &super::Row) -> usize {
         match &self.stacks.scope {
             Some(scope) => scope.get(&photo.id).map_or(1, Vec::len),
             None => photo.version_count as usize,
@@ -164,7 +165,7 @@ impl LibraryController {
         self.stacks.any = !open_positions.is_empty()
             || positions
                 .keys()
-                .filter_map(|id| self.photo(id))
+                .filter_map(|id| self.row(id))
                 .any(|photo| self.stack_size(photo) > 1);
         self.grid = grid;
         self.positions = positions;
@@ -367,17 +368,19 @@ impl LibraryController {
     /// The selected cells' photos with the exact version each shows
     /// (`None`: the current one), in grid order. A photo whose stack is
     /// closed comes once.
-    pub fn selected_looks(&self) -> Vec<(&LibraryPhoto, Option<VersionId>)> {
+    pub fn selected_looks(&self) -> Vec<(Cow<'_, LibraryPhoto>, Option<VersionId>)> {
         let mut seen = HashSet::new();
-        self.selected_cells()
+        let (ids, versions): (Vec<PhotoId>, Vec<Option<VersionId>>) = self
+            .selected_cells()
             .into_iter()
             .filter_map(|index| {
                 let photo = self.shown(index)?;
                 let version = self.stacks.cells.get(index).cloned().flatten();
                 seen.insert((photo.id.clone(), version.clone()))
-                    .then_some((photo, version))
+                    .then_some((photo.id.clone(), version))
             })
-            .collect()
+            .unzip();
+        self.photos_of(&ids).into_iter().zip(versions).collect()
     }
 
     /// The selected cells of open stacks, by version.
@@ -560,7 +563,9 @@ impl LibraryController {
         version: Option<&Version>,
         wanted: &mut HashSet<String>,
     ) -> (Option<slint::Image>, bool) {
-        let photo = &self.rows[photo_row];
+        let Some(photo) = self.rows[photo_row].details() else {
+            return (None, false);
+        };
         let sources = super::looks::Sources {
             loader: self.loader.as_ref(),
             renderer: self.renderer.as_ref(),
@@ -576,7 +581,7 @@ impl LibraryController {
 
     /// A cell's caption: the file name, after the version's name when the
     /// cell shows one version of a stack.
-    pub(super) fn cell_name(photo: &LibraryPhoto, stack: &CellStack) -> String {
+    pub(super) fn cell_name(photo: &super::Row, stack: &CellStack) -> String {
         match &stack.version {
             Some(version) if stack.open || !version.current => {
                 format!("{}: {}", version.name, photo.file_name)

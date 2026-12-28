@@ -14,8 +14,10 @@
 //!
 //! The catalog can also save those changes to a separate `.xmp` sidecar.
 
-use catalog_sqlite::{LibraryPhoto, PhotoId};
-use photo_metadata::{Descriptive, DescriptiveEdits, EditField, parse_keywords, same_keyword};
+use catalog_sqlite::PhotoId;
+use photo_metadata::{
+    Descriptive, DescriptiveEdits, DescriptiveRecord, EditField, parse_keywords, same_keyword,
+};
 use serde_json::{Value, json};
 
 use crate::InfoField;
@@ -62,15 +64,16 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn of(photo: &LibraryPhoto) -> Self {
-        let (file, edits) = photo
-            .descriptive
-            .as_deref()
-            .map_or_else(Default::default, |record| {
-                (record.file().clone(), record.edits().clone())
-            });
+    pub fn of(photo: &super::Row) -> Self {
+        Self::new(&photo.id, photo.descriptive.as_deref())
+    }
+
+    pub fn new(id: &PhotoId, descriptive: Option<&DescriptiveRecord>) -> Self {
+        let (file, edits) = descriptive.map_or_else(Default::default, |record| {
+            (record.file().clone(), record.edits().clone())
+        });
         Self {
-            id: photo.id.clone(),
+            id: id.clone(),
             file,
             edits,
         }
@@ -427,10 +430,13 @@ mod tests {
         let record = DescriptiveRecord::new(photo_file.clone(), edits.clone());
         let mut photo = crate::library::info::tests::photo(catalog_sqlite::IndexState::Indexed);
         photo.descriptive = Some(Box::new(record));
-        let target = Target::of(&photo);
+        let target = Target::new(&photo.id, photo.descriptive.as_deref());
         assert_eq!((target.file, target.edits), (photo_file, edits));
         photo.descriptive = None;
-        assert_eq!(Target::of(&photo).edits, DescriptiveEdits::default());
+        assert_eq!(
+            Target::new(&photo.id, photo.descriptive.as_deref()).edits,
+            DescriptiveEdits::default()
+        );
     }
 
     #[test]

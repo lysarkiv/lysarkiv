@@ -89,8 +89,8 @@ fn unsupported_photos_show_their_preview_read_only() {
     let (scan, blank) = (id_of(&library, SCAN), id_of(&library, BLANK));
     {
         let library = library.borrow();
-        let photos = library.photos();
-        let photo = |id: &PhotoId| *photos.iter().find(|photo| &photo.id == id).unwrap();
+        let photos = library.whole_photos();
+        let photo = |id: &PhotoId| &**photos.iter().find(|photo| &photo.id == id).unwrap();
         assert_eq!(photo(&scan).index_state, IndexState::Unsupported);
         assert!(photo(&scan).thumbnail.is_some(), "the scan's picture");
         assert_ne!(photo(&blank).index_state, IndexState::Indexed);

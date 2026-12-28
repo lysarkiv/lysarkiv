@@ -730,12 +730,17 @@ impl LibraryController {
 
     /// Drops the photos of subfolders when a folder shows without them.
     pub(super) fn scoped(&self, mut photos: Vec<LibraryPhoto>) -> Vec<LibraryPhoto> {
-        if let Some(Source::Folder(folder)) = &self.source
-            && !self.folders.subfolders
-        {
-            photos.retain(|photo| photo.path.parent() == Some(folder.as_path()));
-        }
+        photos.retain(|photo| self.in_scope(&photo.path));
         photos
+    }
+
+    fn in_scope(&self, path: &Path) -> bool {
+        match &self.source {
+            Some(Source::Folder(folder)) if !self.folders.subfolders => {
+                path.parent() == Some(folder.as_path())
+            }
+            _ => true,
+        }
     }
 
     /// Whether a photo a background synchronisation registered belongs in
@@ -836,8 +841,10 @@ impl LibraryController {
         if let Some(Source::Folder(folder)) = self.source.clone()
             && !self.reload_folder_rows(&folder)
         {
-            let rows = self.scoped(self.rows.clone());
-            self.replace_rows(rows);
+            let mut rows = std::mem::take(&mut self.rows);
+            rows.retain(|row| self.in_scope(&row.path));
+            let index = std::mem::take(&mut self.metadata.index);
+            self.replace_rows_indexed(rows, index);
             self.refilter();
             self.set_scroll(self.scroll);
         }

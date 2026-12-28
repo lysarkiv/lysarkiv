@@ -31,6 +31,32 @@ fn cpu_time() -> Duration {
     Duration::from_secs_f64(seconds)
 }
 
+/// This process's memory: the heap in use (what is allocated now, not
+/// what the allocator keeps for later) and the resident size, in MB.
+fn memory() -> String {
+    let mut stats = libc::malloc_statistics_t {
+        blocks_in_use: 0,
+        size_in_use: 0,
+        max_size_in_use: 0,
+        size_allocated: 0,
+    };
+    // SAFETY: a null zone asks for every zone's totals, written to `stats`.
+    unsafe { libc::malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .expect("ps");
+    let rss: f64 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0.0);
+    format!(
+        "heap in use {:.0} MB, resident {:.0} MB",
+        stats.size_in_use as f64 / 1e6,
+        rss / 1e3
+    )
+}
+
 fn sidebar_row(library: &LibraryController, kind: &str, name: &str) -> Option<Value> {
     library.inspect_collections()["sidebar"]["rows"]
         .as_array()?
@@ -154,6 +180,7 @@ fn large_offline_bench() {
         std::thread::sleep(Duration::from_millis(500));
         child
     });
+    eprintln!("bench518: before opening Archive: {}", memory());
     let opened = Instant::now();
     super::click_id(&mut ui, &format!("sidebar.{key}"));
     let clicked = opened.elapsed();
@@ -185,14 +212,53 @@ fn large_offline_bench() {
         std::thread::sleep(Duration::from_millis(4));
     }
     eprintln!(
-        "bench518: whole folder ({} photos) after {} ms",
+        "bench518: whole folder ({} photos) after {} ms, {}",
         library.borrow().photos().len(),
-        opened.elapsed().as_millis()
+        opened.elapsed().as_millis(),
+        memory()
     );
     if let Some(mut sampler) = sampler {
         let _ = sampler.wait();
     }
     settle(&mut ui, &library, 20);
+    eprintln!("bench518: settled: {}", memory());
+
+    // Scroll through the folder a screen at a time, then back to the top.
+    let (width, height) = (1200.0, 800.0);
+    let started = Instant::now();
+    let mut ui_time = Duration::ZERO;
+    let mut slowest = Duration::ZERO;
+    let mut scroll = 0.0;
+    let end = 1.0e9;
+    let screens = 400;
+    for step in 0..=screens {
+        scroll = if step == screens {
+            end
+        } else {
+            scroll + height
+        };
+        let frame = Instant::now();
+        library.borrow_mut().viewport_changed(width, height, scroll);
+        library.borrow_mut().drain();
+        let took = frame.elapsed();
+        ui_time += took;
+        slowest = slowest.max(took);
+    }
+    eprintln!(
+        "bench518: scrolled {screens} screens and to the end in {} ms (UI thread {} ms, slowest step {} ms): {}",
+        started.elapsed().as_millis(),
+        ui_time.as_millis(),
+        slowest.as_millis(),
+        memory()
+    );
+    let frame = Instant::now();
+    library.borrow_mut().viewport_changed(width, height, 0.0);
+    library.borrow_mut().drain();
+    eprintln!(
+        "bench518: back to the top in {} ms: {}",
+        frame.elapsed().as_millis(),
+        memory()
+    );
 
     installed.shutdown();
     library.borrow_mut().shutdown();
@@ -526,14 +592,14 @@ fn thumbnails_made_while_a_folder_is_read_stay() {
     );
     let without: Vec<_> = library
         .borrow()
-        .photos()
+        .whole_photos()
         .iter()
         .filter(|photo| photo.thumbnail.is_none())
         .map(|photo| photo.id.clone())
         .collect();
     let made = |library: &LibraryController| -> Vec<_> {
         library
-            .photos()
+            .whole_photos()
             .iter()
             .filter(|photo| photo.thumbnail.is_some() && without.contains(&photo.id))
             .map(|photo| photo.id.clone())
@@ -552,7 +618,7 @@ fn thumbnails_made_while_a_folder_is_read_stay() {
     assert_eq!(library_ref.photos().len(), 1_000);
     for id in &fresh {
         let photo = library_ref
-            .photos()
+            .whole_photos()
             .into_iter()
             .find(|photo| photo.id == *id);
         assert!(photo.expect("shown").thumbnail.is_some(), "{id:?}");
@@ -709,6 +775,139 @@ fn the_place_stays_when_a_folder_is_read_again_twice() {
     assert_eq!(library.borrow().photos().len(), 1_000);
     assert_eq!(scroll(&ui), place);
     assert_eq!(library.borrow().selected_id(), Some(&ids[990]));
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// A big folder keeps a small row for every photo, and the whole catalog
+/// row only for photos near the screen (#520): scrolling to the end drops
+/// those at the top and reads them again on the way back, while filters,
+/// select all, the count, the metadata browser and Develop's sequence keep
+/// seeing every photo.
+#[test]
+fn a_big_folder_keeps_whole_rows_only_near_the_screen() {
+    use crate::library::culling::CullCommand;
+    use crate::library::filter::FilterChange;
+
+    let (mut ui, library, installed, fixture, workspace) = imported("rows", 3_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    let (width, height) = (1_120.0, 700.0);
+    library.borrow_mut().viewport_changed(width, height, 0.0);
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    let ids: Vec<catalog_sqlite::PhotoId> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 3_000);
+    // Not the current photo, which the window shows apart from the grid.
+    let (first, last) = (ids[1].clone(), ids[2_999].clone());
+    assert_ne!(library.borrow().selected_id(), Some(&first));
+    let whole = |library: &LibraryController, id| library.row(id).expect("row").has_details();
+    assert!(whole(&library.borrow(), &first));
+    assert!(!whole(&library.borrow(), &last));
+
+    // To the end a screen at a time: the whole rows held stay few, and
+    // those at the top go.
+    let content = ui.app.global::<crate::LibraryState>().get_content_height();
+    let mut scroll = 0.0;
+    let mut most = 0;
+    while scroll < content {
+        scroll += height;
+        library.borrow_mut().viewport_changed(width, height, scroll);
+        most = most.max(library.borrow().details_held());
+    }
+    assert!(most < 1_600, "{most} whole rows held");
+    assert!(!whole(&library.borrow(), &first));
+    assert!(whole(&library.borrow(), &last));
+    // A photo far from the screen is still whole when asked for.
+    let catalog =
+        catalog_sqlite::Library::open(&workspace.join("catalog.sqlite3")).expect("catalog");
+    let read = catalog
+        .photo(&first)
+        .expect("read")
+        .expect("in the catalog");
+    assert_eq!(
+        library.borrow().photo(&first).expect("photo").into_owned(),
+        read
+    );
+
+    // Culling and filters see every photo.
+    library
+        .borrow_mut()
+        .cull(std::slice::from_ref(&first), CullCommand::Rating(5), false)
+        .expect("rate");
+    library
+        .borrow_mut()
+        .change_filter(&[FilterChange::MinRating(5, Some(true))]);
+    let shown: Vec<_> = library
+        .borrow()
+        .photos()
+        .iter()
+        .map(|photo| photo.id.clone())
+        .collect();
+    let rated: Vec<_> = catalog
+        .photos_under(
+            &archive,
+            &catalog_sqlite::PhotoFilter {
+                min_rating: 5,
+                ..Default::default()
+            },
+        )
+        .expect("rated")
+        .into_iter()
+        .map(|photo| photo.id)
+        .collect();
+    assert!(shown.contains(&first));
+    assert_eq!(shown, rated);
+    library.borrow_mut().change_filter(&[FilterChange::Clear]);
+
+    // Select all, the count and Develop's sequence.
+    library.borrow_mut().select_all();
+    assert_eq!(library.borrow().selection_ids().len(), 3_000);
+    let status = ui.app.global::<crate::LibraryState>().get_status_label();
+    assert!(status.starts_with("3,000 photos"), "{status}");
+    let sequence = library.borrow().sequence();
+    assert_eq!(sequence.len(), 3_000);
+    assert_eq!(
+        sequence.get(1).map(|entry| &entry.path),
+        library.borrow().row(&first).map(|row| &row.path)
+    );
+
+    // The metadata browser counts every photo.
+    crate::browse::show_grid(&ui.app, &library);
+    ui.render();
+    ui.app
+        .global::<crate::MetadataBrowserState>()
+        .invoke_toggle();
+    pump(
+        &mut ui,
+        &library,
+        "metadata counts",
+        LibraryController::is_idle,
+    );
+    // Every photo has the same camera here: the column folds into its
+    // header, with the count.
+    let camera = slint::Model::iter(&ui.app.global::<crate::MetadataBrowserState>().get_columns())
+        .find(|column| column.id == "camera")
+        .expect("camera");
+    assert!(
+        camera.header.ends_with("3,000 photos)"),
+        "{}",
+        camera.header
+    );
+
+    // Back at the top, the first photos are whole again.
+    library.borrow_mut().viewport_changed(width, height, 0.0);
+    assert!(whole(&library.borrow(), &first));
 
     installed.shutdown();
     library.borrow_mut().shutdown();

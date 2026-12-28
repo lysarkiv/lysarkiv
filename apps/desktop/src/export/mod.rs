@@ -1300,9 +1300,11 @@ pub fn jobs(
                         source,
                         edits,
                         descriptive,
-                        culling: photo.and_then(|photo| export_culling(photo.culling)),
+                        culling: photo
+                            .as_ref()
+                            .and_then(|photo| export_culling(photo.culling)),
                         keywords,
-                        naming: photo.and_then(naming_facts),
+                        naming: photo.as_deref().and_then(naming_facts),
                         version,
                     });
                 }
@@ -1323,7 +1325,7 @@ pub fn jobs(
                 .or_default() += 1;
             continue;
         }
-        if let Some(blocker) = LibraryController::export_blocker(photo) {
+        if let Some(blocker) = LibraryController::export_blocker(&*photo) {
             left_out.other.push(blocker);
             continue;
         }
@@ -1351,8 +1353,8 @@ pub fn jobs(
                 edits,
                 descriptive: photo.effective_descriptive().cloned(),
                 culling: export_culling(photo.culling),
-                keywords: library.export_keywords(photo),
-                naming: naming_facts(photo),
+                keywords: library.export_keywords(&photo),
+                naming: naming_facts(&photo),
                 version,
             }),
             None => left_out.other.push(format!(

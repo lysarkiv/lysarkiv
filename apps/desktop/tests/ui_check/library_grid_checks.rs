@@ -170,8 +170,12 @@ pub(super) fn the_library_indexes_every_fixture_format_nefs_included() {
     // Every tile shows a picture: the ProRAW DNG, which has no embedded
     // preview, its developed look (#291).
     wait_for_grid(&mut ui, &library, 9);
-    let photos: Vec<catalog_sqlite::LibraryPhoto> =
-        library.borrow().photos().into_iter().cloned().collect();
+    let photos: Vec<catalog_sqlite::LibraryPhoto> = library
+        .borrow()
+        .whole_photos()
+        .into_iter()
+        .map(std::borrow::Cow::into_owned)
+        .collect();
     let formats: Vec<&str> = photos.iter().map(|photo| photo.format.as_str()).collect();
     let expected = [
         // The fixtures the grid shows, in order (format-list: ok).

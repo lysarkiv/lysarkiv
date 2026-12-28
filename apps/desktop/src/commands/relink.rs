@@ -128,7 +128,7 @@ pub(super) fn register(registry: &Registry, context: &Context) {
             }
             let (name, from) = {
                 let library = library.borrow();
-                let first = library.photo(&photos[0]);
+                let first = library.row(&photos[0]);
                 (
                     match photos.len() {
                         1 => first

@@ -419,7 +419,7 @@ impl LibraryController {
             ids.push(photo);
         }
         ids.retain(|id| {
-            self.photo(id)
+            self.row(id)
                 .is_some_and(|photo| photo.availability != Availability::Online)
         });
         ids
@@ -468,12 +468,15 @@ impl LibraryController {
         }
         let (title, from) = match photos.as_slice() {
             [one] => {
-                let photo = self.photo(one).cloned().or_else(|| {
-                    self.catalog
-                        .as_ref()
-                        .ok()
-                        .and_then(|catalog| catalog.photo(one).ok().flatten())
-                });
+                let photo = self
+                    .photo(one)
+                    .map(std::borrow::Cow::into_owned)
+                    .or_else(|| {
+                        self.catalog
+                            .as_ref()
+                            .ok()
+                            .and_then(|catalog| catalog.photo(one).ok().flatten())
+                    });
                 let name = photo
                     .as_ref()
                     .map_or_else(|| one.as_str().to_owned(), |photo| photo.file_name.clone());
@@ -1040,7 +1043,7 @@ impl LibraryController {
         );
         let locate = self
             .info_photo_id()
-            .and_then(|id| self.photo(&id))
+            .and_then(|id| self.row(&id))
             .filter(|photo| photo.availability == Availability::Missing)
             .map(|_| "Missing: not found when its folder was last scanned.")
             .unwrap_or_default();
@@ -1054,7 +1057,7 @@ impl LibraryController {
             _ => false,
         });
         state.set_locatable(self.selection.iter().any(|id| {
-            self.photo(id)
+            self.row(id)
                 .is_some_and(|photo| photo.availability != Availability::Online)
         }));
         state.set_removable(!self.selection.is_empty());

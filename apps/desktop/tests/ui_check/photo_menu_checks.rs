@@ -298,7 +298,7 @@ fn a_photo_that_cannot_open_gets_no_menu() {
     wait_for(&mut ui, &library, "the photo missing", |_, library| {
         library
             .photo(&ids[2])
-            .is_some_and(|photo| LibraryController::develop_blocker(photo).is_some())
+            .is_some_and(|photo| LibraryController::develop_blocker(&*photo).is_some())
     });
     let sequence = library.borrow().sequence();
     let missing = sequence.position(&ids[2]).expect("listed");

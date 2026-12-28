@@ -16,6 +16,7 @@
 //!
 //! The rendering side is [`crate::develop::compare`].
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
@@ -84,7 +85,7 @@ fn grid_pair(library: &RefCell<LibraryController>) -> Result<(Version, Version),
         .selected_looks()
         .into_iter()
         .filter(|(photo, _)| developable(&sequence, &photo.id).is_some());
-    let resolve = |(photo, version): (&LibraryPhoto, Option<VersionId>)| match version {
+    let resolve = |(photo, version): (Cow<'_, LibraryPhoto>, Option<VersionId>)| match version {
         Some(id) => grid
             .version(&id)?
             .ok_or_else(|| format!("version {id} is not in this archive")),
@@ -366,7 +367,7 @@ fn prepare(
 fn is_offline(library: &RefCell<LibraryController>, id: &PhotoId) -> bool {
     library
         .borrow()
-        .photo(id)
+        .row(id)
         .is_some_and(LibraryController::read_only)
 }
 

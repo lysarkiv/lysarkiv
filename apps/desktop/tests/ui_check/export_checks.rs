@@ -290,7 +290,7 @@ pub(super) fn export_profiles_and_export_with() {
     // reads it: YYYYMMDD in the camera's own time.
     let photos: Vec<(PhotoId, String, String)> = library
         .borrow()
-        .photos()
+        .whole_photos()
         .iter()
         .map(|photo| {
             let capture = photo

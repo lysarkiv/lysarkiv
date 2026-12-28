@@ -455,6 +455,88 @@ impl LibraryPhoto {
     }
 }
 
+/// What filters, and the Library's checks of a photo, read of it: kept for
+/// every photo of a source even when the rest of its row is not (#520).
+pub trait RowFacts {
+    fn photo_id(&self) -> &PhotoId;
+    fn file_name(&self) -> &str;
+    fn availability(&self) -> Availability;
+    fn index_state(&self) -> IndexState;
+    fn index_message(&self) -> Option<&str>;
+    fn culling(&self) -> &Culling;
+    fn keywords(&self) -> &PhotoKeywords;
+    /// The catalog's edits over the file's own descriptive metadata.
+    fn effective_descriptive(&self) -> Option<&Descriptive>;
+}
+
+impl RowFacts for LibraryPhoto {
+    fn photo_id(&self) -> &PhotoId {
+        &self.id
+    }
+
+    fn file_name(&self) -> &str {
+        &self.file_name
+    }
+
+    fn availability(&self) -> Availability {
+        self.availability
+    }
+
+    fn index_state(&self) -> IndexState {
+        self.index_state
+    }
+
+    fn index_message(&self) -> Option<&str> {
+        self.index_message.as_deref()
+    }
+
+    fn culling(&self) -> &Culling {
+        &self.culling
+    }
+
+    fn keywords(&self) -> &PhotoKeywords {
+        &self.keywords
+    }
+
+    fn effective_descriptive(&self) -> Option<&Descriptive> {
+        LibraryPhoto::effective_descriptive(self)
+    }
+}
+
+impl<T: RowFacts + ?Sized> RowFacts for &T {
+    fn photo_id(&self) -> &PhotoId {
+        (**self).photo_id()
+    }
+
+    fn file_name(&self) -> &str {
+        (**self).file_name()
+    }
+
+    fn availability(&self) -> Availability {
+        (**self).availability()
+    }
+
+    fn index_state(&self) -> IndexState {
+        (**self).index_state()
+    }
+
+    fn index_message(&self) -> Option<&str> {
+        (**self).index_message()
+    }
+
+    fn culling(&self) -> &Culling {
+        (**self).culling()
+    }
+
+    fn keywords(&self) -> &PhotoKeywords {
+        (**self).keywords()
+    }
+
+    fn effective_descriptive(&self) -> Option<&Descriptive> {
+        (**self).effective_descriptive()
+    }
+}
+
 /// Culling filters, combined with AND. The default matches every photo.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PhotoFilter {
@@ -483,25 +565,25 @@ impl PhotoFilter {
     /// Whether `photo` passes, exactly as [`Library::photos_under`]
     /// decides it in SQL: for a list the UI already holds, so it can follow
     /// culling changes without a query.
-    pub fn matches(&self, photo: &LibraryPhoto) -> bool {
-        let culling = &photo.culling;
+    pub fn matches(&self, photo: &(impl RowFacts + ?Sized)) -> bool {
+        let culling = photo.culling();
         (self.flags.is_empty() || self.flags.contains(&culling.flag))
             && culling.rating >= self.min_rating
             && (self.color_labels.is_empty() || self.color_labels.contains(&culling.color_label))
             && (!self.unreviewed_only || !culling.reviewed)
             && self
                 .availability
-                .is_none_or(|availability| availability == photo.availability)
+                .is_none_or(|availability| availability == photo.availability())
             && self
                 .keywords
                 .iter()
-                .all(|keyword| photo.keywords.within(*keyword))
+                .all(|keyword| photo.keywords().within(*keyword))
             && self.matches_description(photo)
     }
 
     /// The text part of [`Self::matches`]. The catalog applies it after
     /// its SQL query, so both decide it with this one function.
-    fn matches_description(&self, photo: &LibraryPhoto) -> bool {
+    fn matches_description(&self, photo: &(impl RowFacts + ?Sized)) -> bool {
         let terms: Vec<String> = self
             .text
             .split_whitespace()
@@ -510,7 +592,7 @@ impl PhotoFilter {
         if terms.is_empty() {
             return true;
         }
-        let mut haystack = photo.file_name.to_lowercase();
+        let mut haystack = photo.file_name().to_lowercase();
         if let Some(descriptive) = photo.effective_descriptive() {
             let location = &descriptive.location;
             for text in [
@@ -533,7 +615,7 @@ impl PhotoFilter {
             }
         }
         haystack.push('\n');
-        haystack.push_str(&photo.keywords.text);
+        haystack.push_str(&photo.keywords().text);
         terms.iter().all(|term| haystack.contains(term.as_str()))
     }
 }

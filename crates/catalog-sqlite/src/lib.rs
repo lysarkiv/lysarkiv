@@ -100,8 +100,8 @@ pub use keywords::{
 pub use library::{
     Availability, CacheEntry, ColorLabel, Culling, ExposureTime, FileIdentity, Flag, IndexOutcome,
     IndexState, IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoMetadata,
-    PreviewKind, PreviewOrigin, Registered, RootId, ScanId, ScanOutcome, ScanSummary, SourceFile,
-    Storage,
+    PreviewKind, PreviewOrigin, Registered, RootId, RowFacts, ScanId, ScanOutcome, ScanSummary,
+    SourceFile, Storage,
 };
 pub use lightroom::{
     BackfillCatalog, BackfillPhoto, DEVELOP_IMPORT_LABEL, DevelopDeltaE, DevelopImport,

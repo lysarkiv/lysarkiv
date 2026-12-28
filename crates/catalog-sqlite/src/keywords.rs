@@ -401,7 +401,15 @@ impl KeywordTree {
     /// Fills in a photo row's keyword scope, search text and effective
     /// descriptive keywords from its assigned keywords.
     pub fn annotate(&self, photo: &mut LibraryPhoto) {
-        let keywords = &mut photo.keywords;
+        self.annotate_parts(&mut photo.keywords, &mut photo.descriptive);
+    }
+
+    /// [`Self::annotate`] for a row kept as its parts.
+    pub fn annotate_parts(
+        &self,
+        keywords: &mut PhotoKeywords,
+        descriptive: &mut Option<Box<DescriptiveRecord>>,
+    ) {
         keywords.assigned.retain(|id| self.contains(*id));
         keywords.assigned.sort();
         keywords.assigned.dedup();
@@ -442,12 +450,12 @@ impl KeywordTree {
             })
             .map(|id| self.path(*id).join("|"))
             .collect();
-        match &mut photo.descriptive {
+        match descriptive {
             Some(record) => record.set_keywords(names, hierarchical),
             None if !names.is_empty() => {
                 let mut record = DescriptiveRecord::new(Descriptive::default(), Default::default());
                 record.set_keywords(names, hierarchical);
-                photo.descriptive = Some(Box::new(record));
+                *descriptive = Some(Box::new(record));
             }
             None => {}
         }

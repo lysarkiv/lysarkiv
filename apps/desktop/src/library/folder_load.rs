@@ -20,8 +20,9 @@ use std::sync::mpsc::TryRecvError;
 
 use catalog_sqlite::{Library, LibraryPhoto, PhotoFilter, PhotoId};
 
-use super::LibraryController;
 use super::collections::Source;
+use super::metadata_browser::Index;
+use super::{LibraryController, Row, rows};
 use crate::worker::{self, Job, Message};
 
 /// How many photos the grid shows before the rest are read: more than a
@@ -30,7 +31,8 @@ pub(super) const FIRST_PHOTOS: usize = 400;
 
 /// The worker reading the folder's photos.
 pub(super) struct FolderLoad {
-    job: Job<Result<Vec<LibraryPhoto>, String>>,
+    /// The rows without their details, and their metadata (#520).
+    job: Job<Result<(Vec<Row>, Index), String>>,
     folder: PathBuf,
     /// Include Subfolders, as the worker read with it.
     subfolders: bool,
@@ -76,6 +78,7 @@ impl LibraryController {
                             &PhotoFilter::default(),
                         )
                     })
+                    .map(|photos| rows::rows_of(photos, false))
                     .map_err(|error| error.to_string());
                 // Read: a check can hold the worker here, before its list
                 // comes in.
@@ -157,8 +160,8 @@ impl LibraryController {
     /// Puts the rows that changed since `rows` were read in their place: a
     /// thumbnail from Lightroom's preview made meanwhile stays, rather than
     /// its tile going blank.
-    pub(super) fn keep_newer_rows(&self, rows: &mut Vec<LibraryPhoto>) {
-        let mut newer: HashMap<PhotoId, LibraryPhoto> = self
+    pub(super) fn keep_newer_rows(&self, rows: &mut Vec<Row>, index: &mut Index) {
+        let mut newer: HashMap<PhotoId, Row> = self
             .newer_rows
             .iter()
             .filter_map(|id| {
@@ -171,11 +174,19 @@ impl LibraryController {
         }
         for row in rows.iter_mut() {
             if let Some(photo) = newer.remove(&row.id) {
+                if let Some(details) = photo.details() {
+                    index.insert(details);
+                }
                 *row = photo;
             }
         }
         // Added since they were read.
-        rows.extend(newer.into_values());
+        for photo in newer.into_values() {
+            if let Some(details) = photo.details() {
+                index.insert(details);
+            }
+            rows.push(photo);
+        }
     }
 
     /// Whether the folder's photos are still being read.
@@ -209,10 +220,10 @@ impl LibraryController {
             return false;
         }
         match result {
-            Ok(mut rows) => {
-                self.keep_newer_rows(&mut rows);
+            Ok((mut rows, mut index)) => {
+                self.keep_newer_rows(&mut rows, &mut index);
                 self.stop_noting_newer_rows();
-                self.replace_rows(rows);
+                self.replace_rows_indexed(rows, index);
                 self.refilter();
                 if let Some((wanted, shown)) = load.scroll
                     && self.scroll == shown

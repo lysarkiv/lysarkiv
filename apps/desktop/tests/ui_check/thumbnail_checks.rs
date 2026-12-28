@@ -249,7 +249,7 @@ fn missing_thumbnails_are_made_again_without_a_scan() {
     let store = library_index::ThumbnailStore::new(&cache);
     let files: Vec<PathBuf> = library
         .borrow()
-        .photos()
+        .whole_photos()
         .iter()
         .map(|photo| store.entry_path(photo.thumbnail.as_ref().expect("a thumbnail")))
         .collect();
