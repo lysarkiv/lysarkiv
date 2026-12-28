@@ -2768,9 +2768,9 @@ impl LibraryController {
     /// leaves the rest (see [`crate::quit`]).
     pub fn stop_threads(&mut self) -> crate::quit::Threads {
         self.metadata.stop();
-        offline::standin_slot().set(None);
         let mut threads = self.sidecars.stop_threads();
         if let Some(offline) = self.offline.take() {
+            offline::clear_standin_slot(Some(&offline));
             threads.extend(offline.stop_threads());
         }
         if let Some(mut task) = self.lightroom_thumbnails.take() {
@@ -4220,6 +4220,16 @@ fn left_out_label(count: u64) -> String {
 fn count_label(count: usize, noun: &str) -> String {
     let grouped = group_digits(count);
     format!("{grouped} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// A Library dropped without [`LibraryController::shutdown`] (a check, say)
+/// still stops its background work and waits for it, so nothing writes to
+/// its catalog or cache afterwards. The app stops it first, which leaves
+/// nothing to wait for here.
+impl Drop for LibraryController {
+    fn drop(&mut self) {
+        crate::quit::join(self.stop_threads());
+    }
 }
 
 #[cfg(test)]
