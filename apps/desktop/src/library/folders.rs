@@ -841,10 +841,24 @@ impl LibraryController {
         if let Some(Source::Folder(folder)) = self.source.clone()
             && !self.reload_folder_rows(&folder)
         {
+            // The thumbnail checks of the photos that stay, as a new list
+            // of rows has (#520): far ones are read from the catalog.
+            let kept: Vec<catalog_sqlite::PhotoId> = self
+                .rows
+                .iter()
+                .filter(|row| self.in_scope(&row.path))
+                .map(|row| row.id.clone())
+                .collect();
+            let checks: Vec<_> = self
+                .photos_of(&kept)
+                .iter()
+                .filter_map(|photo| library_index::ThumbnailRequest::of(photo))
+                .collect();
             let mut rows = std::mem::take(&mut self.rows);
             rows.retain(|row| self.in_scope(&row.path));
             let index = std::mem::take(&mut self.metadata.index);
             self.replace_rows_indexed(rows, index);
+            self.check_thumbnails(checks);
             self.refilter();
             self.set_scroll(self.scroll);
         }
