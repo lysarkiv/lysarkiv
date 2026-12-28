@@ -115,8 +115,9 @@ folder's subfolders' photos too; Archive > Synchronize Folder rescans it.
 A volume's folders in the archive are synchronised in the background when it
 connects, while a dot spinner turns on its row.
 
-Archive > Offline Previews... sets what each external disk or share keeps
-to show its photos while it is away: None (thumbnails only), As viewed,
+Archive > Previews... shows the disk saved previews use and sets what
+each external disk or share keeps to show its photos while it is away:
+None (thumbnails only), As viewed,
 Selected (picked, rated, recent or collected photos) or All, each with
 its cost in disk and time, plus the budget for viewed previews and Free
 Space Now. Right-click a folder for Available Offline or Not Offline, or a

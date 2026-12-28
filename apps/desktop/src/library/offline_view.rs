@@ -562,6 +562,21 @@ impl LibraryController {
         );
         state.set_keep_thumbnails(keeping == ThumbnailKeeping::Durable);
         state.set_activity(SharedString::from(activity_line(&status)));
+        state.set_total(total_line(&status).into());
+        let long_edge = self
+            .offline
+            .as_ref()
+            .map_or(library_index::PREVIEW_LONG_EDGE, |offline| {
+                offline.long_edge()
+            });
+        state.set_about(
+            format!(
+                "A photo you view keeps a preview with its edits, {long_edge} px for this \
+                 screen, so it shows at once, and while its drive is not connected. Below, \
+                 what each network or external volume keeps. Thumbnails are always kept."
+            )
+            .into(),
+        );
     }
 
     /// `ui.inspect`'s `library.offline_view`: the open photo's chip and
@@ -643,9 +658,32 @@ impl LibraryController {
                 "budget_usage": sheet.get_budget_usage().as_str(),
                 "keep_thumbnails": sheet.get_keep_thumbnails(),
                 "activity": sheet.get_activity().as_str(),
+                "total": sheet.get_total().as_str(),
+                "about": sheet.get_about().as_str(),
             },
         })
     }
+}
+
+/// Previews…' total (#526): every saved preview, this Mac's own disks'
+/// and offline volumes', pinned or not.
+fn total_line(status: &OfflineStatus) -> String {
+    let count = status.local.previews
+        + status
+            .volumes
+            .iter()
+            .map(|volume| volume.offline_previews)
+            .sum::<u64>();
+    let noun = if count == 1 {
+        "preview uses"
+    } else {
+        "previews use"
+    };
+    format!(
+        "{} {noun} {} on this Mac",
+        group_digits(usize::try_from(count).unwrap_or(usize::MAX)),
+        format_bytes(status.preview_bytes)
+    )
 }
 
 /// Whether the photo open in the Loupe or Develop became, or stopped

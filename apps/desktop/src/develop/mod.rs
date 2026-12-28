@@ -679,6 +679,9 @@ pub struct DevelopController {
     /// Whether the stand-in is the Library's developed thumbnail, which the
     /// embedded preview does not replace (#108).
     developed_standin: Cell<bool>,
+    /// What the open photo's stand-in was last (#526): "saved developed
+    /// preview", "developed thumbnail", "embedded preview" or "thumbnail".
+    standin_source: Cell<&'static str>,
     /// Whether the open photo's original is offline (#227, step 3): it is
     /// shown from its stand-in only, read-only.
     offline: Cell<bool>,
@@ -779,6 +782,7 @@ impl DevelopController {
             handover: Cell::new(Handover::default()),
             opened_photos: Cell::new(0),
             developed_standin: Cell::new(false),
+            standin_source: Cell::new(""),
             offline: Cell::new(false),
             shown_frame: RefCell::new(None),
             edits: Cell::new(edits),
@@ -953,6 +957,14 @@ impl DevelopController {
     }
 
     pub fn set_edits(&self, edits: EditParameters, summary: String) {
+        if edits != self.edits.get()
+            && let Some(path) = self.path()
+        {
+            // Its stand-in shows other edits now (#526).
+            self.standins
+                .borrow_mut()
+                .forget(&path, self.version.borrow().as_deref());
+        }
         self.edits.set(edits);
         *self.summary.borrow_mut() = summary;
         if self.offline.get() {
@@ -1045,6 +1057,7 @@ impl DevelopController {
         *self.prefetch.borrow_mut() = around.prefetch;
         self.presented.set(false);
         self.handover.set(Handover::default());
+        self.standin_source.set("");
         self.held_histogram.set(None);
         self.opened_photos.set(self.opened_photos.get() + 1);
         let offline = around.offline.is_some();
@@ -1054,12 +1067,13 @@ impl DevelopController {
         let developed = !offline && around.developed_thumbnail && around.thumbnail.is_some();
         self.developed_standin.set(developed);
         // A developed thumbnail is the open photo's stand-in: its embedded
-        // preview would show it unedited.
+        // preview would show it unedited. Its saved preview, rendered with
+        // its edits at the screen's size, is better still (#526).
         let version = self.version.borrow();
-        let open = (!developed).then(|| {
-            StandinRequest::new(path.clone(), edits.geometry).with_version(version.as_deref())
-        });
-        let window = open.into_iter().chain(around.standins);
+        let open =
+            StandinRequest::new(path.clone(), edits.geometry).with_version(version.as_deref());
+        let open = if developed { open.stored_only() } else { open };
+        let window = std::iter::once(open).chain(around.standins);
         self.standins.borrow_mut().set_window(window.collect());
         if let Some(app) = self.app.upgrade() {
             let picking = self.is_picking();
@@ -1074,7 +1088,12 @@ impl DevelopController {
             app.set_viewport_texture(slint::Image::default());
             self.shown_frame.take();
             let standin = self.standins.borrow().get(&path, version.as_deref());
+            let saved = self.standins.borrow().developed(&path, version.as_deref());
             match (standin, around.thumbnail) {
+                _ if saved.is_some() => {
+                    let saved = saved.expect("checked");
+                    self.show_standin(&app, saved, "saved developed preview");
+                }
                 (_, Some(image)) if developed => {
                     self.show_standin(&app, image, "developed thumbnail");
                 }
@@ -1095,6 +1114,16 @@ impl DevelopController {
         }
     }
 
+    /// Whether `path`'s saved developed preview is among the stand-ins.
+    pub fn has_saved_standin(&self, path: &Path) -> bool {
+        self.standins.borrow().has_developed(path)
+    }
+
+    /// What the open photo's stand-in was last, "" before any.
+    pub fn standin_source(&self) -> &'static str {
+        self.standin_source.get()
+    }
+
     /// Whether the open photo is shown from its offline preview because
     /// its original is offline (#227, step 3).
     pub fn is_offline(&self) -> bool {
@@ -1111,7 +1140,8 @@ impl DevelopController {
         }
     }
 
-    fn show_standin(&self, app: &AppWindow, image: slint::Image, source: &str) {
+    fn show_standin(&self, app: &AppWindow, image: slint::Image, source: &'static str) {
+        self.standin_source.set(source);
         let size = image.size();
         app.set_standin_image(image);
         app.set_standin_visible(true);
@@ -1924,12 +1954,24 @@ impl DevelopController {
             .borrow_mut()
             .drain(path.as_deref().map(|path| (path, version.as_deref())));
         self.show_candidate_standin();
-        if arrived.is_none() || self.presented.get() || self.developed_standin.get() {
+        if arrived.is_none() || self.presented.get() {
             return;
         }
-        let image = path.and_then(|path| self.standins.borrow().get(&path, version.as_deref()));
+        let Some(path) = path else {
+            return;
+        };
+        let standins = self.standins.borrow();
+        // An edited photo shows its developed thumbnail until its saved
+        // preview, rendered with its edits, arrives (#526).
+        let saved = standins.developed(&path, version.as_deref());
+        let (image, source) = if saved.is_some() || self.developed_standin.get() {
+            (saved, "saved developed preview")
+        } else {
+            (standins.get(&path, version.as_deref()), "embedded preview")
+        };
+        drop(standins);
         if let (Some(app), Some(image)) = (self.app.upgrade(), image) {
-            self.show_standin(&app, image, "embedded preview");
+            self.show_standin(&app, image, source);
         }
     }
 

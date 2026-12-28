@@ -13,7 +13,7 @@ from Lightroom's own previews: after the import, a background task takes
 a 512 px thumbnail of each from the Lightroom catalog's `… Previews.lrdata`, the
 photos on screen first, then the next screen in the direction you scroll,
 and the rest slowly so the computer stays quiet. For the photos the volume's offline-preview
-policy keeps (by default the picked ones; see *Offline previews*) also
+policy keeps (see *Offline previews*) also
 Lightroom's larger preview, for the Loupe. A photo Lightroom has no
 preview of shows **No preview**. Nothing is written to Lightroom's files.
 

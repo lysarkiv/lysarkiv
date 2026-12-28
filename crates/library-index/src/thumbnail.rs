@@ -27,8 +27,13 @@ pub(crate) const JPEG_QUALITY: u8 = 85;
 /// Bumped whenever an embedded offline preview's pixels would change for
 /// the same source (#227, step 3).
 pub const PREVIEW_PIPELINE_VERSION: u32 = 1;
-/// Long edge of an offline preview (decision 15): the stand-in's size.
+/// Long edge of an offline preview before #526, and still its size when the
+/// screen's is not known. Developed previews' keys use it whatever their
+/// size, so a preview made for another screen is the same preview.
 pub const PREVIEW_LONG_EDGE: u32 = 2048;
+/// Saved previews follow the screen's long edge (#526), within these.
+pub const MAX_PREVIEW_LONG_EDGE: u32 = 3840;
+pub const MIN_PREVIEW_LONG_EDGE: u32 = 1024;
 pub const PREVIEW_JPEG_QUALITY: u8 = 85;
 /// A Lightroom reference is looked at side by side with a develop, so it is
 /// kept closer to Lightroom's own JPEG.

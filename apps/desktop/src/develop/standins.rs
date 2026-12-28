@@ -24,7 +24,8 @@ use std::time::Duration;
 
 use image_domain::Geometry;
 use preview_service::standin::{
-    STANDIN_LONG_EDGE, Standin, StandinLoader, StandinRequest, StandinResult, StandinStore,
+    STANDIN_LONG_EDGE, Standin, StandinLoader, StandinOrigin, StandinRequest, StandinResult,
+    StandinStore,
 };
 
 /// Photos whose stand-ins are kept or prepared: the open photo and this
@@ -34,7 +35,7 @@ pub const STANDIN_NEIGHBOURS: usize = 5;
 pub(crate) struct Standins {
     loader: Option<StandinLoader>,
     window: Vec<StandinRequest>,
-    images: HashMap<(PathBuf, Option<String>), (Geometry, slint::Image)>,
+    images: HashMap<(PathBuf, Option<String>), (Geometry, slint::Image, StandinOrigin)>,
     /// Photos without a usable embedded preview, not asked for again.
     unavailable: HashSet<(PathBuf, Option<String>)>,
 }
@@ -42,7 +43,10 @@ pub(crate) struct Standins {
 impl Standins {
     pub fn new() -> Self {
         let store: Arc<dyn StandinStore> = crate::library::offline::standin_slot();
-        let loader = StandinLoader::with_store(STANDIN_LONG_EDGE, None, Some(store))
+        // As large as the saved previews, so one made for this screen is
+        // not halved (#526).
+        let long_edge = crate::library::offline::preview_long_edge().max(STANDIN_LONG_EDGE);
+        let loader = StandinLoader::with_store(long_edge, None, Some(store))
             .inspect_err(|error| {
                 eprintln!("lysarkiv warning: no stand-in thread: {error}");
             })
@@ -58,7 +62,7 @@ impl Standins {
     /// Keeps the stand-ins of `window` (most important first) framed as
     /// it asks, drops the rest and queues the missing ones.
     pub fn set_window(&mut self, window: Vec<StandinRequest>) {
-        self.images.retain(|(path, version), (geometry, _)| {
+        self.images.retain(|(path, version), (geometry, _, _)| {
             in_window(&window, path, version.as_deref(), *geometry)
         });
         self.unavailable.retain(|(path, version)| {
@@ -83,7 +87,31 @@ impl Standins {
     pub fn get(&self, path: &Path, version: Option<&str>) -> Option<slint::Image> {
         self.images
             .get(&(path.to_path_buf(), version.map(str::to_owned)))
-            .map(|(_, image)| image.clone())
+            .map(|(_, image, _)| image.clone())
+    }
+
+    /// The photo's saved preview rendered with its edits (#526), if that is
+    /// its stand-in: what Develop renders, at the screen's size.
+    pub fn developed(&self, path: &Path, version: Option<&str>) -> Option<slint::Image> {
+        self.images
+            .get(&(path.to_path_buf(), version.map(str::to_owned)))
+            .filter(|(_, _, origin)| *origin == StandinOrigin::DevelopedPreview)
+            .map(|(_, image, _)| image.clone())
+    }
+
+    /// Whether any version of `path` has its saved developed preview here.
+    pub fn has_developed(&self, path: &Path) -> bool {
+        self.images.iter().any(|((stored, _), (_, _, origin))| {
+            stored == path && *origin == StandinOrigin::DevelopedPreview
+        })
+    }
+
+    /// Drops the photo's stand-in: its edits changed, so neither its saved
+    /// preview nor its camera preview shows them (#526). Asked for again
+    /// with the window, when its saved preview may be made anew.
+    pub fn forget(&mut self, path: &Path, version: Option<&str>) {
+        self.images
+            .remove(&(path.to_path_buf(), version.map(str::to_owned)));
     }
 
     /// Collects finished stand-ins. Returns the time the stand-in of
@@ -119,8 +147,10 @@ impl Standins {
             }
             let geometry = standin.geometry;
             let version = standin.version.clone();
+            let origin = standin.origin;
             let (path, image) = to_image(standin);
-            self.images.insert((path, version), (geometry, image));
+            self.images
+                .insert((path, version), (geometry, image, origin));
         }
         arrived
     }

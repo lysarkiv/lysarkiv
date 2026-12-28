@@ -28,10 +28,10 @@ pub(super) fn register(registry: &Registry, context: &Context) {
     registry.register(
         CommandSpec::new(
             "library.previews.show",
-            "Offline Previews…",
-            "Shows Archive ▸ Offline Previews…: each network or external volume's policy, \
-             what it keeps and what each choice would cost, the budget for viewed \
-             previews and Free Space Now.",
+            "Previews…",
+            "Shows Archive ▸ Previews…: the disk all saved previews use, each network or \
+             external volume's policy, what it keeps and what each choice would cost, the \
+             budget for viewed previews and Free Space Now.",
         )
         .menu("Archive"),
         context.when(always),

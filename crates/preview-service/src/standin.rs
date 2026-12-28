@@ -40,6 +40,10 @@ pub struct StandinRequest {
     pub path: PathBuf,
     pub geometry: Geometry,
     pub version: Option<String>,
+    /// Only the photo's saved preview will do (an edited photo, whose
+    /// embedded preview would show it unedited, #526): the file is not
+    /// read.
+    pub stored_only: bool,
 }
 
 impl StandinRequest {
@@ -48,7 +52,13 @@ impl StandinRequest {
             path,
             geometry,
             version: None,
+            stored_only: false,
         }
+    }
+
+    pub fn stored_only(mut self) -> Self {
+        self.stored_only = true;
+        self
     }
 
     pub fn with_version(mut self, version: Option<&str>) -> Self {
@@ -202,6 +212,14 @@ fn load_request(
             decoded_in: started.elapsed(),
             origin: stored.origin,
         });
+    }
+    if request.stored_only {
+        return StandinResult::Unavailable {
+            path: path.to_path_buf(),
+            version: request.version.clone(),
+            geometry,
+            reason: "no saved preview".to_owned(),
+        };
     }
     let inspected = RawDecoder
         .inspect(

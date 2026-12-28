@@ -35,8 +35,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -47,7 +47,7 @@ use catalog_sqlite::{
 };
 use develop_settings::{DevelopSettings, RenderKey};
 use image::RgbImage;
-use raw_loader::{EmbeddedPreview, ExifOrientation, InspectOptions, RawDecoder};
+use raw_loader::{EmbeddedPreview, ExifOrientation, InspectOptions, MosaicSource, RawDecoder};
 use render_core::{RenderControl, RenderError};
 
 use crate::developed::{
@@ -57,8 +57,8 @@ use crate::developed::{
 };
 use crate::service::{Notify, ScanGate, set_utility_priority};
 use crate::thumbnail::{
-    EncodedPreview, PREVIEW_LONG_EDGE, ThumbnailPixels, ThumbnailStore, encode_preview,
-    make_thumbnail,
+    EncodedPreview, MAX_PREVIEW_LONG_EDGE, MIN_PREVIEW_LONG_EDGE, PREVIEW_LONG_EDGE,
+    ThumbnailPixels, ThumbnailStore, encode_preview, make_thumbnail,
 };
 
 /// The pass stops making previews when less than this is free on the
@@ -88,6 +88,9 @@ const FAILURES_BEFORE_SKIPPING: u32 = 5;
 const STATUS_INTERVAL: Duration = Duration::from_millis(500);
 /// How long a pass waits after the last poke before it plans.
 const QUIET: Duration = Duration::from_millis(750);
+/// How long a photo's edits must stop before its preview is made again
+/// (#526).
+pub const EDIT_QUIET: Duration = Duration::from_secs(2);
 /// How long the pass waits after the catalog could not be read before it
 /// plans again.
 const FAILURE_BACKOFF: Duration = Duration::from_secs(5);
@@ -179,6 +182,11 @@ fn candidate_camera(candidate: &PreviewCandidate) -> Option<String> {
 pub enum WantedPreview {
     Embedded {
         key: String,
+        /// What the photo would be developed with (its framing, or the
+        /// defaults): a developed preview of this look is as good, and
+        /// better for Develop, where the camera's colours would jump to
+        /// ours (#526).
+        look: Box<DevelopedLook>,
     },
     Developed {
         key: String,
@@ -187,6 +195,15 @@ pub enum WantedPreview {
         /// the photo's camera (#254).
         render_key: RenderKey,
     },
+}
+
+/// What an unedited photo's developed preview is made from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DevelopedLook {
+    photo: PhotoId,
+    fingerprint: String,
+    settings: DevelopSettings,
+    camera: Option<String>,
 }
 
 impl WantedPreview {
@@ -202,29 +219,77 @@ impl WantedPreview {
         without_preview: bool,
     ) -> Self {
         match developed_look(settings, without_preview) {
-            Some(settings) => {
-                let render_key = settings.resolved_render_key_for(camera);
-                Self::Developed {
-                    key: developed_key_at(photo, fingerprint, &render_key, PREVIEW_LONG_EDGE),
-                    settings: Box::new(settings),
-                    render_key,
-                }
-            }
+            Some(settings) => Self::developed_with(photo, fingerprint, settings, camera),
             None => Self::Embedded {
                 key: ThumbnailStore::preview_key(photo, fingerprint),
+                look: Box::new(DevelopedLook {
+                    photo: photo.clone(),
+                    fingerprint: fingerprint.to_owned(),
+                    settings: settings.cloned().unwrap_or_default(),
+                    camera: camera.map(str::to_owned),
+                }),
             },
+        }
+    }
+
+    fn developed_with(
+        photo: &PhotoId,
+        fingerprint: &str,
+        settings: DevelopSettings,
+        camera: Option<&str>,
+    ) -> Self {
+        let render_key = settings.resolved_render_key_for(camera);
+        // The key keeps the old preview size, so a preview made at
+        // another screen's size is the same preview (#526).
+        Self::Developed {
+            key: developed_key_at(photo, fingerprint, &render_key, PREVIEW_LONG_EDGE),
+            settings: Box::new(settings),
+            render_key,
         }
     }
 
     pub fn key(&self) -> &str {
         match self {
-            Self::Embedded { key } | Self::Developed { key, .. } => key,
+            Self::Embedded { key, .. } | Self::Developed { key, .. } => key,
         }
     }
 
     pub fn developed(&self) -> bool {
         matches!(self, Self::Developed { .. })
     }
+
+    /// The developed preview of the same look: itself when developed.
+    /// Resolves the camera profile like [`Self::of`].
+    pub fn developed_look(&self) -> Self {
+        match self {
+            Self::Developed { .. } => self.clone(),
+            Self::Embedded { look, .. } => Self::developed_with(
+                &look.photo,
+                &look.fingerprint,
+                look.settings.clone(),
+                look.camera.as_deref(),
+            ),
+        }
+    }
+
+    /// Whether the stored preview `entry` shows this look: the wanted one,
+    /// or for an unedited photo its developed look (#526).
+    pub fn shows(&self, entry: &CacheEntry) -> bool {
+        entry.cache_key == self.key()
+            || (!self.developed()
+                && entry.origin == PreviewOrigin::Developed
+                && entry.cache_key == self.developed_look().key())
+    }
+}
+
+/// The long edge of saved previews for a screen whose long edge is
+/// `screen` pixels (#526): the screen's size, at most
+/// [`MAX_PREVIEW_LONG_EDGE`] and at least [`MIN_PREVIEW_LONG_EDGE`];
+/// [`PREVIEW_LONG_EDGE`] when it is not known.
+pub fn preview_long_edge(screen: Option<u32>) -> u32 {
+    screen.map_or(PREVIEW_LONG_EDGE, |screen| {
+        screen.clamp(MIN_PREVIEW_LONG_EDGE, MAX_PREVIEW_LONG_EDGE)
+    })
 }
 
 /// What the pass is doing.
@@ -364,6 +429,8 @@ pub struct OfflineConfig {
     pub free_space_floor: u64,
     /// Free bytes on the disk holding a path (`statfs`; replaced in tests).
     pub free_space: fn(&Path) -> Option<u64>,
+    /// The long edge previews are made at ([`preview_long_edge`]).
+    pub long_edge: u32,
 }
 
 impl OfflineConfig {
@@ -375,6 +442,7 @@ impl OfflineConfig {
             scans: None,
             free_space_floor: FREE_SPACE_FLOOR,
             free_space: free_bytes,
+            long_edge: PREVIEW_LONG_EDGE,
         }
     }
 }
@@ -403,6 +471,30 @@ struct Requests {
     /// Shown photos or discards taken but not yet handled.
     handling: bool,
     focus: Option<PathBuf>,
+    /// Photos edited lately (#526): stale at once, made again once their
+    /// edits stop for [`EDIT_QUIET`].
+    edited: Vec<Edited>,
+}
+
+struct Edited {
+    path: PathBuf,
+    at: Instant,
+    /// Its preview is marked stale already.
+    marked: bool,
+}
+
+impl Edited {
+    fn left(&self) -> Duration {
+        EDIT_QUIET.saturating_sub(self.at.elapsed())
+    }
+}
+
+/// The photo open in Develop or the Loupe and, once decoded, its RAW
+/// (#526): its viewed preview renders from that, with no second read.
+#[derive(Default)]
+struct DevelopSource {
+    path: Option<PathBuf>,
+    mosaic: Option<Weak<MosaicSource>>,
 }
 
 struct Shared {
@@ -418,6 +510,30 @@ struct Shared {
     /// photos' previews (#441).
     local_mounts: Mutex<Vec<PathBuf>>,
     cancel: AtomicBool,
+    long_edge: AtomicU32,
+    develop: Mutex<DevelopSource>,
+}
+
+impl Shared {
+    /// `path`'s RAW, while Develop holds it decoded.
+    fn decoded(&self, path: &Path) -> Option<Arc<MosaicSource>> {
+        let develop = self.develop.lock().ok()?;
+        if develop.path.as_deref() != Some(path) {
+            return None;
+        }
+        develop.mosaic.as_ref()?.upgrade()
+    }
+
+    /// Whether `path` is open in Develop and its RAW is still being read.
+    fn decoding(&self, path: &Path) -> bool {
+        self.develop.lock().is_ok_and(|develop| {
+            develop.path.as_deref() == Some(path)
+                && develop
+                    .mosaic
+                    .as_ref()
+                    .is_none_or(|mosaic| mosaic.strong_count() == 0)
+        })
+    }
 }
 
 /// The offline previews' background pass and its catalog lookups.
@@ -443,6 +559,8 @@ impl OfflinePreviews {
             mounts: Mutex::new(Vec::new()),
             local_mounts: Mutex::new(Vec::new()),
             cancel: AtomicBool::new(false),
+            long_edge: AtomicU32::new(config.long_edge),
+            develop: Mutex::new(DevelopSource::default()),
         });
         let store = config.store.clone();
         let catalog_path = config.catalog_path.clone();
@@ -530,6 +648,59 @@ impl OfflinePreviews {
         });
     }
 
+    /// Makes previews at `long_edge` pixels from now on (the screen's,
+    /// [`preview_long_edge`]).
+    pub fn set_long_edge(&self, long_edge: u32) {
+        self.shared.long_edge.store(long_edge, Ordering::Release);
+    }
+
+    pub fn long_edge(&self) -> u32 {
+        self.shared.long_edge.load(Ordering::Acquire)
+    }
+
+    /// The photo open in Develop or the Loupe (#526), whose RAW Develop
+    /// reads: its viewed preview waits for [`Self::develop_decoded`]
+    /// rather than reading the file too.
+    pub fn set_develop_photo(&self, path: Option<&Path>) {
+        if let Ok(mut develop) = self.shared.develop.lock()
+            && develop.path.as_deref() != path
+        {
+            *develop = DevelopSource {
+                path: path.map(Path::to_path_buf),
+                mosaic: None,
+            };
+        }
+    }
+
+    /// Develop decoded `path`, the photo open in it: its preview renders
+    /// from `mosaic` (held only while Develop holds it), at the screen's
+    /// size and with its develop settings (#526).
+    pub fn develop_decoded(&self, path: &Path, mosaic: &Arc<MosaicSource>) {
+        let open = self.shared.develop.lock().is_ok_and(|mut develop| {
+            let open = develop.path.as_deref() == Some(path);
+            if open {
+                develop.mosaic = Some(Arc::downgrade(mosaic));
+            }
+            open
+        });
+        if open {
+            self.shown(path);
+        }
+    }
+
+    /// `path`'s develop settings changed (#526): its preview is stale now
+    /// and is made again once the edits stop for [`EDIT_QUIET`].
+    pub fn edited(&self, path: &Path) {
+        self.request(|requests| {
+            requests.edited.retain(|edited| edited.path != path);
+            requests.edited.push(Edited {
+                path: path.to_path_buf(),
+                at: Instant::now(),
+                marked: false,
+            });
+        });
+    }
+
     /// Evicts unpinned previews down to the budget now, offline volumes'
     /// included.
     pub fn free_space_now(&self) {
@@ -577,6 +748,7 @@ impl OfflinePreviews {
             return true;
         };
         requests.shown.is_empty()
+            && requests.edited.is_empty()
             && requests.discard.is_empty()
             && !requests.handling
             && !requests.free_now
@@ -648,8 +820,7 @@ impl OfflinePreviews {
                 camera.as_deref(),
                 photo_develops_without_preview(&photo),
             )
-            .key()
-                == entry.cache_key
+            .shows(&entry)
         });
         Some(StoredView {
             file: self.store.entry_path(&entry),
@@ -819,6 +990,10 @@ struct Pass {
     catalog: Option<(Library, EditCatalog)>,
     totals: OfflineStatus,
     last_status: Instant,
+    /// Previews made again at the screen's size since the app started, by
+    /// key and size (#526): one smaller only because its photo is, is not
+    /// made again on every view.
+    made_at: HashSet<(String, u32)>,
 }
 
 impl Pass {
@@ -829,6 +1004,7 @@ impl Pass {
             catalog: None,
             totals: OfflineStatus::default(),
             last_status: Instant::now(),
+            made_at: HashSet::new(),
         }
     }
 
@@ -847,20 +1023,37 @@ impl Pass {
                     let quiet = requests.poked.map_or(Duration::ZERO, |poked| {
                         QUIET.saturating_sub(poked.elapsed())
                     });
+                    let edits = requests
+                        .edited
+                        .iter()
+                        .map(|edited| {
+                            if edited.marked {
+                                edited.left()
+                            } else {
+                                Duration::ZERO
+                            }
+                        })
+                        .min();
                     if !requests.shown.is_empty()
                         || !requests.discard.is_empty()
+                        || edits.is_some_and(|left| left.is_zero())
                         || (replan && (quiet.is_zero() || requests.free_now))
                     {
                         break (requests.generation, replan);
                     }
-                    let woken = if replan {
-                        self.shared
+                    let wait = match (replan, edits) {
+                        (true, Some(edits)) => Some(quiet.min(edits)),
+                        (true, None) => Some(quiet),
+                        (false, edits) => edits,
+                    };
+                    let woken = match wait {
+                        Some(wait) => self
+                            .shared
                             .wake
-                            .wait_timeout(requests, quiet)
+                            .wait_timeout(requests, wait)
                             .map(|(requests, _)| requests)
-                            .ok()
-                    } else {
-                        self.shared.wake.wait(requests).ok()
+                            .ok(),
+                        None => self.shared.wake.wait(requests).ok(),
                     };
                     let Some(woken) = woken else {
                         return;
@@ -972,16 +1165,41 @@ impl Pass {
             let Ok(mut requests) = self.shared.requests.lock() else {
                 return Err(Interrupt::Stop);
             };
-            requests.handling = !requests.shown.is_empty() || !requests.discard.is_empty();
+            let mut edited = Vec::new();
+            let mut due = Vec::new();
+            for edit in &mut requests.edited {
+                if !edit.marked {
+                    edit.marked = true;
+                    edited.push(edit.path.clone());
+                }
+                if edit.left().is_zero() {
+                    due.push(edit.path.clone());
+                }
+            }
+            requests.edited.retain(|edit| !edit.left().is_zero());
+            let mut shown = std::mem::take(&mut requests.shown);
+            for path in due {
+                if !shown.contains(&path) {
+                    shown.push(path);
+                }
+            }
+            requests.handling =
+                !shown.is_empty() || !requests.discard.is_empty() || !edited.is_empty();
             (
-                std::mem::take(&mut requests.shown),
+                (shown, edited),
                 std::mem::take(&mut requests.discard),
                 requests.stop,
                 requests.generation,
             )
         };
+        let (shown, edited) = shown;
         if stop {
             return Err(Interrupt::Stop);
+        }
+        for path in edited {
+            if let Err(error) = self.mark_edited(&path) {
+                self.fail(&error);
+            }
         }
         for scope in discard {
             if let Err(error) = self.discard(&scope) {
@@ -1018,20 +1236,24 @@ impl Pass {
             .filter(|capture| capture.at.elapsed() < CAPTURE_LIFETIME)
     }
 
-    fn handle_shown(&mut self, path: &Path) -> Result<(), CatalogError> {
-        let now = now_ms();
+    /// The photo at `path` as the pass plans it: its candidate, volume,
+    /// file fingerprint and the preview it wants.
+    fn shown_photo(
+        &mut self,
+        path: &Path,
+    ) -> Result<Option<(PreviewCandidate, Volume, String, WantedPreview)>, CatalogError> {
         let library = self.library();
         let Some(photo) = library.photo_at_path(path)? else {
-            return Ok(());
+            return Ok(None);
         };
-        let Some((volume_id, candidate)) = library.preview_candidate(&photo.id, now)? else {
-            return Ok(());
+        let Some((volume_id, candidate)) = library.preview_candidate(&photo.id, now_ms())? else {
+            return Ok(None);
         };
         let Some(volume) = library.volume(volume_id)? else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(fingerprint) = candidate.fingerprint.clone() else {
-            return Ok(());
+            return Ok(None);
         };
         let edits = &self.catalog.as_ref().expect("opened").1;
         let settings = edits.committed_version_settings(&candidate.version)?;
@@ -1042,42 +1264,98 @@ impl Pass {
             candidate_camera(&candidate).as_deref(),
             candidate_without_preview(&candidate),
         );
-        let existing = candidate.preview.as_ref().map(|preview| &preview.entry);
-        let current = existing.is_some_and(|entry| entry.cache_key == wanted.key());
-        if current || candidate.need == PreviewNeed::Never {
-            if existing.is_some() {
-                self.library()
-                    .mark_previews_shown(std::slice::from_ref(&candidate.id), now)?;
-            }
+        Ok(Some((candidate, volume, fingerprint, wanted)))
+    }
+
+    /// `path` was just edited (#526): a preview that no longer shows its
+    /// settings is stale at once, before it is made again.
+    fn mark_edited(&mut self, path: &Path) -> Result<(), CatalogError> {
+        let Some((candidate, _, _, wanted)) = self.shown_photo(path)? else {
             return Ok(());
+        };
+        let Some(preview) = &candidate.preview else {
+            return Ok(());
+        };
+        let changed = !wanted.shows(&preview.entry)
+            && candidate.fingerprint.as_deref() == Some(preview.entry.source_fingerprint.as_str());
+        if changed && !preview.stale {
+            self.library()
+                .set_previews_stale(&[(candidate.id.clone(), true)])?;
         }
-        let made = match &wanted {
-            WantedPreview::Embedded { key } => match self.take_capture(path) {
-                Some(capture) => rgba_to_rgb(capture.width, capture.height, &capture.rgba8)
-                    .and_then(|image| encode_preview(&image).ok())
-                    .and_then(|encoded| {
-                        self.config
-                            .store
-                            .write_preview(
-                                key,
-                                &encoded,
-                                PreviewOrigin::Embedded,
-                                &fingerprint,
-                                None,
-                            )
-                            .ok()
-                    }),
-                // Shown before its stand-in was handed over: on this Mac,
-                // reading the embedded preview again is cheap (#441).
-                None if !volume.kind.offline_capable() => {
-                    self.render(&candidate.path, &fingerprint, &wanted).ok()
-                }
-                None => None,
-            },
-            WantedPreview::Developed { .. } if volume.state == VolumeState::Online => {
-                self.render(&candidate.path, &fingerprint, &wanted).ok()
+        Ok(())
+    }
+
+    /// Whether a stored preview is smaller than previews are made now, and
+    /// could be larger: one made before previews followed the screen
+    /// (#526), not made again at this size since the app started.
+    fn undersized(&self, entry: &CacheEntry, long_edge: u32) -> bool {
+        let edge = entry.width.max(entry.height);
+        edge < long_edge
+            && edge <= PREVIEW_LONG_EDGE
+            && !self.made_at.contains(&(entry.cache_key.clone(), long_edge))
+    }
+
+    fn handle_shown(&mut self, path: &Path) -> Result<(), CatalogError> {
+        let now = now_ms();
+        let Some((candidate, volume, fingerprint, wanted)) = self.shown_photo(path)? else {
+            return Ok(());
+        };
+        let existing = candidate.preview.as_ref().map(|preview| &preview.entry);
+        let long_edge = self.shared.long_edge.load(Ordering::Acquire);
+        let decoded = self.shared.decoded(path);
+        let made = if candidate.need == PreviewNeed::Never {
+            None
+        } else if let Some(source) = decoded.as_deref().filter(|_| candidate.indexed) {
+            // Develop has read the RAW: the preview is its developed look
+            // at the screen's size, from that read (#526), so Develop
+            // shows what it will render and the camera's colours never
+            // jump to ours.
+            let viewed = wanted.developed_look();
+            let wanted_now = existing
+                .is_none_or(|entry| !viewed.shows(entry) || self.undersized(entry, long_edge));
+            let made = wanted_now
+                .then(|| self.render(path, &fingerprint, &viewed, Some(source)).ok())
+                .flatten();
+            if let Some(entry) = &made {
+                self.made_at.insert((entry.cache_key.clone(), long_edge));
             }
-            WantedPreview::Developed { .. } => None,
+            made
+        } else if existing.is_some_and(|entry| wanted.shows(entry)) {
+            None
+        } else {
+            match &wanted {
+                WantedPreview::Embedded { key, .. } => match self.take_capture(path) {
+                    Some(capture) => rgba_to_rgb(capture.width, capture.height, &capture.rgba8)
+                        .and_then(|image| encode_preview(&image).ok())
+                        .and_then(|encoded| {
+                            self.config
+                                .store
+                                .write_preview(
+                                    key,
+                                    &encoded,
+                                    PreviewOrigin::Embedded,
+                                    &fingerprint,
+                                    None,
+                                )
+                                .ok()
+                        }),
+                    // Shown before its stand-in was handed over: on this
+                    // Mac, reading the embedded preview again is cheap
+                    // (#441).
+                    None if !volume.kind.offline_capable() => self
+                        .render(&candidate.path, &fingerprint, &wanted, None)
+                        .ok(),
+                    None => None,
+                },
+                // Not while Develop reads the RAW: that read makes it.
+                WantedPreview::Developed { .. }
+                    if volume.state == VolumeState::Online && !self.shared.decoding(path) =>
+                {
+                    self.render(&candidate.path, &fingerprint, &wanted, None)
+                        .ok()
+                }
+                WantedPreview::Developed { .. } => None,
+            }
         };
         match made {
             Some(entry) => {
@@ -1152,15 +1430,18 @@ impl Pass {
         Ok(())
     }
 
-    /// Makes the preview `wanted` from the original at `path`.
+    /// Makes the preview `wanted` at the screen's size from the original at
+    /// `path`, or a developed one from `decoded`, its RAW as Develop read it.
     fn render(
         &self,
         path: &Path,
         fingerprint: &str,
         wanted: &WantedPreview,
+        decoded: Option<&MosaicSource>,
     ) -> io::Result<CacheEntry> {
+        let long_edge = self.shared.long_edge.load(Ordering::Acquire);
         match wanted {
-            WantedPreview::Embedded { key } => {
+            WantedPreview::Embedded { key, .. } => {
                 let inspection = RawDecoder
                     .inspect(
                         path,
@@ -1172,8 +1453,7 @@ impl Pass {
                 let preview = inspection
                     .preview
                     .ok_or_else(|| io::Error::other("no embedded preview"))?;
-                let image =
-                    make_thumbnail(preview, inspection.capture.orientation, PREVIEW_LONG_EDGE)?;
+                let image = make_thumbnail(preview, inspection.capture.orientation, long_edge)?;
                 let encoded = encode_preview(&image)?;
                 self.config.store.write_preview(
                     key,
@@ -1193,10 +1473,11 @@ impl Pass {
                     cancel: Some(&self.shared.cancel),
                     worker_start: Some(set_utility_priority),
                 };
+                let source = decoded.map_or(DevelopedSource::File(path), DevelopedSource::Decoded);
                 let image = render_developed_at(
-                    DevelopedSource::File(path),
+                    source,
                     settings,
-                    PREVIEW_LONG_EDGE,
+                    long_edge,
                     RenderPriority::Background,
                     &control,
                 )
@@ -1514,7 +1795,7 @@ impl Pass {
                 else {
                     continue;
                 };
-                let stale = preview.entry.cache_key != wanted.key()
+                let stale = !wanted.shows(&preview.entry)
                     && candidate.fingerprint.as_deref()
                         == Some(preview.entry.source_fingerprint.as_str());
                 if stale != preview.stale {
@@ -1616,7 +1897,7 @@ impl Pass {
                 let current = candidate
                     .preview
                     .as_ref()
-                    .is_some_and(|preview| preview.entry.cache_key == wanted.key());
+                    .is_some_and(|preview| wanted.shows(&preview.entry));
                 if current {
                     continue;
                 }
@@ -1669,7 +1950,7 @@ impl Pass {
                 return Ok(PassEnd::LowDisk);
             }
             let fingerprint = candidate.fingerprint.clone().unwrap_or_default();
-            match self.render(&candidate.path, &fingerprint, &wanted) {
+            match self.render(&candidate.path, &fingerprint, &wanted, None) {
                 Ok(entry) => {
                     failures.remove(&plan.volume.id);
                     match self.record(candidate, &entry, false) {
@@ -1775,7 +2056,7 @@ impl Pass {
                 for candidate in &plan.candidates {
                     let wanted = plan.wanted(candidate);
                     let current = match (&candidate.preview, &wanted) {
-                        (Some(preview), Some(wanted)) => preview.entry.cache_key == wanted.key(),
+                        (Some(preview), Some(wanted)) => wanted.shows(&preview.entry),
                         _ => false,
                     };
                     match (&candidate.preview, &candidate.thumbnail) {
@@ -1902,10 +2183,9 @@ mod tests {
         assert!(!plain.developed());
         let mut framed = DevelopSettings::default();
         framed.adjustments.geometry.quarter_turns = 1;
-        assert_eq!(
-            WantedPreview::of(&photo, "fp", Some(&framed), None, false),
-            plain
-        );
+        let turned = WantedPreview::of(&photo, "fp", Some(&framed), None, false);
+        assert!(!turned.developed());
+        assert_eq!(turned.key(), plain.key());
         let mut edited = DevelopSettings::default();
         edited.adjustments.light.exposure_ev = 0.5;
         let developed = WantedPreview::of(&photo, "fp", Some(&edited), None, false);
@@ -1948,6 +2228,55 @@ mod tests {
             WantedPreview::of(&photo, "fp", Some(&edited), None, false),
             "edits are developed either way"
         );
+    }
+
+    /// An unedited photo's preview may be its developed look rather than
+    /// its camera preview (#526): both show it, an edit shows in neither.
+    #[test]
+    fn an_unedited_photo_is_shown_by_its_developed_look_too() {
+        let photo = PhotoId::from_catalog("a");
+        let entry = |key: &str, origin| CacheEntry {
+            kind: catalog_sqlite::PreviewKind::Preview,
+            storage: Storage::Durable,
+            cache_key: key.to_owned(),
+            pipeline_version: 1,
+            origin,
+            width: 3840,
+            height: 2560,
+            byte_size: 1,
+            source_fingerprint: "fp".to_owned(),
+            edit_revision: None,
+        };
+        let plain = WantedPreview::of(&photo, "fp", None, None, false);
+        let developed = plain.developed_look();
+        assert!(developed.developed());
+        assert!(plain.shows(&entry(plain.key(), PreviewOrigin::Embedded)));
+        assert!(plain.shows(&entry(developed.key(), PreviewOrigin::Developed)));
+        let mut framed = DevelopSettings::default();
+        framed.adjustments.geometry.quarter_turns = 1;
+        let turned = WantedPreview::of(&photo, "fp", Some(&framed), None, false);
+        assert!(
+            !turned.shows(&entry(developed.key(), PreviewOrigin::Developed)),
+            "framing is rendered"
+        );
+        assert!(turned.shows(&entry(
+            turned.developed_look().key(),
+            PreviewOrigin::Developed
+        )));
+        let mut edited = DevelopSettings::default();
+        edited.adjustments.light.exposure_ev = 0.5;
+        let edited = WantedPreview::of(&photo, "fp", Some(&edited), None, false);
+        assert!(!edited.shows(&entry(plain.key(), PreviewOrigin::Embedded)));
+        assert!(!edited.shows(&entry(developed.key(), PreviewOrigin::Developed)));
+        assert_eq!(edited.developed_look(), edited);
+    }
+
+    #[test]
+    fn previews_follow_the_screen_within_bounds() {
+        assert_eq!(preview_long_edge(None), PREVIEW_LONG_EDGE);
+        assert_eq!(preview_long_edge(Some(2880)), 2880);
+        assert_eq!(preview_long_edge(Some(5120)), MAX_PREVIEW_LONG_EDGE);
+        assert_eq!(preview_long_edge(Some(640)), MIN_PREVIEW_LONG_EDGE);
     }
 
     #[test]

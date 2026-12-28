@@ -8,7 +8,8 @@ Offline Previews… and the offline UI (the bullets from *Viewing offline*
 on).
 
 - **Schema (library v10).** `volumes.preview_policy` (`none`, `viewed`,
-  `selected`, `all`; `selected` by default) and `preview_rules_json`
+  `selected`, `all`; the column defaults to `selected`, but volumes added
+  since #526 are written `viewed`) and `preview_rules_json`
   (`{"picked":true}` by default; `rating`, `months`, `collection`);
   `folders.offline` (`pin`, `exclude` or null); `preview_cache.store`
   (`cache` or `durable`), `last_shown_unix_ms` and `stale`, with an
@@ -18,8 +19,10 @@ on).
 - **The durable store.** `<archive>.previews/` beside the archive, outside
   `~/Library/Caches`, so macOS never purges it: `thumbnails/…` for every
   photo on a network or external volume (`ThumbnailKeeping::Durable`, a
-  trial; `cache` moves them back) and `previews/…`, 2048 px JPEGs at
-  quality 85 (`PREVIEW_LONG_EDGE`), embedded or developed. Photos on
+  trial; `cache` moves them back) and `previews/…`, JPEGs at quality 85,
+  embedded or developed, sized for the largest screen (#526,
+  `preview_long_edge`: its long edge in pixels, 1024 to 3840; 2048,
+  `PREVIEW_LONG_EDGE`, before #526 and when the screen is not known). Photos on
   This Mac keep using the purgeable cache. `ThumbnailStore` writes and
   reads both and records which store an entry is in; thumbnails already
   in the cache move over in batches.
@@ -53,6 +56,26 @@ on).
   (`capture`, the last eight, five minutes at most), so it costs one JPEG
   encode and no extra read; an edited photo's developed preview is
   rendered in the background instead.
+- **From Develop's read (#526).** `set_develop_photo` names the photo
+  open in Develop or the Loupe; while its RAW is being read, its viewed
+  preview waits, and `develop_decoded` (a weak reference to the pool's
+  `MosaicSource`) has it rendered from that read: the photo's developed
+  look (`WantedPreview::developed_look`, its edits or, unedited, the
+  defaults with its framing), Film included, at the screen's size. It
+  replaces a camera preview, a stale one or one made smaller than the
+  screen before #526 (once per size per run, `made_at`). An unedited
+  photo's developed look counts as current (`WantedPreview::shows`), so
+  Develop's stand-in is what it renders and the swap shows no jump in
+  colour. The key of a developed preview keeps the 2048 size, so the
+  same look at another size is the same preview; nothing is made again
+  in bulk: *All* still makes the camera's preview for photos not viewed.
+- **Edits (#526).** `edited(path)` (each committed change in Develop)
+  marks the preview stale at once; once edits stop for `EDIT_QUIET` (2 s)
+  it is made again as if shown, from Develop's read when it has one.
+  Develop asks for an edited photo's saved preview only
+  (`StandinRequest::stored_only`) and shows it, when current, in place
+  of the developed thumbnail; a change of edits drops it from the
+  stand-ins (`Standins::forget_developed`).
 - **Eviction.** Unpinned previews (viewed, or no longer qualifying) share
   the budget, least recently shown first; previews of an offline volume
   are never evicted, pinned or not. `free_space_now` (Free Space Now)
@@ -134,8 +157,10 @@ on).
   local, present original) and `thumbnail_only` (an offline-capable
   volume, no stored preview). When the open photo's volume comes or goes,
   it is opened again (`reopen`).
-- **Offline Previews….** `ui/offline.slint`, a sheet over the window
-  (`library.previews.show`, Library menu). Each row's policy comes from
+- **Previews….** `ui/offline.slint`, a sheet over the window
+  (`library.previews.show`, Archive menu; Offline Previews… before #526).
+  It shows the total every saved preview takes (`total`, from the pass's
+  `preview_bytes`) and the size they are made at. Each row's policy comes from
   the archive at once, its usage and costs from the pass's last summary;
   segments, rule chips and buttons run the `library.previews.*`
   commands, so the sheet has no state of its own beyond the disclosure.

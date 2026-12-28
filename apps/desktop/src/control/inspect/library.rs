@@ -81,7 +81,7 @@ pub(in crate::control) fn add(
         // policy, rules, usage and the cost of each choice (#227).
         report["offline_previews"] = library.previews_report();
         // The open photo's chip and notice, the candidate's chip and
-        // Offline Previews… as shown (#227 step 3).
+        // Previews… as shown (#227 step 3, #526).
         report["offline_view"] = library.offline_view_report(app);
         // Missing Photos, the detected moves and the relink sheet
         // (#227 step 4).

@@ -306,8 +306,9 @@ fn thumbnails_of_a_share_are_durable_and_survive_a_cache_purge() {
         assert_eq!(thumbnail.storage, Storage::Durable);
         assert!(setup.store.entry_path(thumbnail).is_file());
     }
-    // Under the default policy (Selected, picked) nothing is made until a
-    // photo is picked.
+    // Under Selected (picked) nothing is made until a photo is picked. New
+    // drives start on As viewed (#526); older ones may be on Selected.
+    setup.set_policy(PreviewPolicy::Selected);
     assert!(
         library
             .stored_preview(&setup.photos[0].id)
@@ -602,6 +603,88 @@ fn a_viewed_photo_on_this_mac_keeps_its_preview_and_follows_its_edits() {
     assert!(previews.wait_settled(SETTLE));
     assert!(setup.library().stored_preview(&other.id).unwrap().is_none());
     assert_eq!(previews.status().local.previews, 2, "made before, kept");
+}
+
+/// A photo open in Develop (#526): its preview waits for Develop's read
+/// of the RAW and is then its developed look at the screen's size, made
+/// from that read, in place of the camera's preview it had. An edit makes
+/// it stale at once, and it is made again once the edits stop.
+#[test]
+fn a_photo_open_in_develop_gets_its_developed_look_from_that_read() {
+    require_raw_fixtures!(FIXTURES);
+    let setup = Setup::local("develop-decoded");
+    let previews = setup.previews(plenty);
+    previews.set_long_edge(3000);
+    settle(&previews);
+    let photo = &setup.photos[2];
+    show(&previews, photo);
+    let embedded = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("the camera's preview, as before");
+    assert_eq!(embedded.entry.origin, PreviewOrigin::Embedded);
+
+    previews.set_develop_photo(Some(&photo.path));
+    previews.shown(&photo.path);
+    assert!(previews.wait_settled(SETTLE));
+    let made = previews.status().made;
+    let camera = raw_loader::RawDecoder.decode(&photo.path).expect("decode");
+    let process = DevelopSettings::default()
+        .to_edit_parameters()
+        .expect("edits")
+        .process;
+    let mosaic = Arc::new(raw_loader::MosaicSource::for_process(camera, process).expect("mosaic"));
+    // Nothing reads the file from here on.
+    let away = setup.base.join("away.pef");
+    fs::rename(&photo.path, &away).unwrap();
+    previews.develop_decoded(&photo.path, &mosaic);
+    assert!(previews.wait_settled(SETTLE));
+    let developed = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("developed");
+    assert_eq!(developed.entry.origin, PreviewOrigin::Developed);
+    assert_eq!(developed.entry.width.max(developed.entry.height), 3000);
+    assert!(!developed.stale);
+    let view = previews.stored_view(&photo.path).expect("view");
+    assert!(
+        view.current,
+        "an unedited photo's developed look is current"
+    );
+    assert_eq!(setup.preview_files(), 1, "the camera's preview is replaced");
+    assert_eq!(previews.status().made, made + 1);
+    // Shown again: nothing to make.
+    previews.develop_decoded(&photo.path, &mosaic);
+    assert!(previews.wait_settled(SETTLE));
+    assert_eq!(previews.status().made, made + 1);
+
+    save_exposure(&setup, photo, 0.5);
+    previews.edited(&photo.path);
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while !setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("kept")
+        .stale
+    {
+        assert!(std::time::Instant::now() < deadline, "not stale at once");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!previews.stored_view(&photo.path).expect("view").current);
+    assert!(!previews.settled(), "made again once the edits stop");
+    assert!(previews.wait_settled(SETTLE));
+    let redrawn = setup
+        .library()
+        .stored_preview(&photo.id)
+        .unwrap()
+        .expect("redrawn");
+    assert!(!redrawn.stale);
+    assert_ne!(redrawn.entry.cache_key, developed.entry.cache_key);
+    assert!(previews.stored_view(&photo.path).expect("view").current);
+    fs::rename(&away, &photo.path).unwrap();
 }
 
 /// *All photos* (#441) makes every local photo's preview in the background

@@ -606,6 +606,7 @@ impl LibraryController {
                 let mut config = OfflineConfig::new(path.clone(), index.thumbnails());
                 config.notify = Some(Arc::clone(&notify));
                 config.scans = Some(index.scan_gate());
+                config.long_edge = offline::preview_long_edge();
                 OfflinePreviews::start(config)
                     .inspect_err(|error| eprintln!("library: no offline previews: {error}"))
                     .ok()
@@ -1651,6 +1652,13 @@ impl LibraryController {
         if !self.looks.set_settings(photo, settings) {
             return;
         }
+        // Its saved preview is stale now and made again once the edits
+        // stop (#526).
+        if let (Some(offline), Some(path)) =
+            (&self.offline, self.photo(photo).map(|p| p.path.clone()))
+        {
+            offline.edited(&path);
+        }
         if let Some(&row) = self.row_of.get(photo) {
             self.looks.refresh(
                 &self.rows[row],
@@ -2475,6 +2483,15 @@ impl LibraryController {
             if self.develop_photo.is_some() {
                 self.previews_changed();
             }
+            // Develop reads its RAW: its preview is made from that read
+            // (#526), not from a second one.
+            if let Some(offline) = &self.offline {
+                let path = id
+                    .as_ref()
+                    .and_then(|id| self.photo(id))
+                    .map(|photo| photo.path.clone());
+                offline.set_develop_photo(path.as_deref());
+            }
             self.shown_large(id.as_ref());
         }
         if let Some(renderer) = &self.renderer {
@@ -2489,6 +2506,9 @@ impl LibraryController {
     /// developed thumbnail renders from `mosaic` rather than decoding the
     /// file a second time (#291 review).
     pub fn develop_decoded(&mut self, path: &Path, mosaic: &Arc<raw_loader::MosaicSource>) {
+        if let Some(offline) = &self.offline {
+            offline.develop_decoded(path, mosaic);
+        }
         let (Some(renderer), Some(photo)) = (
             &self.renderer,
             self.develop_photo.as_ref().and_then(|id| self.photo(id)),

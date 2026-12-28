@@ -215,12 +215,15 @@ fn needs(library: &Library, volume: VolumeId, ids: &[PhotoId]) -> Vec<PreviewNee
 
 use PreviewNeed::{Never, Pinned, Viewed};
 
+/// A drive added since #526 keeps the previews of photos as they are
+/// viewed; *Selected*'s rules still start with Picked for when it is
+/// chosen. Drives added before keep their policy (see the v9 migration).
 #[test]
-fn a_new_volume_keeps_picked_photos_offline_by_default() {
+fn a_new_volume_keeps_viewed_photos_by_default() {
     let workspace = Workspace::new("defaults");
     let (mut library, volume, ids) = catalog(&workspace);
     let settings = settings_of(&library, volume);
-    assert_eq!(settings.policy, PreviewPolicy::Selected);
+    assert_eq!(settings.policy, PreviewPolicy::Viewed);
     assert_eq!(settings.rules, PreviewRules::default());
     assert!(settings.rules.picked);
     assert_eq!(library.preview_budget().unwrap(), DEFAULT_PREVIEW_BUDGET);
@@ -232,6 +235,10 @@ fn a_new_volume_keeps_picked_photos_offline_by_default() {
     assert_eq!(needs(&library, volume, &ids), [Viewed; 5]);
     library
         .set_flag(std::slice::from_ref(&ids[1]), Flag::Picked)
+        .unwrap();
+    assert_eq!(needs(&library, volume, &ids), [Viewed; 5]);
+    library
+        .set_preview_policy(volume, PreviewPolicy::Selected, None)
         .unwrap();
     assert_eq!(
         needs(&library, volume, &ids),
