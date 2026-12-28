@@ -1219,8 +1219,9 @@ fn render_previews_for_a_folder_waits_for_develops_read() {
         .expect("edits")
         .process;
     let mosaic = Arc::new(raw_loader::MosaicSource::for_process(camera, process).expect("mosaic"));
-    // Develop opens it; nothing reads the file from here on.
+    // Develop opens it and reads it; nothing reads the file from here on.
     previews.set_develop_photo(Some(&photo.path));
+    previews.set_develop_reading(Some(&photo.path));
     let away = setup.base.join("away.raf");
     fs::rename(&photo.path, &away).unwrap();
 
@@ -1253,4 +1254,74 @@ fn render_previews_for_a_folder_waits_for_develops_read() {
     assert!(!stored.stale);
     assert_eq!(previews.status().made, made + 3, "each made once");
     fs::rename(&away, &photo.path).unwrap();
+}
+
+/// Render Previews for This Folder never waits on a photo Develop is not
+/// reading (#526): one open in the Loupe, which holds its read, or one
+/// whose read failed, is made from its file. One Develop says it reads
+/// but never hands over is made from its file after a while.
+#[test]
+fn render_previews_for_a_folder_waits_only_for_a_read_under_way() {
+    require_raw_fixtures!(FIXTURES);
+    let setup = Setup::new("render-folder-no-read");
+    let previews = setup.previews(plenty);
+    previews.set_long_edge(1024);
+    settle(&previews);
+    let folder = setup.share.join("2024");
+    let last = &setup.photos[2];
+    let finish = |what: &str, started: std::time::Instant, within: Duration| {
+        assert!(previews.wait_settled(SETTLE), "{what}");
+        let render = previews.status().folder.expect("progress");
+        assert_eq!(
+            render.state,
+            FolderRenderState::Finished,
+            "{what}: {render:?}"
+        );
+        assert_eq!(render.failed, 0, "{what}: {render:?}");
+        assert!(
+            started.elapsed() < within,
+            "{what}: {:?}",
+            started.elapsed()
+        );
+        render
+    };
+    let discard = || {
+        previews.discard(catalog_sqlite::PreviewScope::Volume(setup.volume()));
+        assert!(previews.wait_settled(SETTLE));
+        assert_eq!(setup.preview_files(), 0);
+    };
+
+    // The Loupe holds its read: the photo is open, nothing reads it.
+    previews.set_develop_photo(Some(&last.path));
+    let started = std::time::Instant::now();
+    previews.render_folder(&folder, false);
+    let render = finish("the Loupe's photo", started, Duration::from_secs(8));
+    assert_eq!(render.made, 3);
+
+    // Develop's read starts and fails: it ends, and the file is read.
+    discard();
+    previews.set_develop_reading(Some(&last.path));
+    previews.render_folder(&folder, false);
+    let deadline = std::time::Instant::now() + SETTLE;
+    while previews
+        .folder_render()
+        .is_none_or(|render| render.done < 2)
+    {
+        assert!(std::time::Instant::now() < deadline, "the other photos");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let started = std::time::Instant::now();
+    previews.set_develop_reading(None);
+    let render = finish("a failed read", started, Duration::from_secs(8));
+    assert_eq!(render.made, 3);
+
+    // Develop says it reads and never hands over: after the limit, the
+    // file is read.
+    discard();
+    previews.set_develop_reading(Some(&last.path));
+    let started = std::time::Instant::now();
+    previews.render_folder(&folder, false);
+    let render = finish("a read never handed over", started, Duration::from_secs(40));
+    assert_eq!(render.made, 3);
+    assert!(started.elapsed() >= Duration::from_secs(10));
 }

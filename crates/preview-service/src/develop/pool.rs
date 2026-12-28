@@ -775,6 +775,14 @@ impl DevelopPool {
             .is_some_and(|entry| entry.view.is_none() && !entry.failed)
     }
 
+    /// Whether the visible photo's read has started and not failed (#526):
+    /// it is being read, or is read.
+    pub fn current_read_started(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|entry| entry.view.is_some() && !entry.failed)
+    }
+
     /// Updates the visible photo's edits (same process).
     pub fn set_current_edits(&mut self, edits: EditParameters) {
         if let Some(entry) = &mut self.current {

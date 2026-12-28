@@ -86,6 +86,21 @@ pub fn install_callbacks(
     });
 
     let controller = Rc::downgrade(library);
+    editor.develop.set_reading_listener(move |path| {
+        let Some(library) = controller.upgrade() else {
+            return;
+        };
+        if let Ok(library) = library.try_borrow() {
+            library.develop_reading(path);
+            return;
+        }
+        let path = path.map(Path::to_path_buf);
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            library.borrow().develop_reading(path.as_deref());
+        });
+    });
+
+    let controller = Rc::downgrade(library);
     editor.set_profiles_listener(move || {
         let Some(library) = controller.upgrade() else {
             return;
@@ -557,6 +572,7 @@ pub(crate) fn open_folder(
 /// Shows the grid as it was left: same scroll position and selection. The
 /// Loupe closes with it; D or E opens Develop or the Loupe again.
 pub fn show_grid(app: &AppWindow, library: &RefCell<LibraryController>) {
+    library.borrow().develop_closed();
     app.global::<LibraryState>().set_active(true);
     app.global::<LoupeState>().set_active(false);
     crate::loupe::hide_toast(app);

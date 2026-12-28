@@ -507,6 +507,9 @@ impl Edited {
 struct DevelopSource {
     path: Option<PathBuf>,
     mosaic: Option<Weak<MosaicSource>>,
+    /// The RAW Develop says it is reading now
+    /// ([`OfflinePreviews::set_develop_reading`]).
+    reading: Option<PathBuf>,
 }
 
 struct Shared {
@@ -687,11 +690,20 @@ impl OfflinePreviews {
         if let Ok(mut develop) = self.shared.develop.lock()
             && develop.path.as_deref() != path
         {
-            *develop = DevelopSource {
-                path: path.map(Path::to_path_buf),
-                mosaic: None,
-            };
+            develop.path = path.map(Path::to_path_buf);
+            develop.mosaic = None;
         }
+    }
+
+    /// Develop started reading the RAW at `path`, or (`None`) that read
+    /// ended: decoded, failed, or the photo was left (#526). Render
+    /// Previews for This Folder waits for that read rather than reading
+    /// the file too.
+    pub fn set_develop_reading(&self, path: Option<&Path>) {
+        if let Ok(mut develop) = self.shared.develop.lock() {
+            develop.reading = path.map(Path::to_path_buf);
+        }
+        self.shared.wake.notify_all();
     }
 
     /// Develop decoded `path`, the photo open in it: its preview renders

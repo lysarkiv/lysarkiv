@@ -88,7 +88,12 @@ on).
   between two photos. Each photo is read from the catalog again just
   before it is made, so one made meanwhile is not made twice. A photo
   Develop is reading goes last, and the job waits for that read (which
-  makes its preview), so its RAW is read once. `stop_folder_render` cancels the render under way
+  makes its preview), so its RAW is read once. Develop says when it reads
+  (`set_develop_reading`, from the pool's visible read starting until its
+  first frame, a failure or another photo); the Loupe, which holds its
+  read, never makes the job wait. The wait ends after 10 s at most
+  (`DEVELOP_WAIT_LIMIT`), and then the file is read. Going back to the
+  grid clears the develop photo (`develop_closed`). `stop_folder_render` cancels the render under way
   (`folder_cancel`) and keeps what was made. It also ends when the drive
   is not connected, five photos in a row can't be read, the disk is
   nearly full (`FREE_SPACE_FLOOR`), or unpinned previews fill the budget.

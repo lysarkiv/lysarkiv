@@ -2551,16 +2551,17 @@ impl LibraryController {
             if self.develop_photo.is_some() {
                 self.previews_changed();
             }
-            // Develop reads its RAW: its preview is made from that read
-            // (#526), not from a second one.
-            if let Some(offline) = &self.offline {
-                let path = id
-                    .as_ref()
-                    .and_then(|id| self.photo(id))
-                    .map(|photo| photo.path.clone());
-                offline.set_develop_photo(path.as_deref());
-            }
             self.shown_large(id.as_ref());
+        }
+        // Develop reads its RAW: its preview is made from that read
+        // (#526), not from a second one. Told every time, as leaving for
+        // the grid clears it.
+        if let Some(offline) = &self.offline {
+            let path = id
+                .as_ref()
+                .and_then(|id| self.photo(id))
+                .map(|photo| photo.path.clone());
+            offline.set_develop_photo(path.as_deref());
         }
         if let Some(renderer) = &self.renderer {
             renderer.set_develop_photo(id.clone());
@@ -2568,6 +2569,22 @@ impl LibraryController {
         self.develop_photo = id;
         self.reveal_in_strip();
         self.update_ui();
+    }
+
+    /// Develop and the Loupe gave way to the grid: no photo is open in
+    /// them for the saved previews to wait on (#526).
+    pub fn develop_closed(&self) {
+        if let Some(offline) = &self.offline {
+            offline.set_develop_photo(None);
+        }
+    }
+
+    /// Develop started reading the RAW at `path`, or (`None`) stopped
+    /// (#526).
+    pub fn develop_reading(&self, path: Option<&Path>) {
+        if let Some(offline) = &self.offline {
+            offline.set_develop_reading(path);
+        }
     }
 
     /// Develop decoded the photo at `path`, the one open in it: its

@@ -13,8 +13,8 @@
 //!   policy's work. Photos shown or edited meanwhile are handled between
 //!   two photos, and each photo is looked at again just before it is made:
 //!   one made meanwhile (by Develop's read, say) is not made twice. A
-//!   photo Develop is reading goes last, and the job waits for that read,
-//!   so its RAW is read once.
+//!   photo Develop says it is reading goes last, and the job waits for
+//!   that read (at most [`DEVELOP_WAIT_LIMIT`]), so its RAW is read once.
 //! - **Stopping.** [`OfflinePreviews::stop_folder_render`] stops it at
 //!   once: a render under way is cancelled, and what was made stays. It
 //!   also stops when the drive goes away, the disk is nearly full, or the
@@ -23,7 +23,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use catalog_sqlite::{CatalogError, PreviewCandidate, PreviewNeed, Volume, VolumeState};
 
@@ -82,6 +82,9 @@ pub struct FolderRender {
 const SCAN_WAIT: Duration = Duration::from_millis(250);
 /// How long the job waits at a time for Develop's read of a photo.
 const DEVELOP_WAIT: Duration = Duration::from_millis(50);
+/// The longest the job waits for Develop's read of one photo; then it
+/// reads the file itself.
+const DEVELOP_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 impl OfflinePreviews {
     /// Makes the missing and stale previews of every photo in `folder`
@@ -309,13 +312,14 @@ impl Pass {
         Ok((photos, work))
     }
 
-    /// Whether Develop is reading `path` now: it is open there and not
-    /// decoded yet.
+    /// Whether Develop is reading `path` now: it says so, the photo is
+    /// still open there, and its read has not been handed over yet.
     fn develop_reading(&self, path: &Path) -> bool {
-        self.shared
-            .develop
-            .lock()
-            .is_ok_and(|develop| develop.path.as_deref() == Some(path) && develop.mosaic.is_none())
+        self.shared.develop.lock().is_ok_and(|develop| {
+            develop.reading.as_deref() == Some(path)
+                && develop.path.as_deref() == Some(path)
+                && develop.mosaic.is_none()
+        })
     }
 
     fn folder_job(
@@ -347,6 +351,8 @@ impl Pass {
         });
         let mut work: VecDeque<_> = work.into();
         let mut failures = 0;
+        // The photo the job waits on Develop's read of, and since when.
+        let mut waiting: Option<(PathBuf, Instant)> = None;
         while let Some(planned) = work.pop_front() {
             if self.folder_asked() {
                 return Ok(Outcome::Replaced);
@@ -364,13 +370,22 @@ impl Pass {
                 }
                 continue;
             }
-            if self.develop_reading(&planned.path) {
+            if self.develop_reading(&planned.path) && !work.is_empty() {
                 // Develop is reading it: its read makes the preview, so the
-                // RAW is read once. The other photos go first; then the job
-                // waits for that read, handling photos shown meanwhile.
-                if !work.is_empty() {
-                    work.push_back(planned);
-                    continue;
+                // RAW is read once. The other photos go first.
+                work.push_back(planned);
+                continue;
+            }
+            let waited = match &waiting {
+                Some((path, since)) if *path == planned.path => since.elapsed(),
+                _ => Duration::ZERO,
+            };
+            if self.develop_reading(&planned.path) && waited < DEVELOP_WAIT_LIMIT {
+                // Then the job waits for that read, handling photos shown
+                // meanwhile, at most DEVELOP_WAIT_LIMIT; after that it
+                // reads the file itself.
+                if waited.is_zero() {
+                    waiting = Some((planned.path.clone(), Instant::now()));
                 }
                 work.push_front(planned);
                 if self.sleep(DEVELOP_WAIT) {
