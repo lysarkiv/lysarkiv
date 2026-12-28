@@ -14,8 +14,9 @@ with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 Lysarkiv is a digital photo archive with a RAW editor built in. It keeps
 track of your photos wherever they live: on the internal disk, an external
 drive or a share. You can sort and cull them, develop RAW and other photos,
-and export the results. Your originals stay as they are. Ratings, edits and
-collections live in a local archive file, so you can always change your mind.
+and export the results. Edits never change your originals, and nothing is
+deleted unless you ask. Ratings, edits and collections live in a local
+archive file, so you can always change your mind.
 
 - **Import and organise.** Bring photos in from a card or a folder, where
   they are or copied to a destination. Folders, collections and keywords
