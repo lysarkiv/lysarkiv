@@ -273,11 +273,13 @@ shot).
 
 | Image | Shows | Window (logical px) |
 |---|---|---|
-| `grid.jpg` | The grid with flags, stars and labels, `DSCF9953` selected | 1000 × 740 |
+| `grid.jpg` | The sample folder with `DSCF9953` selected, plus the Archive sidebar | 1280 × 740 |
 | `develop.jpg` | `DSCF0289` in Develop | 1280 × 800 |
 | `film.jpg` | `DSCF0354` with Kodak Portra 400 on Portra Endura, Film panel open | 1280 × 800 |
 
 Each is saved as a JPEG at half the Retina resolution.
+Both fresh and existing runs set up the Mallorca and Beach collections for
+the sidebar. The grid still shows all 12 photos from the sample folder.
 [`samples.json`](tools/readme-shots/samples.json) holds each photo's flag,
 stars, colour label and develop settings, with a short note on the edit.
 The script needs Pillow, the demo build (`cargo build --locked --profile
@@ -308,7 +310,8 @@ Missing Folder…**. `--pack TAR`
 writes the archive and photos to a tarball for that, and `--existing
 --culling` applies only samples.json's flags, stars and labels to such an
 archive. `--no-export` skips the 1600 px exports and the contact sheet of
-all 12 edited photos (made by `sheet.py`).
+all 12 edited photos (made by `sheet.py`). `--grid-only` takes only the grid
+screenshot.
 
 The current shots come from an archive edited by hand on another Mac.
 samples.json's `source` names it (`Samples-edited.tar`) with its sha256,

@@ -5,15 +5,16 @@ screenshots" in docs/development.md.
 
     readme_shots.py SPEC OUT (--photos DIR | --existing [--culling])
                     [--work DIR] [--binary PATH] [--pack TAR]
-                    [--keep-open] [--no-export]
+                    [--keep-open] [--grid-only | --no-export]
 
 A fresh run (--photos DIR, the folder with the 12 sample RAFs) deletes
 WORK, copies the RAFs into WORK/Photos/Sample photos, and applies SPEC's
 culling and edits to a new archive, WORK/Archives/Samples.lysarkiv.
 --existing launches on the archive and photos already in WORK (for
 example an archive edited on another Mac and put back there) and applies
-nothing from SPEC; with --culling it also sets every photo's flag, stars
-and label to SPEC's. WORK is kept after quitting. A fresh run deletes
+no edits or culling from SPEC; with --culling it also sets every photo's
+flag, stars and label to SPEC's. Both runs set up the sample collections
+for the grid shot. WORK is kept after quitting. A fresh run deletes
 WORK only if it is missing, empty or marked with .readme-shots-work
 (written when the script makes it), and refuses PHOTOS or OUT inside
 WORK. --pack TAR (fresh runs)
@@ -29,9 +30,10 @@ settings (`set`: develop.set ids, `wb`: a white balance mode,
 paper by name plus develop.film.set values). Photos marked
 `grid_unedited` are shown unedited in the grid shot and edited after it.
 
-It writes to OUT: grid.jpg (1000x740), develop.jpg and film.jpg
-(1280x800), the raw PNGs, and, unless --no-export, exports/ (every photo
-edited, 1600 px) and contact-sheet.jpg.
+It writes to OUT: grid.jpg (1280x740, Archive sidebar shown), develop.jpg
+and film.jpg (1280x800), and, unless --no-export, exports/ (every photo
+edited, 1600 px) and contact-sheet.jpg. --grid-only stops after grid.jpg.
+The raw PNGs are saved by the app in its control folder.
 
 Run it from the repository root after building the demo app
 (target/demo/lysarkiv). Needs Pillow, and LYSARKIV_FILM_PACK set to the
@@ -44,7 +46,11 @@ ROOT = Path(__file__).resolve().parent
 WORK = Path("/Users/Shared/lysarkiv-readme")
 FOLDER = WORK / "Photos" / "Sample photos"
 
-GRID = {"hero": "DSCF9953.RAF", "size": (1000, 740)}
+GRID = {"hero": "DSCF9953.RAF", "size": (1280, 740)}
+COLLECTIONS = {
+    "Mallorca": ("0289", "0299", "0338", "0347", "0352", "0354"),
+    "Beach": ("9887", "9909", "9936", "9953", "9957", "9970"),
+}
 DEVELOP = {"photo": "DSCF0289.RAF", "size": (1280, 800)}
 FILM = {"photo": "DSCF0354.RAF", "size": (1280, 800)}
 SETTLE_MS = 120_000
@@ -219,6 +225,27 @@ def index_of_files(client, count):
     return files
 
 
+def ensure_collections(client, files):
+    def collection(name):
+        return next((row for row in client.inspect()["library"]["collections"]
+                     if row["name"] == name), None)
+
+    for name, numbers in COLLECTIONS.items():
+        for offset, number in enumerate(numbers):
+            client.run("library.select", {"index": files[f"DSCF{number}.RAF"],
+                                          "toggle": offset > 0})
+        row = collection(name)
+        if row is None:
+            client.run("library.collection.new", {"name": name, "add": "selection"})
+        elif row["kind"] == "collection":
+            client.run("library.collection.add", {"collection": row["id"]})
+        else:
+            raise RuntimeError(f"{name!r} is not a regular collection")
+        row = collection(name)
+        if row is None or row["photos"] != len(numbers):
+            raise RuntimeError(f"{name!r}: expected {len(numbers)} collection members, got {row}")
+
+
 def apply_culling(client, index, photo):
     """Sets flag, stars and label to SPEC's (absent: none, 0, none). Flags
     and labels toggle, so only what differs is sent; checked afterwards."""
@@ -301,12 +328,16 @@ def main():
     parser.add_argument("--binary", default="target/demo/lysarkiv")
     parser.add_argument("--pack", type=Path, help="fresh runs: tar WORK's archive and photos here")
     parser.add_argument("--keep-open", action="store_true")
-    parser.add_argument("--no-export", action="store_true", help="stop after the three screenshots")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--no-export", action="store_true", help="stop after the three screenshots")
+    output.add_argument("--grid-only", action="store_true", help="stop after the grid screenshot")
     options = parser.parse_args()
     if options.culling and not options.existing:
         parser.error("--culling needs --existing")
     if options.pack and options.existing:
         parser.error("--pack needs a fresh run")
+    if options.pack and options.grid_only:
+        parser.error("--pack needs a full set of edits")
     WORK = options.work.resolve()
     FOLDER = WORK / "Photos" / "Sample photos"
     keep_open, existing = options.keep_open, options.existing
@@ -354,9 +385,22 @@ def main():
         # Grid.
         client.resize(*GRID["size"])
         client.grid()
-        client.run("view.side_panel", {"shown": False})
+        ensure_collections(client, files)
+        # Reopen the folder to clear the collection command's status message.
+        client.run("library.source", {"kind": "folder", "path": str(FOLDER)})
+        client.settle()
+        client.run("library.sidebar", {"shown": True, "reveal": True})
+        client.run("library.sidebar", {"section": "collections", "expanded": True})
         client.run("library.select", {"index": files[GRID["hero"]]})
+        library = client.inspect()["library"]
+        if library["photos"] != count or library["selection"] != 1 or (
+            library["current"] or {}
+        ).get("file") != GRID["hero"]:
+            raise RuntimeError("grid must show the sample folder with only DSCF9953.RAF selected")
         half(client.shot("grid"), out / "grid.jpg", GRID["size"])
+        if options.grid_only:
+            finished = True
+            return
 
         # Develop, with the edit's values in the panel.
         client.resize(*DEVELOP["size"])

@@ -9,7 +9,7 @@ with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 > archive and develop formats can still change. The project code is
 > licensed under [GPL-3.0-or-later](LICENSE).
 
-![The grid: RAW thumbnails with flags, star ratings and colour labels](docs/img/grid.jpg)
+![The grid: RAW thumbnails with flags, star ratings and colour labels, alongside folders and collections in the Archive sidebar](docs/img/grid.jpg)
 
 Lysarkiv is a digital photo archive with a RAW editor built in. It keeps
 track of your photos wherever they live: on the internal disk, an external
