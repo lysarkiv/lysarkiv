@@ -1,6 +1,6 @@
 ## Reopening where you left off (#315, #369)
 
-This updates the original [#315 implementation note](https://github.com/tkjaer/photo-workflow-lab/pull/322).
+This updates the original #315 implementation note (#322).
 `session.rs` still saves the archive's view, source, filter, selection and
 grid scroll to `<archive>.session`. It checks for changes once a second
 and writes atomically, flushing at quit. An unavailable source opens All

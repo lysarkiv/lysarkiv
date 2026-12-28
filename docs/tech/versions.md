@@ -3,7 +3,7 @@
 > Historical note: this page refers to the former `pwl` tool, removed in #503.
 
 A photo can have several named looks of the same original, one of them
-current ([the proposal's model B](https://github.com/tkjaer/photo-workflow-lab/issues/320)).
+current (model B of the #320 proposal).
 
 - **What is shared and what is not.** The file, its sidecars, the camera
   metadata, the culling (flag, stars, colour label) and the description
