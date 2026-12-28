@@ -1465,17 +1465,27 @@ impl LibraryController {
     fn replace_rows_indexed(&mut self, mut rows: Vec<Row>, index: metadata_browser::Index) {
         // Those far from the screen go at the next tile update.
         self.details_read = rows::DROP_AFTER;
-        self.adopt_row_keywords(&mut rows);
         self.metadata.index = index;
+        // Rows keep only the effective descriptive metadata: the records of
+        // those edited this session are read again to put their edits on.
+        let edited: Vec<PhotoId> = rows
+            .iter()
+            .filter(|row| self.described.contains_key(&row.id))
+            .map(|row| row.id.clone())
+            .collect();
+        let mut records = self.catalog_records(&edited);
         for row in &mut rows {
             if let Some(culling) = self.culled.get(&row.id) {
                 row.culling = *culling;
             }
             if let Some(edits) = self.described.get(&row.id) {
-                adopt_descriptive(&mut row.descriptive, edits);
+                let mut record = records.remove(&row.id).flatten().map(Box::new);
+                adopt_descriptive(&mut record, edits);
+                row.set_descriptive(record.map(|record| *record));
             }
             row.sync();
         }
+        self.adopt_row_keywords(&mut rows);
         rows.sort_by(|a, b| path_order(&a.path, &b.path));
         rows.shrink_to_fit();
         self.rows = rows;
@@ -1577,8 +1587,11 @@ impl LibraryController {
         self.note_newer_rows(&reindexed);
         let mut rows: Vec<Row> = photos
             .into_iter()
-            .map(|photo| {
+            .map(|mut photo| {
                 let buckets = self.metadata.index.insert(&photo);
+                if let Some(edits) = self.described.get(&photo.id) {
+                    adopt_descriptive(&mut photo.descriptive, edits);
+                }
                 let details = self
                     .row_of
                     .get(&photo.id)
@@ -1590,9 +1603,6 @@ impl LibraryController {
         for mut photo in rows {
             if let Some(culling) = self.culled.get(&photo.id) {
                 photo.culling = *culling;
-            }
-            if let Some(edits) = self.described.get(&photo.id) {
-                adopt_descriptive(&mut photo.descriptive, edits);
             }
             photo.sync();
             self.stacks.forget(&photo.id);
@@ -2414,11 +2424,8 @@ impl LibraryController {
             .collect();
         for (id, state) in states {
             self.described.insert(id.clone(), state.edits.clone());
-            if let Some(&row) = self.row_of.get(id) {
-                adopt_descriptive(&mut self.rows[row].descriptive, &state.edits);
-                self.rows[row].sync();
-            }
         }
+        self.adopt_described(states.iter().map(|(id, state)| (id, &state.edits)));
         // The import placed keywords, maybe new ones (#228 steps 2 and 4).
         let mut keyword_photos: Vec<PhotoId> = states.iter().map(|(id, _)| id.clone()).collect();
         keyword_photos.extend(tree.keyword_photos());
@@ -3274,11 +3281,13 @@ impl LibraryController {
             .as_ref()
             .is_some_and(|(ids, at, _)| *at == generation && *ids == targets);
         if !fresh {
-            let photos: Vec<Target> = targets
+            let empty = Descriptive::default();
+            let effective: Vec<&Descriptive> = targets
                 .iter()
-                .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
+                .filter_map(|id| self.row(id))
+                .map(|row| row.descriptive.as_deref().unwrap_or(&empty))
                 .collect();
-            let mut states = describe::field_states(&photos);
+            let mut states = describe::field_states(&effective);
             // Keywords come from the tree (#228 step 2).
             let keywords = self.keyword_field(&targets);
             for state in &mut states {
@@ -3379,11 +3388,7 @@ impl LibraryController {
         };
         set_strings(&self.info_suggestions, Vec::new());
         let targets = match from {
-            DraftTargets::Source => pending
-                .targets
-                .iter()
-                .filter_map(|id| self.row_of.get(id).map(|&row| Target::of(&self.rows[row])))
-                .collect(),
+            DraftTargets::Source => self.targets_of(&pending.targets),
             DraftTargets::Catalog => self.draft_targets(&pending)?,
         };
         if pending.field == EditField::Keywords {
@@ -3415,11 +3420,10 @@ impl LibraryController {
     /// it. Photos no longer in the catalog are reported, not dropped
     /// silently.
     fn draft_targets(&mut self, pending: &PendingEdit) -> Result<Vec<Target>, String> {
-        let mut targets = Vec::with_capacity(pending.targets.len());
+        let mut targets = self.targets_of(&pending.targets);
         let mut gone = 0;
         for id in &pending.targets {
-            if let Some(&row) = self.row_of.get(id) {
-                targets.push(Target::of(&self.rows[row]));
+            if self.row_of.contains_key(id) {
                 continue;
             }
             let photo = self
@@ -3459,11 +3463,8 @@ impl LibraryController {
             .map_err(|error| format!("could not save the metadata: {error}"))?;
         for (id, edits) in states {
             self.described.insert(id.clone(), edits.clone());
-            if let Some(&row) = self.row_of.get(id) {
-                adopt_descriptive(&mut self.rows[row].descriptive, edits);
-                self.rows[row].sync();
-            }
         }
+        self.adopt_described(states.iter().map(|(id, edits)| (id, edits)));
         self.descriptive_changed();
         if !self.filter.text.is_empty() || !self.filter.keywords.is_empty() {
             self.refilter();

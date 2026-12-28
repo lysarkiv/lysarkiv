@@ -745,6 +745,58 @@ fn photos_changed_while_a_folder_is_read_keep_their_metadata() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Info edits reach every selected photo of a big folder, also those far
+/// from the screen whose rows keep only what shows (#520): what the file
+/// says and the earlier edits are read from the catalog and kept.
+#[test]
+fn info_edits_of_a_big_folder_keep_each_photos_own_metadata() {
+    use photo_metadata::EditField;
+
+    let (mut ui, library, installed, fixture, workspace) = imported("info", 3_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    library.borrow_mut().viewport_changed(1_120.0, 700.0, 0.0);
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    let last = library.borrow().photos().last().expect("photos").id.clone();
+    assert!(!library.borrow().row(&last).expect("row").has_details());
+    let catalog =
+        catalog_sqlite::Library::open(&workspace.join("catalog.sqlite3")).expect("catalog");
+    let record = |id| {
+        catalog
+            .photo(id)
+            .expect("read")
+            .and_then(|photo| photo.descriptive)
+            .expect("record")
+    };
+    let before = record(&last);
+
+    library.borrow_mut().select_all();
+    for (field, text) in [(EditField::Title, "Harbour"), (EditField::Caption, "Tram")] {
+        library
+            .borrow_mut()
+            .edit_descriptive(field, text)
+            .expect("edit")
+            .expect("changed");
+    }
+    let after = record(&last);
+    assert_eq!(after.file(), before.file());
+    assert_eq!(after.edits().title.as_deref(), Some("Harbour"));
+    assert_eq!(after.edits().caption.as_deref(), Some("Tram"));
+    assert_eq!(after.effective().creators, before.effective().creators);
+    let library_ref = library.borrow();
+    let shown = library_ref.row(&last).expect("row").descriptive.clone();
+    assert_eq!(shown.as_deref(), Some(after.effective()));
+    drop(library_ref);
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Turning Include Subfolders off while the folder's photos are read: the
 /// older read, with its subfolders, never comes back. The big folder holds
 /// no photos itself.

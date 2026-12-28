@@ -12,16 +12,18 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use catalog_sqlite::{
     Availability, CaptureFacts, Culling, IndexState, LibraryPhoto, PhotoId, PhotoKeywords,
     RowFacts, VolumeId,
 };
-use photo_metadata::{Descriptive, DescriptiveRecord};
+use photo_metadata::{Descriptive, DescriptiveEdits, DescriptiveRecord};
 
 use library_index::ThumbnailRequest;
 
 use super::LibraryController;
+use super::describe::Target;
 use super::grid::OVERSCAN_ROWS;
 use super::metadata_browser::{BucketIds, Index};
 
@@ -54,7 +56,11 @@ pub struct Row {
     pub index_message: Option<String>,
     pub culling: Culling,
     pub has_develop_state: bool,
-    pub descriptive: Option<Box<DescriptiveRecord>>,
+    /// The descriptive metadata to show, search and export: the record's
+    /// effective part only, shared by rows with the same (#520). What the
+    /// file says and the edits are in the details, or read when an edit
+    /// needs them.
+    pub descriptive: Option<Arc<Descriptive>>,
     pub keywords: PhotoKeywords,
     pub version_count: u32,
     /// Its values in the metadata browser's columns, as numbers into the
@@ -82,7 +88,7 @@ impl Row {
                 index_message: photo.index_message.clone(),
                 culling: photo.culling,
                 has_develop_state: photo.has_develop_state,
-                descriptive: photo.descriptive.clone(),
+                descriptive: effective_of(photo.descriptive.as_deref()),
                 keywords: photo.keywords.clone(),
                 version_count: photo.version_count,
                 buckets,
@@ -122,7 +128,7 @@ impl Row {
             index_message,
             culling,
             has_develop_state,
-            descriptive,
+            descriptive: effective_of(descriptive.as_deref()),
             keywords,
             version_count,
             buckets,
@@ -151,6 +157,15 @@ impl Row {
     /// descriptive edits written this session, a volume gone offline).
     fn set_details(&mut self, photo: LibraryPhoto) {
         self.details = Some(Box::new(self.with_own_fields(photo)));
+    }
+
+    /// Sets the photo's descriptive metadata to `record`'s, in its details
+    /// too.
+    pub(super) fn set_descriptive(&mut self, record: Option<DescriptiveRecord>) {
+        self.descriptive = effective_of(record.as_ref());
+        if let Some(details) = &mut self.details {
+            details.descriptive = record.map(Box::new);
+        }
     }
 
     fn drop_details(&mut self) {
@@ -206,7 +221,19 @@ impl Row {
         photo.index_message.clone_from(&self.index_message);
         photo.culling = self.culling;
         photo.has_develop_state = self.has_develop_state;
-        photo.descriptive.clone_from(&self.descriptive);
+        match (&mut photo.descriptive, self.descriptive.as_deref()) {
+            (_, None) => photo.descriptive = None,
+            (Some(record), Some(effective)) => {
+                if record.effective() != effective {
+                    record.set_effective(effective.clone());
+                }
+            }
+            (record @ None, Some(effective)) => {
+                let mut new = DescriptiveRecord::default();
+                new.set_effective(effective.clone());
+                *record = Some(Box::new(new));
+            }
+        }
         photo.keywords.clone_from(&self.keywords);
         photo.version_count = self.version_count;
         photo
@@ -224,7 +251,11 @@ impl Row {
             && photo.index_message == self.index_message
             && photo.culling == self.culling
             && photo.has_develop_state == self.has_develop_state
-            && photo.descriptive == self.descriptive
+            && photo
+                .descriptive
+                .as_deref()
+                .map(DescriptiveRecord::effective)
+                == self.descriptive.as_deref()
             && photo.keywords == self.keywords
             && photo.version_count == self.version_count
     }
@@ -260,9 +291,36 @@ impl RowFacts for Row {
     }
 
     fn effective_descriptive(&self) -> Option<&Descriptive> {
-        self.descriptive
-            .as_deref()
-            .map(DescriptiveRecord::effective)
+        self.descriptive.as_deref()
+    }
+}
+
+fn effective_of(record: Option<&DescriptiveRecord>) -> Option<Arc<Descriptive>> {
+    record.map(|record| Arc::new(record.effective().clone()))
+}
+
+/// How many of the last different descriptive values building rows
+/// compares a photo's with: photos next to each other in a folder often
+/// share theirs (a shoot's creator, copyright and place).
+const SHARED_RECENT: usize = 16;
+
+/// Hands out one copy of each descriptive value seen recently.
+#[derive(Default)]
+pub(super) struct Shared(Vec<Arc<Descriptive>>);
+
+impl Shared {
+    pub(super) fn share(&mut self, value: &mut Option<Arc<Descriptive>>) {
+        let Some(new) = value else { return };
+        if let Some(at) = self.0.iter().position(|seen| **seen == **new) {
+            let seen = self.0.remove(at);
+            *new = Arc::clone(&seen);
+            self.0.push(seen);
+            return;
+        }
+        if self.0.len() == SHARED_RECENT {
+            self.0.remove(0);
+        }
+        self.0.push(Arc::clone(new));
     }
 }
 
@@ -270,11 +328,14 @@ impl RowFacts for Row {
 /// the metadata browser.
 pub(super) fn rows_of(photos: Vec<LibraryPhoto>) -> (Vec<Row>, Index) {
     let mut index = Index::default();
+    let mut shared = Shared::default();
     let rows = photos
         .into_iter()
         .map(|photo| {
             let buckets = index.insert(&photo);
-            Row::new(photo, false, buckets)
+            let mut row = Row::new(photo, false, buckets);
+            shared.share(&mut row.descriptive);
+            row
         })
         .collect();
     (rows, index)
@@ -386,6 +447,68 @@ impl LibraryController {
             }
         }
         facts
+    }
+
+    /// The descriptive records of `ids` as the catalog has them, for rows
+    /// not in the source yet.
+    pub(super) fn catalog_records(
+        &self,
+        ids: &[PhotoId],
+    ) -> HashMap<PhotoId, Option<DescriptiveRecord>> {
+        if ids.is_empty() {
+            return HashMap::new();
+        }
+        let Ok(catalog) = &self.catalog else {
+            return HashMap::new();
+        };
+        match catalog.photos(ids) {
+            Ok(photos) => photos
+                .into_iter()
+                .map(|photo| (photo.id, photo.descriptive.map(|record| *record)))
+                .collect(),
+            Err(error) => {
+                eprintln!("library: could not read photos: {error}");
+                HashMap::new()
+            }
+        }
+    }
+
+    /// What an Info panel edit of `ids` in the source starts from: each
+    /// photo's file metadata and edits, from its whole row or read from
+    /// the catalog with the others.
+    pub(super) fn targets_of(&self, ids: &[PhotoId]) -> Vec<Target> {
+        self.photos_of(ids)
+            .iter()
+            .map(|photo| Target::new(&photo.id, photo.descriptive.as_deref()))
+            .collect()
+    }
+
+    /// Puts `edits`, written this session, on the rows of their photos in
+    /// the source.
+    pub(super) fn adopt_described<'a>(
+        &mut self,
+        edits: impl Iterator<Item = (&'a PhotoId, &'a DescriptiveEdits)>,
+    ) {
+        let edits: Vec<_> = edits
+            .filter(|(id, _)| self.row_of.contains_key(*id))
+            .collect();
+        let ids: Vec<PhotoId> = edits.iter().map(|(id, _)| (*id).clone()).collect();
+        let mut records: HashMap<PhotoId, Option<Box<DescriptiveRecord>>> = self
+            .photos_of(&ids)
+            .into_iter()
+            .map(|photo| {
+                let photo = photo.into_owned();
+                (photo.id, photo.descriptive)
+            })
+            .collect();
+        for (id, edits) in edits {
+            let mut record = records.remove(id).flatten();
+            super::adopt_descriptive(&mut record, edits);
+            if let Some(&row) = self.row_of.get(id) {
+                self.rows[row].set_descriptive(record.map(|record| *record));
+                self.rows[row].sync();
+            }
+        }
     }
 
     /// The row of a photo of the source, shown or filtered out.
@@ -580,5 +703,59 @@ mod tests {
         row.sync();
         assert_eq!(row.details().expect("details").culling.flag, Flag::Rejected);
         assert_eq!(row.photo(None).culling.flag, Flag::Rejected);
+    }
+
+    fn described(id: &str, title: &str, edited: Option<&str>) -> LibraryPhoto {
+        let file = Descriptive {
+            title: Some(title.into()),
+            ..Descriptive::default()
+        };
+        let edits = DescriptiveEdits {
+            title: edited.map(Into::into),
+            ..DescriptiveEdits::default()
+        };
+        LibraryPhoto {
+            id: PhotoId::from_catalog(id),
+            descriptive: Some(Box::new(DescriptiveRecord::new(file, edits))),
+            ..photo()
+        }
+    }
+
+    #[test]
+    fn rows_with_the_same_descriptive_metadata_share_one_copy() {
+        let (rows, _) = rows_of(vec![
+            described("a", "Harbour", None),
+            described("b", "Bridge", None),
+            described("c", "Harbour", None),
+        ]);
+        let copy = |row: usize| rows[row].descriptive.as_ref().expect("descriptive");
+        assert!(Arc::ptr_eq(copy(0), copy(2)));
+        assert!(!Arc::ptr_eq(copy(0), copy(1)));
+    }
+
+    #[test]
+    fn a_row_keeps_what_shows_and_its_details_the_whole_record() {
+        let mut row = Row::new(
+            described("a", "Harbour", Some("Bridge")),
+            false,
+            Default::default(),
+        );
+        assert_eq!(
+            row.effective_descriptive().and_then(|d| d.title.as_deref()),
+            Some("Bridge")
+        );
+        // Keywords placed after the catalog copy was read.
+        Arc::make_mut(row.descriptive.as_mut().expect("descriptive")).keywords =
+            vec!["Tram".into()];
+        row.set_details(described("a", "Harbour", Some("Bridge")));
+        let record = row
+            .details()
+            .and_then(|details| details.descriptive.as_deref())
+            .expect("record");
+        assert_eq!(record.file().title.as_deref(), Some("Harbour"));
+        assert_eq!(record.edits().title.as_deref(), Some("Bridge"));
+        assert_eq!(record.effective().title.as_deref(), Some("Bridge"));
+        assert_eq!(record.effective().keywords, ["Tram"]);
+        assert!(row.agrees(row.details().expect("details")));
     }
 }
