@@ -1177,9 +1177,7 @@ fn photo_removal_review_captions_sit_below_the_thumbnail() {
         .unwrap()
         .rect();
     let frame = ui.app.window().take_snapshot().expect("render the review");
-    if let Some(prefix) = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
-    {
+    if let Some(prefix) = lysarkiv_env::var_os("LYSARKIV_UI_SNAPSHOT") {
         let path = format!("{}-removal-review.png", Path::new(&prefix).display());
         crate::control::write_png(Path::new(&path), &frame).unwrap();
     }
@@ -1238,9 +1236,7 @@ fn photo_removal_review_toggles_fit_with_even_padding() {
         ui.app.global::<Appearance>().set_larger_text(larger);
         ui.render();
         let frame = ui.app.window().take_snapshot().expect("render the review");
-        if let Some(prefix) = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
-            .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
-        {
+        if let Some(prefix) = lysarkiv_env::var_os("LYSARKIV_UI_SNAPSHOT") {
             let path = format!(
                 "{}-removal-toggles-{text_size}.png",
                 Path::new(&prefix).display()

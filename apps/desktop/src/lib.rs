@@ -339,7 +339,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     data_migration::migrate(launch::running_from_app_bundle());
     let control_dir = control::requested_dir(
         options.control_dir,
-        std::env::var_os(control::VARIABLE).or_else(|| std::env::var_os("PHOTO_WORKFLOW_CONTROL")),
+        lysarkiv_env::var_os(control::VARIABLE),
         launch::running_from_app_bundle(),
     )?;
     let window_session =
@@ -608,14 +608,11 @@ fn run_window(
     Ok(installed.catalogs.exec_target())
 }
 
-/// With the control channel open, `PHOTO_WORKFLOW_TRASH_DIR` makes Move
+/// With the control channel open, `LYSARKIV_TRASH_DIR` makes Move
 /// to Trash (#316) move files into that folder rather than the user's
 /// Trash, so the control demo never touches it.
 fn use_folder_trash(library: &RefCell<LibraryController>) {
-    let Some(dir) = std::env::var_os(TRASH_DIR_VARIABLE)
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_TRASH_DIR"))
-        .filter(|dir| !dir.is_empty())
-    else {
+    let Some(dir) = lysarkiv_env::var_os(TRASH_DIR_VARIABLE).filter(|dir| !dir.is_empty()) else {
         return;
     };
     match library_index::FolderTrash::new(PathBuf::from(&dir)) {

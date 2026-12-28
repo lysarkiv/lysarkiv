@@ -322,11 +322,11 @@ fn reviewed_fixtures_report_full_exif_and_the_recipe() {
 }
 
 /// The XF10 is not among the committed fixtures. With
-/// `PWL_PRIVATE_PHOTOS` set to a folder of read-only copies of the owner's
+/// `LYSARKIV_PRIVATE_PHOTOS` set to a folder of read-only copies of the owner's
 /// photos, every XF10 RAF there is checked for its recipe's shape.
 #[test]
 fn private_xf10_rafs_report_their_recipe_when_available() {
-    let Some(folder) = std::env::var_os("PWL_PRIVATE_PHOTOS") else {
+    let Some(folder) = lysarkiv_env::var_os("LYSARKIV_PRIVATE_PHOTOS") else {
         return;
     };
     let mut checked = 0;
@@ -351,5 +351,5 @@ fn private_xf10_rafs_report_their_recipe_when_available() {
         assert_eq!(recipe.grain_roughness, None, "{}", path.display());
         checked += 1;
     }
-    assert!(checked > 0, "no XF10 RAF in PWL_PRIVATE_PHOTOS");
+    assert!(checked > 0, "no XF10 RAF in LYSARKIV_PRIVATE_PHOTOS");
 }

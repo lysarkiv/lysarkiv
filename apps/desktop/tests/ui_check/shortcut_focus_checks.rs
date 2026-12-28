@@ -186,9 +186,7 @@ fn shortcuts_work_after_using_develop_controls() {
 #[test]
 fn shortcuts_work_after_film_sliders() {
     require_raw_fixtures!(@three);
-    let Some(starter) = std::env::var_os("LYSARKIV_FILM_PACK")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
-    else {
+    let Some(starter) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK") else {
         eprintln!("Skipping Film shortcut check: set LYSARKIV_FILM_PACK to the starter pack ZIP.");
         return;
     };

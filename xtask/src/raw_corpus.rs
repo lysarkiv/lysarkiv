@@ -6,11 +6,11 @@
 //! (<https://rawdb.dnglab.org>), each pinned by SHA-256 with the tier it is
 //! expected at. They are downloaded once into a cache outside the
 //! repository (`~/Library/Caches/pwl-raw-corpus`, or `--cache DIR`, or
-//! `PWL_RAW_CORPUS_CACHE`) and never committed.
+//! `LYSARKIV_RAW_CORPUS_CACHE`) and never committed.
 //!
 //! The SHA-256 is a file's identity; where it comes from is not. Each file
 //! is fetched from the first source that has it: every mirror (`--source
-//! BASE`, repeatable, then `PWL_RAW_CORPUS_SOURCE`, whitespace-separated,
+//! BASE`, repeatable, then `LYSARKIV_RAW_CORPUS_SOURCE`, whitespace-separated,
 //! then the manifest's `mirrors`), as `BASE/<sha256>.<extension>`, the
 //! cache's own layout, and last RawDB. A mirror is the cache's files
 //! uploaded as they are, for example as release assets; only CC0 files may
@@ -55,13 +55,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const MANIFEST: &str = "raw-corpus.json";
-const CACHE_VARIABLE: &str = "PWL_RAW_CORPUS_CACHE";
-const SOURCE_VARIABLE: &str = "PWL_RAW_CORPUS_SOURCE";
+const CACHE_VARIABLE: &str = "LYSARKIV_RAW_CORPUS_CACHE";
+const SOURCE_VARIABLE: &str = "LYSARKIV_RAW_CORPUS_SOURCE";
 /// The process an unpinned corpus file is developed at, as the fixtures
 /// are pinned.
 const DEFAULT_PROCESS: ProcessVersion = ProcessVersion::V4;
 /// Set by the debug build when it reruns itself in release.
-const RELEASE_VARIABLE: &str = "PWL_RAW_CORPUS_RELEASE";
+const RELEASE_VARIABLE: &str = "LYSARKIV_RAW_CORPUS_RELEASE";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -303,7 +303,7 @@ pub(crate) fn sha256(path: &Path) -> Result<String, Box<dyn Error>> {
 }
 
 fn default_cache() -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(cache) = std::env::var_os(CACHE_VARIABLE) {
+    if let Some(cache) = lysarkiv_env::var_os(CACHE_VARIABLE) {
         return Ok(PathBuf::from(cache));
     }
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
@@ -902,7 +902,7 @@ fn read_manifest(xtask: &Path) -> Result<(Vec<CorpusFile>, Vec<String>), Box<dyn
 }
 
 /// Every mirror, in the order they are tried: `--source`, then
-/// `PWL_RAW_CORPUS_SOURCE`, then the manifest's.
+/// `LYSARKIV_RAW_CORPUS_SOURCE`, then the manifest's.
 fn mirrors(options: &[String], variable: Option<&str>, manifest: &[String]) -> Vec<String> {
     options
         .iter()
@@ -922,7 +922,7 @@ pub fn reference_file(sha256: &str, offline: bool) -> Result<PathBuf, Box<dyn Er
         .find(|file| file.sha256 == sha256)
         .ok_or_else(|| format!("RAW corpus has no entry for {sha256}"))?;
     let cache = default_cache()?;
-    let variable = std::env::var(SOURCE_VARIABLE).ok();
+    let variable = lysarkiv_env::var(SOURCE_VARIABLE);
     let mirrors = mirrors(&[], variable.as_deref(), &manifest_mirrors);
     fetch(file, &cache, &mirrors, offline)?
         .ok_or_else(|| format!("{} is not in the RAW corpus cache (offline)", file.name()).into())
@@ -974,7 +974,7 @@ fn rerun_in_release(arguments: &[String]) -> Result<(), Box<dyn Error>> {
 pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = arguments.collect();
     let options = Options::parse(arguments.iter().cloned())?;
-    if cfg!(debug_assertions) && std::env::var_os(RELEASE_VARIABLE).is_none() {
+    if cfg!(debug_assertions) && lysarkiv_env::var_os(RELEASE_VARIABLE).is_none() {
         return rerun_in_release(&arguments);
     }
     let xtask = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -984,7 +984,7 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
         None => default_cache()?,
     };
     let (files, manifest_mirrors) = read_manifest(xtask)?;
-    let variable = std::env::var(SOURCE_VARIABLE).ok();
+    let variable = lysarkiv_env::var(SOURCE_VARIABLE);
     let mirrors = mirrors(&options.sources, variable.as_deref(), &manifest_mirrors);
     let files: Vec<CorpusFile> = files
         .into_iter()

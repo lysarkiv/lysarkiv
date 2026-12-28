@@ -587,7 +587,7 @@ fn section_headings_tell_open_from_collapsed_and_fold_from_anywhere() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The headings for the PR's screenshots (PHOTO_WORKFLOW_UI_SNAPSHOT):
+/// The headings for the PR's screenshots (LYSARKIV_UI_SNAPSHOT):
 /// White Balance and Light folded so more headings show, Colour (with its
 /// Mixer) and Presence (with its Detail) open, the pointer on Colour's
 /// row, in both themes.

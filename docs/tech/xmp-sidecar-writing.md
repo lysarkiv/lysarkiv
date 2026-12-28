@@ -146,7 +146,7 @@ else another app put in the sidecar are kept as they are.
   darktable sidecars in `crates/raw-loader/fixtures/xmp` (hand-written in
   each app's layout; no file was copied from the apps).
 - A time-bounded fuzz test mutates those sidecars and the values
-  (`PWL_XMP_FUZZ_SECONDS`, default 1 s; `PWL_XMP_FUZZ_SEED` replays a
+  (`LYSARKIV_XMP_FUZZ_SECONDS`, default 1 s; `LYSARKIV_XMP_FUZZ_SEED` replays a
   case).
 - File tests cover the file choice, a RAW+DNG pair (stamps as stored,
   writes and conflicts), conflicts, the backup, permissions, a read-only

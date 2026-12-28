@@ -71,7 +71,7 @@ Temp 5600 K, …).
   The results go to `feel.md` and `feel.json` and onto the Motion page.
   They compare the variants with one another; they are not the GPU
   renderer's frame times. `record` scripts the same bench at 60 fps and
-  pipes it to ffmpeg (`PWL_FFMPEG` overrides the path) as one mp4 per
+  pipes it to ffmpeg (`LYSARKIV_FFMPEG` overrides the path) as one mp4 per
   variant: a drag, a Shift-drag, scroll over the slider and over its value,
   and Colour collapsed and expanded, with the pointer drawn in.
 - **Assets.** Inter 4.1 (OFL-1.1) is in `assets/fonts/inter`. Beside it is

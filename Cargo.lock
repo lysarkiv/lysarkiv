@@ -590,6 +590,7 @@ name = "camera-profiles"
 version = "0.1.0"
 dependencies = [
  "image-domain",
+ "lysarkiv-env",
  "sha2",
 ]
 
@@ -599,6 +600,7 @@ version = "0.1.0"
 dependencies = [
  "develop-settings",
  "icu_normalizer",
+ "lysarkiv-env",
  "photo-metadata",
  "rusqlite",
  "serde",
@@ -2975,6 +2977,7 @@ dependencies = [
  "library-index",
  "lightroom-import",
  "lysarkiv",
+ "lysarkiv-env",
  "lysarkiv-ui",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3000,10 +3003,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lysarkiv-env"
+version = "0.1.0"
+
+[[package]]
 name = "lysarkiv-style-lab"
 version = "0.1.0"
 dependencies = [
  "develop-settings",
+ "lysarkiv-env",
  "png",
  "slint",
  "slint-build",
@@ -3971,6 +3979,7 @@ dependencies = [
  "half",
  "image-domain",
  "libc",
+ "lysarkiv-env",
  "png",
  "pollster",
  "raw-loader",
@@ -4079,6 +4088,7 @@ dependencies = [
  "image-domain",
  "jxl-color",
  "jxl-oxide",
+ "lysarkiv-env",
  "photo-metadata",
  "rawler",
  "serde_json",
@@ -6405,6 +6415,7 @@ dependencies = [
  "image-domain",
  "libc",
  "lightroom-import",
+ "lysarkiv-env",
  "png",
  "pulldown-cmark",
  "raw-loader",

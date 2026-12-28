@@ -242,9 +242,9 @@ pub fn write_report(out: &Path, feel: &[Feel]) -> std::io::Result<()> {
     std::fs::write(out.join("feel.md"), md)
 }
 
-/// ffmpeg, from `PWL_FFMPEG`, Homebrew or the `PATH`.
+/// ffmpeg, from `LYSARKIV_FFMPEG`, Homebrew or the `PATH`.
 fn ffmpeg() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("PWL_FFMPEG") {
+    if let Some(path) = lysarkiv_env::var_os("LYSARKIV_FFMPEG") {
         return Some(PathBuf::from(path));
     }
     let homebrew = PathBuf::from("/opt/homebrew/bin/ffmpeg");
@@ -329,7 +329,7 @@ fn hold(
 /// the slider and over its value, and Colour collapsed and expanded.
 pub fn record(out: &Path, variant: usize) -> std::io::Result<Option<PathBuf>> {
     let Some(ffmpeg) = ffmpeg() else {
-        eprintln!("style-lab: no ffmpeg (set PWL_FFMPEG), so no recording");
+        eprintln!("style-lab: no ffmpeg (set LYSARKIV_FFMPEG), so no recording");
         return Ok(None);
     };
     std::fs::create_dir_all(out)?;

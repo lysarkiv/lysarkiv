@@ -50,8 +50,7 @@ pub fn path() -> Option<PathBuf> {
     if crate::test_support::enabled() {
         return TEST_PATH.with(|slot| slot.borrow().clone());
     }
-    std::env::var_os("LYSARKIV_PREFERENCES")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_PREFERENCES"))
+    lysarkiv_env::var_os("LYSARKIV_PREFERENCES")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .or_else(|| develop_settings::presets::user_data_dir().map(|dir| dir.join("preferences")))

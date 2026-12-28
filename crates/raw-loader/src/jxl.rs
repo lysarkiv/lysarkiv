@@ -1162,12 +1162,12 @@ mod tests {
         }
     }
 
-    /// On a real file (`PWL_JPEG_XL_DNG`, e.g. the iPhone 15 Pro corpus
+    /// On a real file (`LYSARKIV_JPEG_XL_DNG`, e.g. the iPhone 15 Pro corpus
     /// file): the proxy's decode is `rawler`'s, in both decodings.
     #[test]
-    #[ignore = "needs PWL_JPEG_XL_DNG"]
+    #[ignore = "needs LYSARKIV_JPEG_XL_DNG"]
     fn a_real_file_decodes_through_the_proxy_as_rawler_does() {
-        let path = std::env::var_os("PWL_JPEG_XL_DNG").expect("PWL_JPEG_XL_DNG");
+        let path = lysarkiv_env::var_os("LYSARKIV_JPEG_XL_DNG").expect("LYSARKIV_JPEG_XL_DNG");
         let rawler = without_proxy(|| RawDecoder.decode(&path)).expect("decodes");
         for decoding in [JpegXlDecoding::ToneMapped, JpegXlDecoding::Linear] {
             let mut expected = rawler.clone();

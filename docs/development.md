@@ -96,7 +96,7 @@ EOS 10D's CRW and the Apple iPhone 16 Pro Max's ProRAW DNG (LinearRaw,
 `cargo xtask raw-corpus` checks a wider set of CC0 files from the DNGLab
 RawDB, listed with their sha256 in `xtask/raw-corpus.json`, without
 committing them. It downloads each file once into
-`~/Library/Caches/pwl-raw-corpus` (or `$PWL_RAW_CORPUS_CACHE`; `--cache DIR`),
+`~/Library/Caches/pwl-raw-corpus` (or `$LYSARKIV_RAW_CORPUS_CACHE`; `--cache DIR`),
 verifies its sha256, and for each file reports the tier, the preview size,
 the decode time and a binned develop's mean, failing if a tier or refusal
 differs from the manifest's `expect` or a `validated` entry's full
@@ -105,7 +105,7 @@ path per line, relative to the list; never copied or uploaded) for the same
 report, failing on an error other than a clean refusal, `--only TEXT`
 filters by name, `--offline` uses the cache alone, and the JSON summary goes
 to `target/raw-corpus/summary.json` (`--out FILE`). Files are fetched by sha256 from
-mirrors first (`--source BASE`, repeatable, then `$PWL_RAW_CORPUS_SOURCE`,
+mirrors first (`--source BASE`, repeatable, then `$LYSARKIV_RAW_CORPUS_SOURCE`,
 then the manifest's `mirrors`; each holds `{base}/{sha256}.{ext}`), then
 from RawDB, waiting out a rate limit's `Retry-After` and retrying
 connection errors within 15 minutes of wall-clock time per file.

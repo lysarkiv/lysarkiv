@@ -111,11 +111,7 @@ pub fn install(app: &AppWindow, registry: &Registry) {
 fn open(app: &AppWindow, path: &Path) -> Result<(), String> {
     app.global::<HelpState>()
         .set_last_opened(path.display().to_string().into());
-    if crate::test_support::enabled()
-        || std::env::var_os(NO_OPEN)
-            .or_else(|| std::env::var_os("PHOTO_WORKFLOW_NO_OPEN"))
-            .is_some()
-    {
+    if crate::test_support::enabled() || lysarkiv_env::var_os(NO_OPEN).is_some() {
         return Ok(());
     }
     let opener = if cfg!(target_os = "macos") {

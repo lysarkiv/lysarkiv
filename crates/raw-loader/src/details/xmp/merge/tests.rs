@@ -521,19 +521,17 @@ impl Random {
 }
 
 /// Fuzzes the merge with mutated fixtures and random values for
-/// `PWL_XMP_FUZZ_SECONDS` (default 1; `PWL_XMP_FUZZ_SEED` replays a case):
+/// `LYSARKIV_XMP_FUZZ_SECONDS` (default 1; `LYSARKIV_XMP_FUZZ_SEED` replays a case):
 /// it never panics; only a packet the reader cannot read is refused; a
 /// merge always verifies; and a merged packet reads, keeps every other
 /// top-level property, reads back the values written (or not at all, when
 /// removed), and merging it again changes nothing.
 #[test]
 fn fuzz_merges_keep_sidecars_whole() {
-    let seconds: f64 = std::env::var("PWL_XMP_FUZZ_SECONDS")
-        .ok()
+    let seconds: f64 = lysarkiv_env::var("LYSARKIV_XMP_FUZZ_SECONDS")
         .and_then(|value| value.parse().ok())
         .unwrap_or(1.0);
-    let seed: u64 = std::env::var("PWL_XMP_FUZZ_SEED")
-        .ok()
+    let seed: u64 = lysarkiv_env::var("LYSARKIV_XMP_FUZZ_SEED")
         .and_then(|value| value.parse().ok())
         .unwrap_or(0x5eed);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds);

@@ -6,7 +6,7 @@
 //! [`slint_render_bridge::select_wgpu_backend`] turns that request off. This
 //! module reads the resulting native window properties back: a non-opaque
 //! window is reported on stderr (and fails a debug assertion), and with
-//! `PHOTO_WORKFLOW_DEVELOP_TRACE` set the properties are printed at startup
+//! `LYSARKIV_DEVELOP_TRACE` set the properties are printed at startup
 //! and on every Library ↔ Develop switch.
 
 use std::time::Duration;

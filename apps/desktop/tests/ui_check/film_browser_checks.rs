@@ -42,9 +42,7 @@ fn extra_pack(root: &Path, starter: &Path, version: &str) -> PathBuf {
 
 #[test]
 fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
-    let Some(starter) = std::env::var_os("LYSARKIV_FILM_PACK")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
-    else {
+    let Some(starter) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK") else {
         assert_ne!(std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(), Ok("1"));
         return;
     };

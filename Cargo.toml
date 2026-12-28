@@ -12,6 +12,7 @@ members = [
     "crates/image-domain",
     "crates/library-index",
     "crates/lightroom-import",
+    "crates/lysarkiv-env",
     "crates/photo-metadata",
     "crates/preset-import",
     "crates/preview-service",
@@ -64,6 +65,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
+lysarkiv-env = { path = "crates/lysarkiv-env" }
 bytemuck = "=1.25.2"
 half = { version = "=2.7.1", default-features = false }
 # Slint's runtime, already built for `slint`: the control channel (#30)

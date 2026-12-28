@@ -216,9 +216,7 @@ impl Harness {
             editor,
             pixels: vec![PremultipliedRgbaColor::default(); (WIDTH * HEIGHT) as usize],
             size: (WIDTH, HEIGHT),
-            snapshot_prefix: std::env::var_os("LYSARKIV_UI_SNAPSHOT")
-                .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
-                .map(PathBuf::from),
+            snapshot_prefix: lysarkiv_env::var_os("LYSARKIV_UI_SNAPSHOT").map(PathBuf::from),
         };
         harness.render();
         harness

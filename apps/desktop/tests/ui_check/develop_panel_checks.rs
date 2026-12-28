@@ -1041,7 +1041,7 @@ pub(super) fn white_balance_pick_button_follows_a_pick_on_the_photo() {
 /// preview, with nothing recorded; releasing Option, leaving the photo or
 /// Esc shows the edit again, and a click keeps the value as one step. Runs
 /// the develop pool on a headless GPU adapter and passes without one. With
-/// `PHOTO_WORKFLOW_UI_SNAPSHOT` set it saves the window picking and
+/// `LYSARKIV_UI_SNAPSHOT` set it saves the window picking and
 /// previewing, and prints how long each previewed pointer move takes.
 pub(super) fn white_balance_preview_follows_the_pointer_while_option_is_held() {
     require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
@@ -1060,9 +1060,7 @@ pub(super) fn white_balance_preview_follows_the_pointer_while_option_is_held() {
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let mut ui = Harness::start(&workspace.join("catalog.sqlite3"));
-    let capture = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
-        .is_some();
+    let capture = lysarkiv_env::var_os("LYSARKIV_UI_SNAPSHOT").is_some();
     if capture {
         ui.set_scale(2.0);
     }

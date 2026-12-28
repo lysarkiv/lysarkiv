@@ -77,7 +77,7 @@ A body is validated in one of two ways, and a test
 The corpus identifies a file by its sha256, not its URL. Each entry records
 its RawDB path and licence (only `CC0 1.0` is accepted), and the runner tries
 mirrors first, each holding files as `{base}/{sha256}.{ext}` (the cache's own
-layout): `--source BASE` (repeatable), then `$PWL_RAW_CORPUS_SOURCE`
+layout): `--source BASE` (repeatable), then `$LYSARKIV_RAW_CORPUS_SOURCE`
 (whitespace-separated), then the manifest's `mirrors`, then RawDB. A future
 CC0 samples repository (for example GitHub release assets) only needs its base
 URL added to `mirrors`. A mirror must hold the same CC0 bytes; anything else

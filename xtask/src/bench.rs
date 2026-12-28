@@ -223,9 +223,9 @@ fn measure(
             "--exact",
             "--nocapture",
         ])
-        .env("PWL_BENCH_OUT", &ui_out)
-        .env("PWL_BENCH_INPUTS", joined.join("\n"))
-        .env("PWL_BENCH_REPEATS", repeats.to_string())
+        .env("LYSARKIV_BENCH_OUT", &ui_out)
+        .env("LYSARKIV_BENCH_INPUTS", joined.join("\n"))
+        .env("LYSARKIV_BENCH_REPEATS", repeats.to_string())
         .stdout(Stdio::null())
         .status()?;
     if !status.success() {

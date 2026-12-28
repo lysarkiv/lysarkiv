@@ -18,6 +18,7 @@ viewport-renderer = { path = "../viewport-renderer" }
 wgpu.workspace = true
 
 [dev-dependencies]
+lysarkiv-env.workspace = true
 # The stage benchmark's developed thumbnail edit (#108); in the workspace.
 develop-settings = { path = "../develop-settings" }
 half.workspace = true

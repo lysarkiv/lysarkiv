@@ -15,7 +15,7 @@ cargo xtask bench [--strict] [--baseline REV|FILE] [--save-baseline]
 Two release programs do the measuring, and xtask runs both:
 
 - the ignored desktop test `ui_check::stage_bench_ui_tick`, for the UI
-  tick (environment `PWL_BENCH_INPUTS`, `PWL_BENCH_REPEATS`, `PWL_BENCH_OUT`);
+  tick (environment `LYSARKIV_BENCH_INPUTS`, `LYSARKIV_BENCH_REPEATS`, `LYSARKIV_BENCH_OUT`);
 - `cargo run --release -p preview-service --example stage_bench --
   [--repeats N] [--viewport WxH] <raw>...` for everything else, at a
   2560x1600 viewport with the latest process version.
