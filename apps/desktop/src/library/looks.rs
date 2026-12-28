@@ -920,13 +920,13 @@ mod tests {
         let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
         photo.fingerprint = Some("fp".into());
         if let Some(metadata) = &mut photo.metadata {
-            metadata.make = Some("PWL".into());
+            metadata.make = Some("Lysarkiv".into());
             metadata.model = Some("Looks Camera Y2".into());
         }
         let mut settings = DevelopSettings::default();
         settings.adjustments.light.exposure_ev = 0.5;
         settings.adjustments.profile =
-            develop_settings::ProfileAdjustments::named("PWL Looks Later");
+            develop_settings::ProfileAdjustments::named("Lysarkiv Looks Later");
         let mut looks = Looks::new(8);
         looks.set_settings(&photo.id, settings);
         let developed = |looks: &Looks| {
@@ -944,13 +944,13 @@ mod tests {
         let before = developed(&looks);
         crate::camera_profile::install_later_for_tests(
             "looks-later.dcp",
-            "PWL Looks Later",
-            "PWL Looks Camera Y2",
+            "Lysarkiv Looks Later",
+            "Lysarkiv Looks Camera Y2",
         );
         let after = developed(&looks);
         assert_ne!(after.key(), before.key(), "keyed on the photo's camera");
         let job = render_job(&photo, &after, &after.key(), None, true);
-        assert_eq!(job.camera.as_deref(), Some("PWL Looks Camera Y2"));
+        assert_eq!(job.camera.as_deref(), Some("Lysarkiv Looks Camera Y2"));
         let Look::Developed { render_key, .. } = after else {
             unreachable!()
         };

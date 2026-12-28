@@ -17,7 +17,7 @@ use crate::{HeadingIcons, Palette};
 mod build_icons;
 
 fn workspace(name: &str) -> (std::path::PathBuf, Harness) {
-    let workspace = std::env::temp_dir().join(format!("pwl264-{name}-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!("lysarkiv264-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");

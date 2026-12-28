@@ -1492,11 +1492,11 @@ mod tests {
     #[test]
     fn cli_accepts_a_presets_root_in_either_form() {
         for arguments in [
-            &["--presets-root", "/tmp/pwl188-root", "folder"][..],
-            &["folder", "--presets-root=/tmp/pwl188-root"][..],
+            &["--presets-root", "/tmp/lysarkiv188-root", "folder"][..],
+            &["folder", "--presets-root=/tmp/lysarkiv188-root"][..],
         ] {
             let parsed = options(arguments).expect("presets root").expect("options");
-            assert_eq!(parsed.presets_root, Some(PathBuf::from("/tmp/pwl188-root")));
+            assert_eq!(parsed.presets_root, Some(PathBuf::from("/tmp/lysarkiv188-root")));
             assert_eq!(parsed.raw_path, Some(PathBuf::from("folder")));
         }
         assert!(options(&["--presets-root"]).is_err());

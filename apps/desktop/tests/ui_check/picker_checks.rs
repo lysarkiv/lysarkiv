@@ -53,7 +53,7 @@ fn choose(
 #[test]
 fn native_pickers_suspend_cancel_and_apply_their_results() {
     crate::assert_test_mode();
-    let workspace = std::env::temp_dir().join(format!("pwl334-panels-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!("lysarkiv334-panels-{}", std::process::id()));
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");
     let mut ui = Harness::start(&catalog);
@@ -293,7 +293,7 @@ fn native_pickers_suspend_cancel_and_apply_their_results() {
 #[test]
 fn panel_parent_is_the_registered_library_window_with_settings_in_front() {
     crate::assert_test_mode();
-    let workspace = std::env::temp_dir().join(format!("pwl334-parent-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!("lysarkiv334-parent-{}", std::process::id()));
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");
     let ui = Harness::start(&catalog);

@@ -550,11 +550,11 @@ fn the_compare_companion_binds_a_profile_installed_while_it_shows() {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("pwl254-pool-profiles-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv254-pool-profiles-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).expect("profiles folder");
     camera_profiles::set_dirs(vec![dir.clone()]);
-    let choice = image_domain::ProfileChoice::new("PWL Pool Synthetic", "");
+    let choice = image_domain::ProfileChoice::new("Lysarkiv Pool Synthetic", "");
     let with_profile = |index: usize| {
         let mut edits = edits(ProcessVersion::LATEST);
         edits.profile = Some(choice);
@@ -590,7 +590,7 @@ fn the_compare_companion_binds_a_profile_installed_while_it_shows() {
     assert!(pool.companion().is_some_and(|view| view.profile_missing()));
 
     for (index, camera) in cameras.iter().enumerate() {
-        let parts = camera_profiles::synthetic_parts("PWL Pool Synthetic", camera, 1.0);
+        let parts = camera_profiles::synthetic_parts("Lysarkiv Pool Synthetic", camera, 1.0);
         std::fs::write(
             dir.join(format!("synthetic-{index}.dcp")),
             camera_profiles::write(&parts),

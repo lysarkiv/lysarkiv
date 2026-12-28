@@ -700,17 +700,17 @@ fn list(value: &Value) -> Vec<&Value> {
     }
 }
 
-/// Unicode case folding as the `pwl_fold` SQL function does it: NFC and
+/// Unicode case folding as the `lysarkiv_fold` SQL function does it: NFC and
 /// lower case, so `Ærø`, `ærø` and a decomposed `ærø` compare equal.
 pub fn fold(text: &str) -> String {
     nfc(text).to_lowercase()
 }
 
-/// Registers `pwl_fold` on a connection.
+/// Registers `lysarkiv_fold` on a connection.
 pub(crate) fn register_functions(connection: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     connection.create_scalar_function(
-        "pwl_fold",
+        "lysarkiv_fold",
         1,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
         |context| {
@@ -1268,7 +1268,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn text(&mut self, expression: &str, rule: &CollectionRule) -> String {
-        let folded = format!("pwl_fold(IFNULL({expression}, ''))");
+        let folded = format!("lysarkiv_fold(IFNULL({expression}, ''))");
         let value = fold(rule.value.as_str().unwrap_or("")).trim().to_owned();
         let words: Vec<String> = value.split_whitespace().map(str::to_owned).collect();
         let contains = |compiler: &mut Self, matching: RuleMatch| {

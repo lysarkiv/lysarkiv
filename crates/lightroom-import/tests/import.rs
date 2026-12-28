@@ -30,7 +30,7 @@ impl Workspace {
     }
 
     fn library(&self) -> Library {
-        Library::open(&self.0.join("pwl.sqlite3")).expect("library")
+        Library::open(&self.0.join("archive.sqlite3")).expect("library")
     }
 }
 
@@ -111,7 +111,7 @@ fn reading_never_touches_the_catalog_or_its_lock_file() {
         "no file changed or appeared"
     );
     assert_eq!(catalog.images.len(), 7);
-    assert_eq!(catalog.id.as_deref(), Some("PWL-SYNTHETIC-CATALOG"));
+    assert_eq!(catalog.id.as_deref(), Some("LYSARKIV-SYNTHETIC-CATALOG"));
     assert_eq!(catalog.version.as_deref(), Some("1500000"));
     assert_eq!(catalog.warnings.len(), 1);
     assert!(catalog.warnings[0].contains("Synthetic.lrcat.lock"));
@@ -544,7 +544,7 @@ fn fill_empty_keeps_our_values_and_fills_the_rest() {
     };
     assert!(original.current && !copy.current);
     assert_eq!(copy.name, "Copy 1");
-    let connection = rusqlite::Connection::open(workspace.0.join("pwl.sqlite3")).expect("catalog");
+    let connection = rusqlite::Connection::open(workspace.0.join("archive.sqlite3")).expect("catalog");
     let members = |name| {
         let mut query = connection.prepare(
             "SELECT version_id FROM collection_photos WHERE collection_id = ?1 ORDER BY version_id",
@@ -922,7 +922,7 @@ fn reimport_keeps_a_master_represented_by_another_local_version() {
         assert_eq!(applied.outcome.tree.counts().memberships_added, added);
 
         let connection =
-            rusqlite::Connection::open(workspace.0.join("pwl.sqlite3")).expect("catalog");
+            rusqlite::Connection::open(workspace.0.join("archive.sqlite3")).expect("catalog");
         let mut query = connection
             .prepare(
                 "SELECT m.version_id FROM collection_photos m
@@ -1057,7 +1057,7 @@ fn legacy_import(library: &mut Library, fixture: &synthetic::Fixture, catalog_pa
     let beach = photo_id(library, fixture, "2024/beach.raf");
     assign(library, &harbour, &["Copenhagen", "Holiday", "Places"]);
     let connection =
-        rusqlite::Connection::open(fixture.root.parent().expect("dir").join("pwl.sqlite3"))
+        rusqlite::Connection::open(fixture.root.parent().expect("dir").join("archive.sqlite3"))
             .expect("raw");
     connection
         .execute(

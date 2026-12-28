@@ -51,7 +51,7 @@ fn neutral_roles(app: &AppWindow) -> Vec<(&'static str, slint::Color)> {
 
 #[test]
 fn every_accent_reads_on_both_themes_and_neutral_roles_never_follow_it() {
-    let dir = std::env::temp_dir().join(format!("pwl-accent-contrast-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-accent-contrast-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ui = Harness::start(&dir.join("catalog.sqlite3"));
     let palette = ui.app.global::<Palette>();
@@ -149,7 +149,7 @@ fn snapshot_settings(name: &str) {
 
 #[test]
 fn choosing_an_accent_restyles_live_and_is_remembered() {
-    let dir = std::env::temp_dir().join(format!("pwl-accent-live-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-accent-live-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
@@ -355,7 +355,7 @@ fn accent_field_can_undo_after_committing_a_swatch_name() {
 }
 
 fn check_accent_field_undo(before: &str, original: &str, typed: &str, saved: &str) {
-    let dir = std::env::temp_dir().join(format!("pwl-accent-undo-{saved}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-accent-undo-{saved}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let mut ui = Harness::start(&catalog);
@@ -409,7 +409,7 @@ fn check_accent_field_undo(before: &str, original: &str, typed: &str, saved: &st
 #[test]
 fn picking_an_accent_previews_live_in_both_themes_and_cancel_goes_back() {
     use crate::preferences::accent_picker::{from_hsv, readable, to_hsv};
-    let dir = std::env::temp_dir().join(format!("pwl-accent-pick-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-accent-pick-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");

@@ -1,4 +1,4 @@
-//! The camera profile library (#254): the `.dcp` files PWL can find, read
+//! The camera profile library (#254): the `.dcp` files Lysarkiv can find, read
 //! where they are (never copied), and the process-wide registry that
 //! resolves a photo's [`ProfileChoice`] for its camera.
 //!

@@ -14,7 +14,7 @@ use crate::{ProfileState, layout};
 #[test]
 fn the_profile_section_chooses_a_camera_profile_and_names_it_while_collapsed() {
     let profiles = crate::camera_profile::synthetic_profiles_for_tests();
-    let workspace = std::env::temp_dir().join(format!("pwl254-profile-ui-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!("lysarkiv254-profile-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");
@@ -71,10 +71,10 @@ fn the_profile_section_chooses_a_camera_profile_and_names_it_while_collapsed() {
     .expect("choose");
     ui.render();
     let chosen = ui.editor.edits.borrow().profile().clone();
-    assert_eq!(chosen.name, "PWL Synthetic");
+    assert_eq!(chosen.name, "Lysarkiv Synthetic");
     assert_eq!(chosen.hash.len(), 64);
-    assert_eq!(ui.app.get_undo_label(), "Undo Profile: PWL Synthetic");
-    assert_eq!(names(&ui), ["None", "PWL Synthetic"]);
+    assert_eq!(ui.app.get_undo_label(), "Undo Profile: Lysarkiv Synthetic");
+    assert_eq!(names(&ui), ["None", "Lysarkiv Synthetic"]);
     assert_eq!(ui.app.global::<ProfileState>().get_index(), 1);
     assert!(!shown(&ui, "develop.profile.missing"));
     ui.snapshot("profile-synthetic");
@@ -87,7 +87,7 @@ fn the_profile_section_chooses_a_camera_profile_and_names_it_while_collapsed() {
     .expect("collapse");
     ui.render();
     let summary = scroll_panel_to(&mut ui, "develop.profile.summary").to_json();
-    assert_eq!(summary["label"], "PWL Synthetic", "{summary}");
+    assert_eq!(summary["label"], "Lysarkiv Synthetic", "{summary}");
     assert!(
         summary.get("description").is_none_or(|text| text == ""),
         "{summary}"
@@ -100,7 +100,7 @@ fn the_profile_section_chooses_a_camera_profile_and_names_it_while_collapsed() {
     let missing = scroll_panel_to(&mut ui, "develop.profile.summary").to_json();
     assert_eq!(missing["label"], "Missing", "{missing}");
     assert_eq!(
-        missing["description"], "Missing: PWL Synthetic",
+        missing["description"], "Missing: Lysarkiv Synthetic",
         "{missing}"
     );
     ui.app.global::<ProfileState>().set_missing(false);
@@ -120,7 +120,7 @@ fn the_profile_section_chooses_a_camera_profile_and_names_it_while_collapsed() {
     assert!(!shown(&ui, "develop.profile.summary"));
     ui.editor.undo();
     ui.render();
-    assert_eq!(ui.editor.edits.borrow().profile().name, "PWL Synthetic");
+    assert_eq!(ui.editor.edits.borrow().profile().name, "Lysarkiv Synthetic");
 
     let _ = std::fs::remove_dir_all(&workspace);
 }

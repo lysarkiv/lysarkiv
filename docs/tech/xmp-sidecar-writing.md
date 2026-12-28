@@ -129,7 +129,7 @@ else another app put in the sidecar are kept as they are.
   to `SIDECAR.lysarkiv-backup` before it is first changed, unless that file
   exists. The reader does not treat backups as sidecars.
 - **Atomic:** the bytes go to a hidden temporary file in the same folder
-  (`.NAME.xmp.pwl-PID-N.tmp`), which is flushed (`fsync`), keeps the old
+  (`.NAME.xmp.lysarkiv-PID-N.tmp`), which is flushed (`fsync`), keeps the old
   file's permissions, and is renamed over the sidecar; the folder is then
   flushed. Any failure leaves the old sidecar whole and removes the
   temporary file. A link or folder with the sidecar's name is refused.

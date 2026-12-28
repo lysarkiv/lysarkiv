@@ -8,7 +8,7 @@ use crate::{LightroomState, install_library, library};
 
 #[test]
 fn lightroom_read_shows_advancing_count_and_cancel_discards_the_worker() {
-    let dir = std::env::temp_dir().join(format!("pwl335-progress-ui-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv335-progress-ui-{}", std::process::id()));
     let fixture = synthetic::create_large(&dir.join("source"), 142_416).unwrap();
     let catalog = dir.join("library.sqlite3");
     let mut ui = Harness::start(&catalog);
@@ -82,7 +82,7 @@ fn lightroom_read_shows_advancing_count_and_cancel_discards_the_worker() {
 
 #[test]
 fn lightroom_import_progress_survives_a_ui_pause_and_cancel_rolls_back() {
-    let dir = std::env::temp_dir().join(format!("pwl364-progress-ui-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv364-progress-ui-{}", std::process::id()));
     let fixture = synthetic::create_import_progress(&dir.join("source"), 10_000).unwrap();
     let catalog = dir.join("library.sqlite3");
     let mut ui = Harness::start(&catalog);

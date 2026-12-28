@@ -176,7 +176,7 @@ pub fn fake_mounts() -> Arc<FakeMounts> {
 fn the_library_reads_the_mount_table_it_was_given_and_import_reads_no_disk() {
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")
-        .join(format!("pwl309-fake-mounts-{}", std::process::id()));
+        .join(format!("lysarkiv309-fake-mounts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     // Removable media with no DCIM folder: only the fake can call it a card.
     let card = workspace.join("FAKECARD");

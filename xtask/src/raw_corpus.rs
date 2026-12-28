@@ -1464,7 +1464,7 @@ mod tests {
 
     #[test]
     fn also_paths_are_relative_to_their_list() {
-        let directory = std::env::temp_dir().join(format!("pwl-also-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("lysarkiv-also-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let list = directory.join("list.txt");
         fs::write(&list, "# samples\nlocal.cr2\n\n/elsewhere/x.nef\n").unwrap();

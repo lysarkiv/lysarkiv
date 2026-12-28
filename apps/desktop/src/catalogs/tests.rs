@@ -9,7 +9,7 @@ impl Workspace {
         // Unique per call, so tests and leftovers never share a catalog.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "pwl333-{name}-{}-{}",
+            "lysarkiv333-{name}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -254,7 +254,7 @@ fn locks_survive_exec_but_old_and_failed_exec_locks_are_released() {
             "catalogs::tests::exec_lock_helper",
             "--nocapture",
         ])
-        .env("PWL333_EXEC_TEST", &dir.0)
+        .env("LYSARKIV333_EXEC_TEST", &dir.0)
         .status()
         .unwrap();
     assert!(status.success());
@@ -273,17 +273,17 @@ fn locks_survive_exec_but_old_and_failed_exec_locks_are_released() {
 #[cfg(unix)]
 #[test]
 fn exec_lock_helper() {
-    let Some(dir) = std::env::var_os("PWL333_EXEC_TEST").map(PathBuf::from) else {
+    let Some(dir) = std::env::var_os("LYSARKIV333_EXEC_TEST").map(PathBuf::from) else {
         return;
     };
     let old = dir.join("old.lysarkiv");
     let next = dir.join("next.lysarkiv");
-    if std::env::var_os("PWL333_EXEC_REPLACED").is_some() {
+    if std::env::var_os("LYSARKIV333_EXEC_REPLACED").is_some() {
         let _next_lock = CatalogLock::acquire(&next).unwrap();
         assert!(CatalogLock::acquire(&next).is_err());
         drop(when_released(|| CatalogLock::acquire(&old)));
         assert_eq!(
-            std::env::var("PWL333_EXEC_PID").unwrap(),
+            std::env::var("LYSARKIV333_EXEC_PID").unwrap(),
             std::process::id().to_string()
         );
         // Simulate process loss: no Rust destructors release the lock.
@@ -298,8 +298,8 @@ fn exec_lock_helper() {
             "catalogs::tests::exec_lock_helper",
             "--nocapture",
         ])
-        .env("PWL333_EXEC_REPLACED", "1")
-        .env("PWL333_EXEC_PID", std::process::id().to_string());
+        .env("LYSARKIV333_EXEC_REPLACED", "1")
+        .env("LYSARKIV333_EXEC_PID", std::process::id().to_string());
     let error = next_lock.exec(&mut command);
     drop(old_lock);
     panic!("exec failed: {error}");

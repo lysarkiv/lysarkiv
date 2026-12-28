@@ -339,7 +339,7 @@ impl Catalog {
 }
 
 /// Lightroom's develop settings for the image `image` (its `id_local`)
-/// of the catalog at `path`, converted to PWL controls by the mapping
+/// of the catalog at `path`, converted to Lysarkiv controls by the mapping
 /// Lightroom presets are imported with ([`preset_import::convert`],
 /// #175), with a report on every field; `None` when Lightroom has none
 /// for it. Opened as read-only as [`Catalog::read`].

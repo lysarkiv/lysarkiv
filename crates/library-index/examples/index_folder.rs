@@ -22,7 +22,7 @@ fn main() {
     let (work, temporary) = match args.next() {
         Some(work) => (PathBuf::from(work), false),
         None => (
-            std::env::temp_dir().join(format!("pwl-index-folder-{}", std::process::id())),
+            std::env::temp_dir().join(format!("lysarkiv-index-folder-{}", std::process::id())),
             true,
         ),
     };

@@ -684,7 +684,7 @@ mod tests {
         assert!(copy.update(0, web()).is_err());
         assert!(copy.rename(0, "Other").is_err());
         assert!(copy.remove(0).is_err());
-        let folder = std::env::temp_dir().join(format!("pwl-profiles-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("lysarkiv-profiles-{}", std::process::id()));
         let path = Profiles::path_in(&folder);
         assert!(newer.save(&path).is_err());
         assert!(!path.exists());

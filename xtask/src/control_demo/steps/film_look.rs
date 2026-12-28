@@ -54,7 +54,8 @@ fn film_look(client: &mut Client) -> Result<(), Box<dyn Error>> {
 fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<dyn Error>> {
     const NAME: &str = "Film Demo Portra 400";
     const EDGE: &str = "1024";
-    let pack = lysarkiv_env::var_os("LYSARKIV_FILM_PACK").filter(|pack| !pack.is_empty());
+    let pack = lysarkiv_env::var_os("LYSARKIV_FILM_PACK")
+        .filter(|pack| !pack.is_empty());
     let packs = pack.is_some();
     // Run alone (`--only film-look`), the app starts in the grid.
     if alone {
@@ -137,11 +138,7 @@ fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<d
         "film: fine detail after / before: export {export_detail:.3}, Fit preview \
          {preview_detail:.3}"
     );
-    for ((zoom, before), after) in ["1:2", "100 %"]
-        .iter()
-        .zip(&zoomed_before)
-        .zip(&zoomed_after)
-    {
+    for ((zoom, before), after) in ["1:2", "100 %"].iter().zip(&zoomed_before).zip(&zoomed_after) {
         let ratio = shot_detail(after)? / shot_detail(before)?;
         eprintln!("film: fine detail after / before at {zoom}: {ratio:.3}");
         if packs {
@@ -152,12 +149,18 @@ fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<d
         }
     }
     if packs {
-        check(top > 0.5 && bottom > 0.5, "the export shows the film look")?;
+        check(
+            top > 0.5 && bottom > 0.5,
+            "the export shows the film look",
+        )?;
         check(
             preview_detail > 0.85 * export_detail,
             "the Fit preview keeps the export's fine detail",
         )?;
-        check(preview > 0.3, "the preview shows the film look")?;
+        check(
+            preview > 0.3,
+            "the preview shows the film look",
+        )?;
         client.execute("view.zoom", json!({ "preset": "full" }))?;
         client.call("ui.settle", json!({ "timeout_ms": SETTLE_TIMEOUT_MS }))?;
         client.execute("develop.film.set", json!({ "diffusion": 100 }))?;
@@ -182,10 +185,7 @@ fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<d
         )?;
         client.execute("edit.undo", json!({}))?;
         let diffusion_undone = export_once(client, &dir.join("diffusion-undone"), EDGE)?;
-        check(
-            diffusion_undone == filmed,
-            "undo restores the film without diffusion",
-        )?;
+        check(diffusion_undone == filmed, "undo restores the film without diffusion")?;
     } else {
         check(
             plain == filmed,
@@ -198,10 +198,7 @@ fn film_render(client: &mut Client, dir: &Path, alone: bool) -> Result<(), Box<d
     }
     client.execute("edit.undo", json!({}))?;
     let undone = export_once(client, &dir.join("undone"), EDGE)?;
-    check(
-        undone == plain,
-        "undo returns to the export without the film",
-    )?;
+    check(undone == plain, "undo returns to the export without the film")?;
     if let Some(id) = installed {
         client.execute("film.pack.remove", json!({ "id": id }))?;
     }

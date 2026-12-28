@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn a_second_catalog_follows_a_rename_made_while_it_was_closed() {
-        let dir = std::env::temp_dir().join(format!("pwl368-lut-catalogs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lysarkiv368-lut-catalogs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let root = dir.join("user");

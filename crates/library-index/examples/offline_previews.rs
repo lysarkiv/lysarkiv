@@ -52,7 +52,7 @@ fn main() {
     let folder = std::fs::canonicalize(folder.unwrap_or_else(|| usage())).expect("folder");
     let temporary = work.is_none();
     let work = work.unwrap_or_else(|| {
-        std::env::temp_dir().join(format!("pwl-offline-previews-{}", std::process::id()))
+        std::env::temp_dir().join(format!("lysarkiv-offline-previews-{}", std::process::id()))
     });
     std::fs::create_dir_all(&work).expect("work dir");
     let work = std::fs::canonicalize(&work).expect("work dir");

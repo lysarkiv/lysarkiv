@@ -56,7 +56,7 @@ fn row(library: &LibraryController, kind: &str, name: &str) -> Option<Value> {
 #[test]
 fn lightroom_roots_on_a_volume_that_is_not_connected_import_as_offline() {
     let workspace =
-        PathBuf::from("/tmp").join(format!("pwl227s5-lightroom-ui-{}", std::process::id()));
+        PathBuf::from("/tmp").join(format!("lysarkiv227s5-lightroom-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let fixture = synthetic::create_offline(&workspace.join("lightroom")).expect("fixture");
@@ -307,7 +307,7 @@ fn lightroom_develop_settings_import_with_policy_report_and_undo() {
 
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
-        PathBuf::from("/tmp").join(format!("pwl319-lightroom-develop-{}", std::process::id()));
+        PathBuf::from("/tmp").join(format!("lysarkiv319-lightroom-develop-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let fixture = synthetic::create(&workspace.join("lightroom")).expect("fixture");

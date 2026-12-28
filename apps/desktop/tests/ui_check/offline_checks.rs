@@ -65,7 +65,7 @@ fn as_share(
         .find(|status| status.volume.id == volume)
         .expect("the folder's volume is reported");
     status.volume.kind = VolumeKind::Network;
-    status.volume.share_url = Some("smb://pwl227s3b/photos".to_owned());
+    status.volume.share_url = Some("smb://lysarkiv227s3b/photos".to_owned());
     status.volume.label = Some("Studio NAS".to_owned());
     status.volume.state = state;
     statuses
@@ -103,7 +103,7 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
     require_raw_fixtures!(ORIGINALS);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
-        PathBuf::from("/tmp").join(format!("pwl227s3b-offline-ui-{}", std::process::id()));
+        PathBuf::from("/tmp").join(format!("lysarkiv227s3b-offline-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let folder = workspace.join("photos");
     std::fs::create_dir_all(&folder).expect("workspace");
@@ -153,7 +153,7 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
             volume,
             &VolumeIdentity {
                 kind: Some(VolumeKind::Network),
-                share_url: Some("smb://pwl227s3b/photos".to_owned()),
+                share_url: Some("smb://lysarkiv227s3b/photos".to_owned()),
                 ..VolumeIdentity::default()
             },
         )

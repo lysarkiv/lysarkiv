@@ -338,7 +338,7 @@ mod tests {
     fn dropping_the_loader_does_not_wait_for_a_stuck_read() {
         use crate::quit::stuck::{DROP_BOUND, StuckFile, settle, time_drop};
         let workspace =
-            std::env::temp_dir().join(format!("pwl-thumbnails-stuck-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv-thumbnails-stuck-{}", std::process::id()));
         let store = ThumbnailStore::new(&workspace);
         let key = "cd".repeat(32);
         let stuck = StuckFile::at(store.path(&key));

@@ -6,7 +6,7 @@ use crate::control::widgets;
 
 #[test]
 fn develop_switch_retains_values_and_undo_and_reopen_restore_the_state() {
-    let dir = std::env::temp_dir().join(format!("pwl-develop-switch-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-develop-switch-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let source = dir.join("photo.pef");
     std::fs::write(&source, b"raw").unwrap();

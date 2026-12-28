@@ -49,7 +49,7 @@ fn large_offline_bench() {
     let offline: usize = lysarkiv_env::var("LYSARKIV_LARGE_OFFLINE")
         .and_then(|value| value.parse().ok())
         .unwrap_or(105_000);
-    let workspace = PathBuf::from("/tmp").join(format!("pwl518-bench-{}", std::process::id()));
+    let workspace = PathBuf::from("/tmp").join(format!("lysarkiv518-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let started = Instant::now();
@@ -213,7 +213,7 @@ fn imported(
     synthetic::LargeOfflineFixture,
     PathBuf,
 ) {
-    let workspace = PathBuf::from("/tmp").join(format!("pwl518-{name}-{}", std::process::id()));
+    let workspace = PathBuf::from("/tmp").join(format!("lysarkiv518-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let fixture =

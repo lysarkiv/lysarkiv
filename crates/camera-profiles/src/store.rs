@@ -99,7 +99,7 @@ pub fn canonical_profile_name(name: &str) -> &str {
     }
 }
 
-/// Whether `name` is one of Adobe's own profiles (which PWL never copies
+/// Whether `name` is one of Adobe's own profiles (which Lysarkiv never copies
 /// or remakes, #368): Adobe's (Adobe Color, Adobe Standard…), the Camera
 /// Matching ones ("Camera Standard", "Camera PROVIA/Standard"…) and the
 /// creative ones ("Artistic 01", "B&W 05", "Modern 02", "Vintage 07").
@@ -423,7 +423,7 @@ mod tests {
     use crate::{synthetic_parts, write};
 
     fn workspace(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("pwl368-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lysarkiv368-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("dir");
         dir

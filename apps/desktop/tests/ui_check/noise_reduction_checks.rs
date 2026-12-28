@@ -35,7 +35,7 @@ fn row(ui: &Harness, id: &str) -> ControlRow {
 }
 
 fn workspace(name: &str) -> std::path::PathBuf {
-    let workspace = std::env::temp_dir().join(format!("pwl321-{name}-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!("lysarkiv321-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     workspace

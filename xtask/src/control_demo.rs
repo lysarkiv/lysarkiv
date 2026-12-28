@@ -757,7 +757,7 @@ impl App {
 }
 
 const DEMO_TITLE: &str = "Control demo harbour";
-const DEMO_KEYWORD: &str = "pwl-control-demo";
+const DEMO_KEYWORD: &str = "lysarkiv-control-demo";
 const DEMO_CITY: &str = "København";
 
 /// The side panel width and filmstrip height the first launch leaves.

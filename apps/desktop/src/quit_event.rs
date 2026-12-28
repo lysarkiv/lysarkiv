@@ -90,7 +90,7 @@ mod platform {
     define_class!(
         // SAFETY: NSObject has no subclassing requirements.
         #[unsafe(super(NSObject))]
-        #[name = "PWLQuitEventHandler"]
+        #[name = "LysarkivQuitEventHandler"]
         struct QuitHandler;
 
         impl QuitHandler {

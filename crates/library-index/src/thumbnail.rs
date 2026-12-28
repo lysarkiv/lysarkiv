@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn a_thumbnail_in_the_other_storage_is_found_and_put_back() {
         let base =
-            std::env::temp_dir().join(format!("pwl234-thumbnail-storage-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv234-thumbnail-storage-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let store = ThumbnailStore::new(&base.join("cache")).with_durable(&base.join("store"));
         let photo = PhotoId::from_catalog("photo");

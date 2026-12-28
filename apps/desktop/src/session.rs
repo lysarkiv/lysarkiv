@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_write_cut_short_never_replaces_a_whole_session() {
-        let dir = std::env::temp_dir().join(format!("pwl-session-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lysarkiv-session-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let catalog = dir.join("catalog.sqlite3");

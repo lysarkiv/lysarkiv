@@ -359,7 +359,7 @@ cargo xtask raw-corpus --only X-T2 --offline
 cargo run --release --locked -p viewport-renderer --example noise_reduction_eval -- \
   --out target/noise-evaluation --repeats 9 \
   --input fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf \
-  --input "$HOME/Library/Caches/pwl-raw-corpus/f756ad5be551a8b3e1b503a8a6f7e8e637fba519c0b0f8c79dd58e94b0287602.raf" \
+  --input "$HOME/Library/Caches/lysarkiv-raw-corpus/f756ad5be551a8b3e1b503a8a6f7e8e637fba519c0b0f8c79dd58e94b0287602.raf" \
   --input fixtures/raw/pentax-k10d-iso100.pef \
   --input fixtures/raw/nikon-z-50-iso250-14bit-lossless.nef \
   --full fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf

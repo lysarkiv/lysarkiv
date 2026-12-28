@@ -51,7 +51,7 @@ impl Drop for Workspace {
 /// A `/Volumes/<name>` that is not mounted on the test machine.
 fn absent_volume(tag: &str) -> PathBuf {
     let path = PathBuf::from(format!(
-        "/Volumes/pwl-test-{tag}-{}-{}",
+        "/Volumes/lysarkiv-test-{tag}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

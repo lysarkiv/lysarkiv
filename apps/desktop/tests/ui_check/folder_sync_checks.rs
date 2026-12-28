@@ -75,7 +75,7 @@ fn opening_folders_adds_nothing_unless_synced_or_chosen() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")
-        .join(format!("pwl399-folder-sync-ui-{}", std::process::id()));
+        .join(format!("lysarkiv399-folder-sync-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     // Pictures/{loose.pef, 2026/first.raf}; 2026 is added.
     let pictures = workspace.join("Pictures");

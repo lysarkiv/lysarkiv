@@ -144,7 +144,7 @@ pub fn create(directory: &Path) -> rusqlite::Result<Fixture> {
     connection.execute_batch(SCHEMA)?;
     for (id, name, value) in [
         (1, "Adobe_DBVersion", "1500000"),
-        (2, "Adobe_storeProviderID", "PWL-SYNTHETIC-CATALOG"),
+        (2, "Adobe_storeProviderID", "LYSARKIV-SYNTHETIC-CATALOG"),
     ] {
         connection.execute(
             "INSERT INTO Adobe_variablesTable (id_local, id_global, name, value) VALUES (?1, ?2, ?3, ?4)",
@@ -636,7 +636,7 @@ pub struct LargeOfflineFixture {
 
 /// Creates `Large.lrcat` under `directory`, like a large archive on a
 /// network share that is not mounted (#518): `offline` photos spread over
-/// `<year>/<month>` folders under `/Volumes/PWL-Large-<id>/Archive/`, and
+/// `<year>/<month>` folders under `/Volumes/LYSARKIV-Large-<id>/Archive/`, and
 /// `local` photos in `<directory>/Large Local/` (tiny files, not real
 /// photos). Every photo has a preview in Lightroom (all share a few
 /// preview files), a rating, some a pick, a label and one of a handful of
@@ -656,7 +656,7 @@ pub fn create_offline_large(
     fs::create_dir_all(directory.join("Large Local")).map_err(io)?;
     let local_root = fs::canonicalize(directory.join("Large Local")).map_err(io)?;
     let volume = PathBuf::from(format!(
-        "/Volumes/PWL-Large-{}-{}",
+        "/Volumes/LYSARKIV-Large-{}-{}",
         std::process::id(),
         CALLS.fetch_add(1, Ordering::Relaxed)
     ));
@@ -831,7 +831,7 @@ pub const OFFLINE_FILES: [&str; 3] = [
 ///
 /// | Image | Root | Where | Lightroom |
 /// |---|---|---|---|
-/// | 1–3 | `/Volumes/PWL-Offline-<id>/Archive/` | a volume never mounted ([`OFFLINE_FILES`]) | 1 picked and 3★; previews for 1 and 2 |
+/// | 1–3 | `/Volumes/LYSARKIV-Offline-<id>/Archive/` | a volume never mounted ([`OFFLINE_FILES`]) | 1 picked and 3★; previews for 1 and 2 |
 /// | 4 | `<directory>/Offline Local/` | on disk (`local.raf`) | a preview |
 /// | 5 | `<directory>/Offline Gone/` | gone from this Mac's disk | — |
 ///
@@ -845,7 +845,7 @@ pub fn create_offline(directory: &Path) -> rusqlite::Result<OfflineFixture> {
     let local_root = base.join("Offline Local");
     fs::write(local_root.join("local.raf"), b"synthetic original").map_err(io)?;
     let volume = PathBuf::from(format!(
-        "/Volumes/PWL-Offline-{}-{}",
+        "/Volumes/LYSARKIV-Offline-{}-{}",
         std::process::id(),
         CALLS.fetch_add(1, Ordering::Relaxed)
     ));

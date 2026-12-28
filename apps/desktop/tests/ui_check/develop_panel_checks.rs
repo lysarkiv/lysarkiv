@@ -1439,7 +1439,7 @@ legacy_checks!(develop_panel_checks;
 fn develop_tips_open_from_the_title_and_close_with_escape_or_a_click_outside() {
     use i_slint_core::window::WindowInner;
 
-    let dir = std::env::temp_dir().join(format!("pwl-develop-tips-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-develop-tips-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let source = dir.join("photo.pef");

@@ -105,7 +105,7 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")
-        .join(format!("pwl316-remove-ui-{}", std::process::id()));
+        .join(format!("lysarkiv316-remove-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let shoot = workspace.join("Shoot");
     std::fs::create_dir_all(&shoot).expect("shoot");
@@ -565,7 +565,7 @@ impl DeleteWorkspace {
     fn new(test: &str, names: &[&str]) -> Self {
         let dir = std::fs::canonicalize(std::env::temp_dir())
             .unwrap()
-            .join(format!("pwl372-{test}-{}", std::process::id()));
+            .join(format!("lysarkiv372-{test}-{}", std::process::id()));
         std::fs::create_dir(&dir).expect("fresh test directory");
         let shoot = dir.join("share/Shoot");
         std::fs::create_dir_all(&shoot).unwrap();

@@ -406,7 +406,7 @@ mod tests {
 
     fn store(name: &str) -> (PathBuf, MaskPresetStore) {
         let dir =
-            std::env::temp_dir().join(format!("pwl417-mask-presets-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv417-mask-presets-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         (dir.clone(), MaskPresetStore::in_dir(&dir))
     }

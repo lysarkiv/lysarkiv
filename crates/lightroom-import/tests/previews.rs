@@ -113,7 +113,7 @@ fn the_previews_index_lists_the_fixture() {
 fn the_dry_run_counts_photos_with_and_without_a_preview() {
     let workspace = Workspace::new("plan");
     let fixture = synthetic::create(&workspace.0).expect("fixture");
-    let library = Library::open(&workspace.0.join("pwl.sqlite3")).expect("library");
+    let library = Library::open(&workspace.0.join("archive.sqlite3")).expect("library");
     let catalog = Catalog::read(&fixture.catalog).expect("read");
     assert!(catalog.previews.found);
     let mut plan = Plan::new(catalog, &library).expect("plan");
@@ -183,7 +183,7 @@ fn a_reference_is_extracted_once_oriented_in_srgb_and_cached() {
         snapshot(&lightroom),
         fs::read(&fixture.catalog).expect("lrcat"),
     );
-    let mut library = Library::open(&workspace.0.join("pwl.sqlite3")).expect("library");
+    let mut library = Library::open(&workspace.0.join("archive.sqlite3")).expect("library");
     let store = ThumbnailStore::new(&workspace.0.join("cache"));
     let mut plan =
         Plan::new(Catalog::read(&fixture.catalog).expect("read"), &library).expect("plan");

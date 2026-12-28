@@ -31,7 +31,7 @@ impl Workspace {
     }
 
     fn catalog(&self) -> PathBuf {
-        self.0.join("pwl.sqlite3")
+        self.0.join("archive.sqlite3")
     }
 }
 

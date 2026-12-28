@@ -100,7 +100,7 @@ fn presets_list_scrolls_inside_its_resizable_section_and_keeps_its_height() {
     use i_slint_core::lengths::LogicalPoint;
 
     crate::assert_test_mode();
-    let dir = std::env::temp_dir().join(format!("pwl-presets-height-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-presets-height-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let source = dir.join("photo.pef");
@@ -266,7 +266,7 @@ fn presets_list_scrolls_inside_its_resizable_section_and_keeps_its_height() {
 #[test]
 fn sections_move_by_a_held_drag_hide_from_the_menu_and_survive_a_restart() {
     crate::assert_test_mode();
-    let dir = std::env::temp_dir().join(format!("pwl-panel-layout-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-panel-layout-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
@@ -377,7 +377,7 @@ fn sections_move_by_a_held_drag_hide_from_the_menu_and_survive_a_restart() {
 #[test]
 fn histogram_hides_from_the_checklist_survives_restart_and_returns_on_reset() {
     crate::assert_test_mode();
-    let dir = std::env::temp_dir().join(format!("pwl-panel-histogram-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-panel-histogram-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let source = dir.join("photo.pef");
@@ -461,7 +461,7 @@ fn histogram_hides_from_the_checklist_survives_restart_and_returns_on_reset() {
 #[test]
 fn a_hidden_section_changed_beyond_its_sliders_gets_the_note() {
     crate::assert_test_mode();
-    let dir = std::env::temp_dir().join(format!("pwl-panel-note-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-panel-note-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");

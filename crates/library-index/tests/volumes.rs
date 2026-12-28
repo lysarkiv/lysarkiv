@@ -133,7 +133,7 @@ impl Setup {
     fn new(name: &str) -> (Self, Vec<LibraryPhoto>) {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let base = std::env::temp_dir().join(format!(
-            "pwl227-volumes-{name}-{}-{}",
+            "lysarkiv227-volumes-{name}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));

@@ -1612,10 +1612,10 @@ mod tests {
         fn attach(root: &Path) -> Option<Self> {
             use std::process::Command;
             let image = root.join("destination.dmg");
-            let mount = root.join("PWL_DEST");
+            let mount = root.join("LYSARKIV_TO");
             let made = Command::new("hdiutil")
                 .args(["create", "-quiet", "-size", "16m", "-fs", "ExFAT"])
-                .args(["-volname", "PWL_DEST", "-layout", "NONE"])
+                .args(["-volname", "LYSARKIV_TO", "-layout", "NONE"])
                 .arg(&image)
                 .status()
                 .ok()?;

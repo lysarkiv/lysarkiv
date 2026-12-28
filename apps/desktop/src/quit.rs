@@ -345,19 +345,19 @@ mod tests {
     fn waits_for_finished_threads_and_names_the_rest() {
         let (release, blocked) = mpsc::channel::<()>();
         let stuck = std::thread::Builder::new()
-            .name("pwl-quit-test-stuck".into())
+            .name("lysarkiv-quit-test-stuck".into())
             .spawn(move || {
                 let _ = blocked.recv();
             })
             .unwrap();
         let quick = std::thread::Builder::new()
-            .name("pwl-quit-test-quick".into())
+            .name("lysarkiv-quit-test-quick".into())
             .spawn(|| {})
             .unwrap();
         let started = Instant::now();
         let left = wait_until(vec![stuck, quick], started + Duration::from_millis(150));
         let waited = started.elapsed();
-        assert_eq!(left, ["pwl-quit-test-stuck"]);
+        assert_eq!(left, ["lysarkiv-quit-test-stuck"]);
         assert!(waited >= Duration::from_millis(150), "{waited:?}");
         assert!(waited < Duration::from_secs(2), "{waited:?}");
         drop(release);

@@ -15,7 +15,7 @@ fn workspace(name: &str) -> PathBuf {
     let path = std::fs::canonicalize(std::env::temp_dir())
         .unwrap()
         .join(format!(
-            "pwl333-ui-{name}-{}-{}",
+            "lysarkiv333-ui-{name}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));

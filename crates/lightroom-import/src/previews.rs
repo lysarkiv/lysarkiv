@@ -915,7 +915,7 @@ mod tests {
     #[test]
     fn a_preview_is_found_as_an_lrprev_or_as_one_file_per_level() {
         let folder = std::env::temp_dir().join(format!(
-            "pwl-lightroom-locate-{}-{:?}",
+            "lysarkiv-lightroom-locate-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

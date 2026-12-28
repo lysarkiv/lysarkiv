@@ -61,7 +61,7 @@ fn assert_text_fits(item: &ItemRc, expected: &str) {
 
 #[test]
 fn develop_noise_title_and_slider_labels_fit_with_process_notice() {
-    let dir = std::env::temp_dir().join(format!("pwl-develop-spacing-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-develop-spacing-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("workspace");
     let source = dir.join("photo.pef");
     std::fs::write(&source, b"raw").expect("source");

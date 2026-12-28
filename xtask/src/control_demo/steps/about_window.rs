@@ -2,15 +2,12 @@ use super::*;
 
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     let client = demo.client.as_mut().expect("connected demo");
-    let pack = if let Some(path) =
-        lysarkiv_env::var_os("LYSARKIV_FILM_PACK").filter(|path| !path.is_empty())
-    {
+    let pack = if let Some(path) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK")
+        .filter(|path| !path.is_empty()) {
         let path = path.to_str().ok_or("The film pack path is not UTF-8")?;
         client.execute("film.pack.install", json!({ "path": path }))?;
         let state = client.call("ui.inspect", json!({}))?;
-        let packs = state["film"]["packs"]
-            .as_array()
-            .ok_or("No film pack list")?;
+        let packs = state["film"]["packs"].as_array().ok_or("No film pack list")?;
         check(packs.len() == 1, "the About demo installed one film pack")?;
         Some(packs[0].clone())
     } else {
@@ -45,15 +42,10 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
                 &format!("About shows {page} in {theme}"),
             )?;
             if page == "acknowledgements" {
-                check(
-                    about["acknowledgement_headings"][0] == "Film look",
-                    "Film look comes first",
-                )?;
+                check(about["acknowledgement_headings"][0] == "Film look", "Film look comes first")?;
                 if let Some(pack) = &pack {
                     check(
-                        about["film_rows"]
-                            .as_array()
-                            .is_some_and(|rows| rows.contains(&pack["name"])),
+                        about["film_rows"].as_array().is_some_and(|rows| rows.contains(&pack["name"])),
                         "Acknowledgements lists the installed film pack",
                     )?;
                 }

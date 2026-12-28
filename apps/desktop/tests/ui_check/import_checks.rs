@@ -113,7 +113,7 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")
-        .join(format!("pwl305-import-ui-{}", std::process::id()));
+        .join(format!("lysarkiv305-import-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     // A card: DCIM/100TEST with three photos, a clip and a note.
     let card = workspace.join("CARD");
@@ -411,7 +411,7 @@ fn import_copy_copies_verified_never_over_a_file_and_knows_what_it_imported() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")
-        .join(format!("pwl305-import-copy-ui-{}", std::process::id()));
+        .join(format!("lysarkiv305-import-copy-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     // A card: DCIM/100TEST with three photos (one with a sidecar).
     let card = workspace.join("CARD");

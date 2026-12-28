@@ -736,7 +736,7 @@ mod tests {
 
     fn key(name: &str) -> MountKey {
         MountKey {
-            path: PathBuf::from(format!("/Volumes/pwl308-{name}-{}", std::process::id())),
+            path: PathBuf::from(format!("/Volumes/lysarkiv308-{name}-{}", std::process::id())),
             fsid: 7,
         }
     }
@@ -884,7 +884,7 @@ mod tests {
         let directory = std::env::temp_dir();
         assert_eq!(probe_directory(&directory), Reach::Reachable);
         assert_eq!(
-            probe_directory(&directory.join("pwl227-surely-not-here")),
+            probe_directory(&directory.join("lysarkiv227-surely-not-here")),
             Reach::Gone
         );
     }

@@ -26,7 +26,7 @@ fn snapshot_settings(theme: &str) {
 
 #[test]
 fn histogram_type_uses_the_header_selector_and_is_remembered_across_catalogs() {
-    let dir = std::env::temp_dir().join(format!("pwl-histogram-type-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-histogram-type-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("one.sqlite3");
     let source = dir.join("photo.pef");
@@ -86,7 +86,7 @@ fn where_you_are(ui: &Harness) -> (String, bool, bool, bool, String) {
 
 #[test]
 fn settings_is_a_view_in_the_main_window_and_goes_back_to_where_you_were() {
-    let dir = std::env::temp_dir().join(format!("pwl-settings-view-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-settings-view-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let _ = std::fs::remove_file(catalog.with_extension("preferences"));
@@ -269,7 +269,7 @@ fn settings_is_a_view_in_the_main_window_and_goes_back_to_where_you_were() {
 
 #[test]
 fn corrupt_app_preferences_fall_back_to_defaults_with_a_visible_warning() {
-    let dir = std::env::temp_dir().join(format!("pwl-settings-corrupt-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-settings-corrupt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     std::fs::write(catalog.with_extension("preferences"), "broken").unwrap();
@@ -299,7 +299,7 @@ fn corrupt_app_preferences_fall_back_to_defaults_with_a_visible_warning() {
 
 #[test]
 fn failed_migration_keeps_the_legacy_layout_and_failed_edits_do_not_apply() {
-    let dir = std::env::temp_dir().join(format!("pwl-settings-write-error-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-settings-write-error-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let legacy = "appearance=warm\nlaunch=import\n";
@@ -337,7 +337,7 @@ fn failed_migration_keeps_the_legacy_layout_and_failed_edits_do_not_apply() {
 
 #[test]
 fn preference_edits_preserve_unknown_keys_and_values() {
-    let dir = std::env::temp_dir().join(format!("pwl-settings-future-keys-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-settings-future-keys-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let catalog = dir.join("catalog.sqlite3");
     let path = catalog.with_extension("preferences");
@@ -378,7 +378,7 @@ fn preference_edits_preserve_unknown_keys_and_values() {
 #[test]
 fn newer_preferences_are_read_but_controller_changes_cannot_overwrite_them() {
     let dir = std::env::temp_dir().join(format!(
-        "pwl-settings-future-version-{}",
+        "lysarkiv-settings-future-version-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).unwrap();

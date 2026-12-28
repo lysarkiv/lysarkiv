@@ -1319,7 +1319,7 @@ mod tests {
 
     fn workspace(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("pwl-preferences-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv-preferences-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }

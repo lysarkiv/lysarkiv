@@ -120,7 +120,7 @@ pub struct EditParameters {
     pub profile: Option<ProfileChoice>,
     /// Whether, with no `profile`, the profile a LinearRaw DNG embeds
     /// renders (process 14 and later, #284). `false` is the explicit
-    /// *None* (#293): PWL's own colour. Only the embedded profile is
+    /// *None* (#293): Lysarkiv's own colour. Only the embedded profile is
     /// dropped; the file's `ProfileGainTableMap` still applies, so this is
     /// not process 13's render.
     pub embedded_profile: bool,

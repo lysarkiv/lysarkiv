@@ -138,7 +138,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         machine_label(&machine)
     );
 
-    let scratch = std::env::temp_dir().join(format!("pwl-bench-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!("lysarkiv-bench-{}", std::process::id()));
     std::fs::create_dir_all(&scratch)?;
     let measured = measure(&root, &scratch, &inputs, options.repeats);
     let _ = std::fs::remove_dir_all(&scratch);

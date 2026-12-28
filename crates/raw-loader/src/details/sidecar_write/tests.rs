@@ -9,7 +9,7 @@ const LIGHTROOM_SIDECAR: &str = include_str!("../../../fixtures/xmp/lightroom-cl
 const DARKTABLE_SIDECAR: &str = include_str!("../../../fixtures/xmp/darktable.RAF.xmp");
 
 fn scratch(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("pwl-sidecar-{test}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv-sidecar-{test}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -23,7 +23,7 @@ fn photo(dir: &Path, name: &str) -> PathBuf {
 
 fn descriptive() -> Descriptive {
     Descriptive {
-        title: Some("Written by PWL".into()),
+        title: Some("Written by Lysarkiv".into()),
         keywords: vec!["one".into(), "two".into()],
         rating: Some(4),
         ..Descriptive::default()
@@ -135,7 +135,7 @@ fn which_file_is_written() {
     assert!(
         fs::read_to_string(dir.join("pair.JPG.xmp"))
             .unwrap()
-            .contains("Written by PWL")
+            .contains("Written by Lysarkiv")
     );
     // darktable's `NAME.EXT.xmp` is used when it is the only one.
     let dark = photo(&dir, "DSCF0002.RAF");

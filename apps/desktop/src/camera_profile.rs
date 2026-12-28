@@ -397,18 +397,18 @@ pub fn watch_folders(editor: &Rc<Editor>) -> Rc<slint::Timer> {
     timer
 }
 
-/// A folder of synthetic profiles for "Test Camera X1" ("PWL Synthetic",
-/// "PWL Synthetic Strong"), written once per test process and made the
+/// A folder of synthetic profiles for "Test Camera X1" ("Lysarkiv Synthetic",
+/// "Lysarkiv Synthetic Strong"), written once per test process and made the
 /// only profile folder, so tests never read the machine's installed ones.
 pub fn synthetic_profiles_for_tests() -> &'static Path {
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let dir =
-            std::env::temp_dir().join(format!("pwl254-desktop-profiles-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv254-desktop-profiles-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("profiles folder");
         for (name, file, strength) in [
-            ("PWL Synthetic", "synthetic.dcp", 1.0),
-            ("PWL Synthetic Strong", "strong.dcp", 2.0),
+            ("Lysarkiv Synthetic", "synthetic.dcp", 1.0),
+            ("Lysarkiv Synthetic Strong", "strong.dcp", 2.0),
         ] {
             let parts = camera_profiles::synthetic_parts(name, "Test Camera X1", strength);
             std::fs::write(dir.join(file), camera_profiles::write(&parts)).expect("profile");
@@ -475,19 +475,19 @@ mod tests {
             })
         );
         assert!(!settles(
-            &ProfileAdjustments::named("PWL Synthetic"),
+            &ProfileAdjustments::named("Lysarkiv Synthetic"),
             camera
         ));
         assert!(settles(&ProfileAdjustments::named("Not Installed"), camera));
         assert!(settles(
-            &ProfileAdjustments::named("PWL Synthetic"),
+            &ProfileAdjustments::named("Lysarkiv Synthetic"),
             Some("Other Camera")
         ));
-        let (chosen, _) = resolve(ProfileRequest::Named("PWL Synthetic Strong"), camera).unwrap();
-        assert_eq!(chosen.name, "PWL Synthetic Strong");
+        let (chosen, _) = resolve(ProfileRequest::Named("Lysarkiv Synthetic Strong"), camera).unwrap();
+        assert_eq!(chosen.name, "Lysarkiv Synthetic Strong");
         assert_eq!(chosen.hash.len(), 64);
         let error = resolve(ProfileRequest::Named("Absent"), camera).unwrap_err();
-        assert!(error.contains("installed: PWL Synthetic"), "{error}");
+        assert!(error.contains("installed: Lysarkiv Synthetic"), "{error}");
         assert_eq!(
             inspect_installed(camera)
                 .as_array()
@@ -573,16 +573,16 @@ mod tests {
 
     #[test]
     fn a_profile_file_is_chosen_by_its_name_and_hash_and_must_fit_the_camera() {
-        let dir = std::env::temp_dir().join(format!("pwl254-desktop-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lysarkiv254-desktop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("synthetic.dcp");
-        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "Test Camera X1", 1.0);
+        let parts = camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Test Camera X1", 1.0);
         std::fs::write(&path, camera_profiles::write(&parts)).unwrap();
         let (chosen, label) =
             resolve(ProfileRequest::File(&path), Some("TEST CAMERA X-1")).unwrap();
-        assert_eq!(chosen.name, "PWL Synthetic");
+        assert_eq!(chosen.name, "Lysarkiv Synthetic");
         assert_eq!(chosen.hash.len(), 64);
-        assert_eq!(label, "Profile: PWL Synthetic");
+        assert_eq!(label, "Profile: Lysarkiv Synthetic");
         let error = resolve(ProfileRequest::File(&path), Some("Other Camera")).unwrap_err();
         assert!(error.contains("Test Camera X1"), "{error}");
         assert!(resolve(ProfileRequest::File(&dir.join("absent.dcp")), None).is_err());

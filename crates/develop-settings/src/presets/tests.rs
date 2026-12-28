@@ -9,7 +9,7 @@ use image_domain::{Lut3d, VignetteStyle};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "pwl188-presets-{name}-{}-{:?}",
+        "lysarkiv188-presets-{name}-{}-{:?}",
         std::process::id(),
         Instant::now()
     ));

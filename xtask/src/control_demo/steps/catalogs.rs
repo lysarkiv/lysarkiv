@@ -23,7 +23,8 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         "the demo's new archive does not already exist",
     )?;
     #[cfg(target_os = "macos")]
-    let native = lysarkiv_env::var_os("LYSARKIV_CATALOG_NATIVE_SHOTS").is_some();
+    let native = lysarkiv_env::var_os("LYSARKIV_CATALOG_NATIVE_SHOTS")
+        .is_some();
     #[cfg(target_os = "macos")]
     if native {
         sheet_shot(demo, "catalog.new", "catalogs-new-sheet.png")?;
@@ -64,19 +65,16 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     }
     switch(demo, "catalog.open", &original)?;
     switch(demo, "catalog.recent", &trip)?;
-    let recent = demo
-        .client
+    let recent = demo.client
         .as_mut()
         .expect("connected")
         .screenshot("catalogs-recent")?;
     check(
         recent["inspect"]["catalog"]["recent"]
             .as_array()
-            .is_some_and(|entries| {
-                entries.iter().any(|entry| {
-                    entry["path"] == trip.to_str().unwrap_or_default() && entry["available"] == true
-                })
-            }),
+            .is_some_and(|entries| entries.iter().any(|entry| {
+                entry["path"] == trip.to_str().unwrap_or_default() && entry["available"] == true
+            })),
         "Open Recent lists the bundle, not its database",
     )?;
     #[cfg(target_os = "macos")]
@@ -122,20 +120,13 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 
 #[cfg(target_os = "macos")]
 fn sheet_shot(demo: &mut Demo<'_>, command: &str, name: &str) -> Result<(), Box<dyn Error>> {
-    demo.client
-        .as_mut()
-        .expect("connected")
-        .execute(command, json!({}))?;
+    demo.client.as_mut().expect("connected").execute(command, json!({}))?;
     let list_view = if command == "catalog.open" {
         "key code 19 using {command down}"
     } else {
         ""
     };
-    native_shot(
-        demo,
-        name,
-        &format!(
-            r#"
+    native_shot(demo, name, &format!(r#"
 repeat 50 times
     if exists sheet 1 of window 1 then
         set panel to sheet 1 of window 1
@@ -146,24 +137,18 @@ end repeat
 if not (exists sheet 1 of window 1) then error "Archive sheet did not open"
 {list_view}
 delay 0.3
-"#
-        ),
-    )
+"#))
 }
 
 #[cfg(target_os = "macos")]
 fn recent_shot(demo: &Demo<'_>) -> Result<(), Box<dyn Error>> {
-    native_shot(
-        demo,
-        "catalogs-recent-menu.png",
-        r#"
+    native_shot(demo, "catalogs-recent-menu.png", r#"
 click menu bar item "File" of menu bar 1
 set recentItem to menu item "Open Recent" of menu 1 of menu bar item "File" of menu bar 1
 click recentItem
 delay 0.2
 set panel to menu 1 of recentItem
-"#,
-    )
+"#)
 }
 
 #[cfg(target_os = "macos")]

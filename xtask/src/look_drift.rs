@@ -204,7 +204,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("pwl-look-drift-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lysarkiv-look-drift-{}", std::process::id()));
         if path.exists() {
             fs::remove_dir_all(&path)?;
         }
