@@ -14,7 +14,8 @@
 //!   two photos, and each photo is looked at again just before it is made:
 //!   one made meanwhile (by Develop's read, say) is not made twice. A
 //!   photo Develop says it is reading goes last, and the job waits for
-//!   that read (at most [`DEVELOP_WAIT_LIMIT`]), so its RAW is read once.
+//!   that read (at most [`OfflineConfig::develop_wait_limit`]), so its RAW
+//!   is read once.
 //! - **Stopping.** [`OfflinePreviews::stop_folder_render`] stops it at
 //!   once: a render under way is cancelled, and what was made stays. It
 //!   also stops when the drive goes away, the disk is nearly full, or the
@@ -26,6 +27,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use catalog_sqlite::{CatalogError, PreviewCandidate, PreviewNeed, Volume, VolumeState};
+
+#[cfg(doc)]
+use crate::OfflineConfig;
 
 use super::{
     FAILURES_BEFORE_SKIPPING, Interrupt, OfflinePreviews, Pass, PassActivity, WantedPreview,
@@ -76,15 +80,17 @@ pub struct FolderRender {
     pub failed: u64,
     /// Why it ended early.
     pub message: Option<String>,
+    /// Photos it waited for Develop's read of.
+    pub develop_waits: u64,
+    /// Of those, the ones it stopped waiting for at the limit, reading the
+    /// file itself.
+    pub develop_waits_given_up: u64,
 }
 
 /// How long the job waits at a time while a foreground scan runs.
 const SCAN_WAIT: Duration = Duration::from_millis(250);
 /// How long the job waits at a time for Develop's read of a photo.
 const DEVELOP_WAIT: Duration = Duration::from_millis(50);
-/// The longest the job waits for Develop's read of one photo; then it
-/// reads the file itself.
-const DEVELOP_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 impl OfflinePreviews {
     /// Makes the missing and stale previews of every photo in `folder`
@@ -380,18 +386,22 @@ impl Pass {
                 Some((path, since)) if *path == planned.path => since.elapsed(),
                 _ => Duration::ZERO,
             };
-            if self.develop_reading(&planned.path) && waited < DEVELOP_WAIT_LIMIT {
+            if self.develop_reading(&planned.path) {
                 // Then the job waits for that read, handling photos shown
-                // meanwhile, at most DEVELOP_WAIT_LIMIT; after that it
-                // reads the file itself.
-                if waited.is_zero() {
-                    waiting = Some((planned.path.clone(), Instant::now()));
+                // meanwhile, at most the limit; after that it reads the
+                // file itself.
+                if waited < self.config.develop_wait_limit {
+                    if waited.is_zero() {
+                        waiting = Some((planned.path.clone(), Instant::now()));
+                        self.set_folder(|render| render.develop_waits += 1);
+                    }
+                    work.push_front(planned);
+                    if self.sleep(DEVELOP_WAIT) {
+                        return Ok(Outcome::Stopped);
+                    }
+                    continue;
                 }
-                work.push_front(planned);
-                if self.sleep(DEVELOP_WAIT) {
-                    return Ok(Outcome::Stopped);
-                }
-                continue;
+                self.set_folder(|render| render.develop_waits_given_up += 1);
             }
             // As it is now: shown, edited or made meanwhile (by Develop's
             // read, say), it may need nothing or another look.

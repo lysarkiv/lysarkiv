@@ -71,6 +71,9 @@ use crate::thumbnail::{
 /// The pass stops making previews when less than this is free on the
 /// store's disk (decision 13).
 pub const FREE_SPACE_FLOOR: u64 = 10_000_000_000;
+/// The longest Render Previews for This Folder waits for Develop's read of
+/// one photo; then it reads the file itself.
+pub const DEVELOP_WAIT_LIMIT: Duration = Duration::from_secs(10);
 /// An offline preview's size until the store has its own: decision 15's
 /// estimate.
 pub const ESTIMATED_PREVIEW_BYTES: u64 = 800_000;
@@ -440,6 +443,10 @@ pub struct OfflineConfig {
     pub free_space: fn(&Path) -> Option<u64>,
     /// The long edge previews are made at ([`preview_long_edge`]).
     pub long_edge: u32,
+    /// The longest Render Previews for This Folder waits for Develop's
+    /// read of one photo before it reads the file itself
+    /// ([`DEVELOP_WAIT_LIMIT`]; replaced in tests).
+    pub develop_wait_limit: Duration,
 }
 
 impl OfflineConfig {
@@ -452,6 +459,7 @@ impl OfflineConfig {
             free_space_floor: FREE_SPACE_FLOOR,
             free_space: free_bytes,
             long_edge: PREVIEW_LONG_EDGE,
+            develop_wait_limit: DEVELOP_WAIT_LIMIT,
         }
     }
 }

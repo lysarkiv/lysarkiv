@@ -92,8 +92,11 @@ on).
   (`set_develop_reading`, from the pool's visible read starting until its
   first frame, a failure or another photo); the Loupe, which holds its
   read, never makes the job wait. The wait ends after 10 s at most
-  (`DEVELOP_WAIT_LIMIT`), and then the file is read. Going back to the
-  grid clears the develop photo (`develop_closed`). `stop_folder_render` cancels the render under way
+  (`DEVELOP_WAIT_LIMIT`, `OfflineConfig::develop_wait_limit` in tests),
+  and then the file is read. `FolderRender` counts the photos it waited
+  for (`develop_waits`) and the waits that hit the limit
+  (`develop_waits_given_up`). Going back to the grid clears the develop
+  photo (`develop_closed`). `stop_folder_render` cancels the render under way
   (`folder_cancel`) and keeps what was made. It also ends when the drive
   is not connected, five photos in a row can't be read, the disk is
   nearly full (`FREE_SPACE_FLOOR`), or unpinned previews fill the budget.

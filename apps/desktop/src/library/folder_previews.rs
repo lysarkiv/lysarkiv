@@ -108,6 +108,8 @@ impl LibraryController {
             "done": render.as_ref().map(|render| render.done),
             "made": render.as_ref().map(|render| render.made),
             "failed": render.as_ref().map(|render| render.failed),
+            "develop_waits": render.as_ref().map(|render| render.develop_waits),
+            "develop_waits_given_up": render.as_ref().map(|render| render.develop_waits_given_up),
         })
     }
 }

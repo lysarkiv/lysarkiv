@@ -555,16 +555,18 @@ fn render_previews_for_this_folder_finishes_with_the_loupe_open() {
         .commands
         .execute("library.previews.render_folder", &serde_json::Value::Null)
         .expect("render");
-    let started = Instant::now();
     wait(&ui, &library, "the folder's previews", &|| {
         library.borrow().folder_render_report(&ui.app)["state"] == "finished"
     });
-    assert!(started.elapsed() < Duration::from_secs(60));
     let report = library.borrow().folder_render_report(&ui.app);
     assert_eq!(
         (report["made"].as_u64(), report["failed"].as_u64()),
         (Some(3), Some(0)),
         "{report}"
+    );
+    assert_eq!(
+        report["develop_waits"], 0,
+        "never waited on the Loupe: {report}"
     );
     assert!(ui.editor.develop.read_held());
     assert_eq!(pool(&ui).raw_reads, 0, "the Loupe read nothing");
