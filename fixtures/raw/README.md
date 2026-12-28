@@ -1,15 +1,21 @@
 # RAW fixture provenance
 
 These nine files are exact samples published by the DNGLab RawDB under CC0
-1.0. The public set records are committed beside the fixtures, and RawDB's
-[sample contribution policy](https://github.com/dnglab/dnglab/blob/main/CONTRIBUTE_SAMPLES.md)
+1.0. Git tracks the public set records and `SHA256SUMS`, not the RAW files.
+RawDB's [sample contribution policy](https://github.com/dnglab/dnglab/blob/main/CONTRIBUTE_SAMPLES.md)
 requires submitters to own their images and license every sample set under CC0.
 The set records do not identify the uploaders, so this repository makes no more
 specific authorship claim.
 
-Run `cargo xtask fetch-fixtures` from the workspace to fetch missing files.
-The command uses `SHA256SUMS` and the set records below to verify the size
-and SHA-256 of each download. It leaves existing files unchanged.
+Run `cargo xtask fetch-fixtures` from the workspace to fetch missing files,
+including after checking out a revision that removes the RAW files from Git.
+The command tries the [sample-raws mirror](https://github.com/lysarkiv/sample-raws)
+first, then RawDB if the mirror is private, unavailable, or fails verification.
+It checks the size and SHA-256 of each download against the local records
+before installing it. It leaves existing files unchanged.
+
+Tests skip missing fixtures by default and print the fetch command. Set
+`LYSARKIV_REQUIRE_FIXTURES=1` when running tests to fail instead of skipping.
 
 | Local file | RawDB set/path | Published size | Published SHA-256 |
 |---|---|---:|---|
@@ -41,7 +47,7 @@ EOS 5D) on 2026-12-01 and 2026-12-02 (#275), and the Apple iPhone 16 Pro
 Max ProRAW DNG on 2026-12-02 (#279). The Z 50's set record is
 `nikon-z-50-rawdb-set.json`, each Canon body's is
 `canon-<body>-rawdb-set.json`, and the iPhone's is
-`apple-iphone-16-pro-max-rawdb-set.json`. Verify the committed bytes from
+`apple-iphone-16-pro-max-rawdb-set.json`. Verify the downloaded files from
 this directory with:
 
 ```sh
@@ -62,10 +68,9 @@ A body is validated in one of two ways, and a test
 (`the_manifest_is_cc0_pinned_and_covers_every_validated_body` in
 `xtask/src/raw_corpus.rs`) fails if one has neither:
 
-- **An in-repo fixture**, listed here and in `SHA256SUMS`, whose develop is
+- **A downloaded test fixture**, listed here and in `SHA256SUMS`, whose develop is
   pinned in `crates/raw-loader/tests/raw_loader.rs` and so checked by
-  `cargo test`. Used for the first bodies and for anything the tests need
-  offline.
+  `cargo test`. Once fetched, these fixtures can be used offline.
 - **A pinned corpus entry** (#281): a CC0 file in `xtask/raw-corpus.json`
   with `"expect": "validated"` and a `develop` pin (process 4, developed
   dimensions and FNV-1a checksum), kept out of git and checked by

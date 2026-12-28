@@ -633,7 +633,7 @@ Apple-silicon Mac (6 workers):
 
 | Folder | First row | First thumbnail | Cold scan | Warm rescan |
 |---|---:|---:|---:|---:|
-| 3 committed fixtures | 10 ms | 126 ms | 0.28 s | 4 ms |
+| 3 RAW test fixtures | 10 ms | 126 ms | 0.28 s | 4 ms |
 | 10 private RAFs (GFX 50R, X-Pro2, XF10) | 11 ms | 188 ms | 0.44 s | 4 ms |
 | 1,002 APFS clones of the fixtures | 6 ms | 98 ms | 20.4 s (49 files/s) | 70 ms (all 1,002 cached rows at 10 ms) |
 

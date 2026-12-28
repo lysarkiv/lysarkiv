@@ -7,6 +7,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const SUMS: &str = include_str!("../../fixtures/raw/SHA256SUMS");
+const MIRROR: &str = "https://raw.githubusercontent.com/lysarkiv/sample-raws/main/rawdb";
 const RAWDB_SETS: &[&str] = &[
     include_str!("../../fixtures/raw/apple-iphone-16-pro-max-rawdb-set.json"),
     include_str!("../../fixtures/raw/canon-eos-10d-rawdb-set.json"),
@@ -109,10 +110,27 @@ fn verify(fixture: &Fixture<'_>, file: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Puts a verified download at `target` without ever replacing a file.
+/// A hard link is instant; across volumes the bytes are copied through a
+/// `.tmp*` file beside `target` (ignored by Git) and moved into place.
+fn place(part: &Path, target: &Path) -> Result<(), Box<dyn Error>> {
+    if fs::hard_link(part, target).is_ok() {
+        return Ok(());
+    }
+    let dir = target.parent().ok_or("target has no folder")?;
+    let mut copy = tempfile::Builder::new().prefix(".tmp").tempfile_in(dir)?;
+    std::io::copy(&mut fs::File::open(part)?, copy.as_file_mut())?;
+    copy.as_file().sync_all()?;
+    copy.persist_noclobber(target)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
 fn install(
     fixture: &Fixture<'_>,
     dest: &Path,
-    download: impl FnOnce(&Path) -> Result<(), Box<dyn Error>>,
+    scratch: &Path,
+    mut download: impl FnMut(&str, &Path) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let target = dest.join(fixture.name);
     match fs::symlink_metadata(&target) {
@@ -129,12 +147,33 @@ fn install(
         Err(error) => return Err(format!("{}: {error}", target.display()).into()),
     }
 
-    let temp = tempfile::tempdir_in(dest)?;
-    let part = temp.path().join("download");
-    download(&part)?;
-    verify(fixture, &part)
-        .map_err(|error| format!("{}: download did not match: {error}", target.display()))?;
-    fs::hard_link(&part, &target)
+    // Downloads stay outside `dest`, so an interrupted fetch leaves nothing
+    // in fixtures/raw that `git add` could pick up.
+    fs::create_dir_all(scratch)
+        .map_err(|error| format!("could not create {}: {error}", scratch.display()))?;
+    let temp = tempfile::tempdir_in(scratch)?;
+    let mut fetch = |source: &str, url: &str| -> Result<PathBuf, Box<dyn Error>> {
+        let part = temp.path().join(source);
+        println!("Downloading {} from {source}", fixture.name);
+        download(url, &part)?;
+        verify(fixture, &part)
+            .map_err(|error| format!("{source} download did not match: {error}"))?;
+        Ok(part)
+    };
+    let part =
+        fetch("sample-raws", &format!("{MIRROR}/{}", fixture.name)).or_else(|mirror_error| {
+            eprintln!(
+                "{}: sample-raws failed ({mirror_error}); trying RawDB",
+                fixture.name
+            );
+            fetch("RawDB", &fixture.rawdb_url).map_err(|rawdb_error| {
+                format!(
+                    "{}: both sources failed: sample-raws: {mirror_error}; RawDB: {rawdb_error}",
+                    fixture.name
+                )
+            })
+        })?;
+    place(&part, &target)
         .map_err(|error| format!("could not install {}: {error}", target.display()))?;
     println!("Installed: {}", target.display());
     Ok(())
@@ -152,10 +191,10 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<(), Box<dyn 
     let fixtures = fixtures()?;
     fs::create_dir_all(&dest)
         .map_err(|error| format!("could not create {}: {error}", dest.display()))?;
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/fetch-fixtures");
     for fixture in fixtures {
-        install(&fixture, &dest, |part| {
-            println!("Downloading {}", fixture.name);
-            download_to("fetch-fixtures", &fixture.rawdb_url, part)
+        install(&fixture, &dest, &scratch, |url, part| {
+            download_to("fetch-fixtures", url, part)
         })?;
     }
     Ok(())
@@ -175,27 +214,123 @@ mod tests {
         }
     }
 
-    #[test]
-    fn install_rejects_bad_downloads_and_does_not_replace_existing_files() {
-        let dest = tempfile::tempdir().unwrap();
-        let fixture = Fixture {
+    fn example_fixture() -> Fixture<'static> {
+        Fixture {
             name: "fixture",
             hash: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             size: 3,
-            rawdb_url: String::new(),
-        };
-        for (bytes, message) in [(&b"ab"[..], "size"), (&b"xyz"[..], "SHA-256")] {
-            let error =
-                install(&fixture, dest.path(), |part| Ok(fs::write(part, bytes)?)).unwrap_err();
-            assert!(error.to_string().contains(message), "{error}");
-            assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+            rawdb_url: "https://rawdb.example/fixture".into(),
         }
-        install(&fixture, dest.path(), |part| Ok(fs::write(part, b"abc")?)).unwrap();
-        install(&fixture, dest.path(), |_| panic!("must not download again")).unwrap();
+    }
+
+    #[test]
+    fn install_prefers_the_mirror_and_does_not_replace_existing_files() {
+        let dest = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let fixture = example_fixture();
+        install(&fixture, dest.path(), scratch.path(), |url, part| {
+            assert_eq!(
+                url,
+                "https://raw.githubusercontent.com/lysarkiv/sample-raws/main/rawdb/fixture"
+            );
+            Ok(fs::write(part, b"abc")?)
+        })
+        .unwrap();
+        install(&fixture, dest.path(), scratch.path(), |_, _| {
+            panic!("must not download again")
+        })
+        .unwrap();
         let target = dest.path().join(fixture.name);
         fs::write(&target, b"xyz").unwrap();
-        let error = install(&fixture, dest.path(), |_| panic!("must not replace")).unwrap_err();
+        let error = install(&fixture, dest.path(), scratch.path(), |_, _| {
+            panic!("must not replace")
+        })
+        .unwrap_err();
         assert!(error.to_string().contains("left unchanged"), "{error}");
         assert_eq!(fs::read(target).unwrap(), b"xyz");
+    }
+
+    #[test]
+    fn install_falls_back_on_mirror_error_or_invalid_content() {
+        let fixture = example_fixture();
+        for (bytes, available) in [
+            (&b"partial"[..], false),
+            (&b"ab"[..], true),
+            (&b"xyz"[..], true),
+        ] {
+            let dest = tempfile::tempdir().unwrap();
+            let scratch = tempfile::tempdir().unwrap();
+            let mut urls = Vec::new();
+            install(&fixture, dest.path(), scratch.path(), |url, part| {
+                urls.push(url.to_owned());
+                assert!(!part.exists());
+                assert!(part.starts_with(scratch.path()), "{}", part.display());
+                assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+                if url == fixture.rawdb_url {
+                    return Ok(fs::write(part, b"abc")?);
+                }
+                fs::write(part, bytes)?;
+                if !available {
+                    return Err("HTTP 404".into());
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(
+                urls,
+                [format!("{MIRROR}/fixture"), fixture.rawdb_url.clone()]
+            );
+            assert_eq!(fs::read(dest.path().join(fixture.name)).unwrap(), b"abc");
+            assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn install_rejects_bad_fallback_downloads_without_leaving_files() {
+        let dest = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let fixture = example_fixture();
+        for (bytes, message) in [(&b"ab"[..], "size"), (&b"xyz"[..], "SHA-256")] {
+            let error = install(&fixture, dest.path(), scratch.path(), |url, part| {
+                if url == fixture.rawdb_url {
+                    Ok(fs::write(part, bytes)?)
+                } else {
+                    Err("HTTP 404".into())
+                }
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("HTTP 404"), "{error}");
+            assert!(
+                error.contains(&format!("RawDB download did not match: {message}")),
+                "{error}"
+            );
+            assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn place_copies_without_replacing_and_leftovers_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("part");
+        fs::write(&part, b"abc").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let target = dest.path().join("fixture");
+        // Exercise the cross-volume copy path directly.
+        fs::write(&target, b"xyz").unwrap();
+        assert!(place(&part, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"xyz");
+        assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 1);
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for path in ["fixtures/raw/.tmpAbC123", "fixtures/raw/.tmpAbC123/RawDB"] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["check-ignore", "-q", "--no-index", path])
+                .status()
+                .unwrap();
+            assert!(status.success(), "{path} is not ignored");
+        }
     }
 }

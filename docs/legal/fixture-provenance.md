@@ -6,6 +6,9 @@ Fixtures are reviewed independently from the software that reads them. A
 fixture may be committed only when its origin, redistribution terms, acquisition
 method, checksum, and intended test scope are recorded.
 
+The registered RAW test files are downloaded, not tracked in Git. See
+[`fixtures/raw/README.md`](../../fixtures/raw/README.md) for setup.
+
 ## Registered fixtures
 
 ### Pentax K10D PEF

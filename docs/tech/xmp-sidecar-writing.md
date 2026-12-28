@@ -171,5 +171,5 @@ else another app put in the sidecar are kept as they are.
   across folders, conflict resolution and undo. Another makes a save fail
   in a read-only folder, stops the library, starts it again and checks the
   waiting sidecar is saved. `cargo xtask control-demo
-  --only sidecar-writing` uses a copy of the committed PEF fixture and
+  --only sidecar-writing` uses a copy of the downloaded PEF fixture and
   checks the default, the Settings switch, a real save and conflict.

@@ -13,6 +13,9 @@ tests, corpus checks and the control demo.
 You need macOS, a recent stable Rust (edition 2024) and Git.
 
 ```sh
+# Download the RAW samples used below:
+cargo xtask fetch-fixtures
+
 # Develop one RAW file (the reviewed Pentax fixture without a path):
 cargo run --release --locked -p lysarkiv -- \
   fixtures/raw/pentax-k10d-iso100.pef
@@ -80,11 +83,20 @@ run just after its first creation; a second no-op build should be cached.
 The extracted UI is still a large compilation unit; isolation removes its
 duplicate test compile but does not by itself bring its peak below 3 GB.
 
-If you do not have the RAW test files, run `cargo xtask fetch-fixtures`.
-It uses `curl` to download the nine CC0 samples from RawDB and checks each
-file's size and SHA-256 before installing it in `fixtures/raw`. It leaves
-existing files alone and reports any mismatch. Tests that need a missing
-file skip and print the fetch command (pass `--nocapture` to see the message).
+### RAW test fixtures
+
+The nine CC0 RAW test files are not tracked in Git. Checking out a revision
+that removes them from Git can remove the files from an existing worktree.
+Run `cargo xtask fetch-fixtures` to get them back or to set up a fresh checkout.
+It uses `curl` to try the `lysarkiv/sample-raws` mirror first and falls back
+to RawDB if the mirror is private, unavailable, or fails verification. It
+checks each file's size and SHA-256 before installing it in `fixtures/raw`.
+It leaves existing files alone and reports any mismatch.
+
+Tests that need a missing file skip and print the fetch command (pass
+`--nocapture` to see the message). For a full verification, fetch the files
+first and set `LYSARKIV_REQUIRE_FIXTURES=1` when running tests. A missing
+fixture then fails the test instead of skipping it.
 
 The reviewed fixtures are the Pentax K10D PEF (Bayer), the Fujifilm X-Pro2
 RAF (X-Trans), the Fujifilm GFX 50R RAF (Bayer), the Nikon Z 50's 12-

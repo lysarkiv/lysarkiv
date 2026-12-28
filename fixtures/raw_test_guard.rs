@@ -55,6 +55,11 @@ macro_rules! require_raw_fixtures {
             match std::fs::metadata(&path) {
                 Ok(metadata) if metadata.is_file() => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    assert!(
+                        !matches!(std::env::var("LYSARKIV_REQUIRE_FIXTURES").as_deref(), Ok("1")),
+                        "Missing required RAW fixture {}: run `cargo xtask fetch-fixtures`.",
+                        path.display()
+                    );
                     eprintln!("Skipping missing RAW fixture {}: run `cargo xtask fetch-fixtures`.", path.display());
                     present = false;
                 }
