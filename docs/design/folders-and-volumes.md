@@ -273,7 +273,7 @@ Archive…** (see [Removing photos from the archive](#removing-photos-from-the-a
 
 Under each volume, the **registered folders** (today's library roots) are
 the top level, shown by their path on the volume ("Pictures",
-"Archive 2019", or "Users/tk/Pictures" in the hover hint). Below them, the
+"Archive 2019", or "Users/someone/Pictures" in the hover hint). Below them, the
 tree holds every folder with photos, and the folders between them.
 Folders without supported photos anywhere below are not shown.
 

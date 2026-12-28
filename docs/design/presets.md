@@ -589,11 +589,11 @@ Steps 2 and 3 are independent once step 1 has landed.
 
 ## Decisions and follow-up questions
 
-The first draft was reviewed on 2026-11-21. The review agreed with
-questions 2 to 7, answered 8 (yes, the calibration set can be made), and
-redirected 1
-(storage) and 9 (where presets show). This draft follows those answers;
-questions 10 to 12 are new, raised by the redirections.
+The first draft was reviewed on 2026-11-21. The reviewer agreed with
+questions 2 to 7, answered 8 (yes, the reviewer can make the calibration
+set), and redirected 1 (storage) and 9 (where presets show). This draft
+follows those answers; questions 10 to 12 are new, raised by the
+redirections.
 
 1. **Storage.** *Answer:* central to the app, so presets are available in
    every archive. *Now:* a per-user folder of JSON files,
