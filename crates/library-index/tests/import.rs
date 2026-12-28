@@ -1,6 +1,11 @@
 //! An import (#305) catalogues only the files it is fed, logs them with the
 //! import, indexes them, and proves nothing missing.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,6 +25,7 @@ const FIXTURES: [&str; 3] = [
 
 #[test]
 fn import_adopts_sidecar_culling_only_when_enabled() {
+    require_raw_fixtures!(FIXTURES);
     for adopt in [false, true] {
         let workspace = Workspace::new(if adopt {
             "adopt-culling"
@@ -127,6 +133,7 @@ impl Drop for Workspace {
 
 #[test]
 fn an_import_catalogues_only_what_it_is_fed_and_logs_it() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("add");
     let mut library = Library::open(&workspace.catalog()).expect("open");
     let import = library
@@ -211,6 +218,7 @@ fn an_import_catalogues_only_what_it_is_fed_and_logs_it() {
 
 #[test]
 fn an_import_proves_nothing_missing() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("missing");
     let folder = workspace.card().join("DCIM/100CANON");
     let mut service = IndexService::new(workspace.config());
@@ -302,6 +310,7 @@ fn catalogued_names(library: &Library) -> Vec<String> {
 
 #[test]
 fn what_an_add_left_out_stays_out_when_the_folder_is_scanned_or_synced() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("partial");
     // The card's top holds two more photos beside DCIM/100CANON's three.
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
@@ -414,6 +423,7 @@ fn scan_explicitly(service: &mut IndexService, folder: &Path) {
 
 #[test]
 fn a_folder_imported_or_opened_explicitly_lets_in_what_was_left_out_above_it() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("lifted");
     let card = workspace.card();
     let dcim = card.join("DCIM/100CANON");

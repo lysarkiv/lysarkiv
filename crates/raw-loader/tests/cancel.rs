@@ -1,6 +1,11 @@
 //! Cancellation points (#234): a decode or a source build that is
 //! cancelled stops at its next check instead of running to the end.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -26,6 +31,7 @@ fn a_cancelled_decode_reads_nothing() {
         RawDecoder.decode_with(&missing, Some(&cancel)),
         Err(RawDecodeError::Cancelled)
     ));
+    require_raw_fixtures!([XPRO2]);
     cancel.store(false, Ordering::Relaxed);
     assert!(
         RawDecoder
@@ -38,6 +44,7 @@ fn a_cancelled_decode_reads_nothing() {
 /// loop; cancelled midway it stops within a batch of rows.
 #[test]
 fn a_source_build_stops_soon_after_it_is_cancelled() {
+    require_raw_fixtures!([XPRO2]);
     let camera = RawDecoder.decode(fixture(XPRO2)).expect("decode");
     let options = DevelopOptions {
         chromatic: ChromaticCorrection::Embedded,

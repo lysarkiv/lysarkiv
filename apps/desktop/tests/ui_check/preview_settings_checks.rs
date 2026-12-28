@@ -48,6 +48,7 @@ fn stored(library: &LibraryController, ids: &[PhotoId]) -> usize {
 
 #[test]
 fn previews_of_photos_on_this_mac_and_settings_previews() {
+    require_raw_fixtures!(ORIGINALS);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
         PathBuf::from("/tmp").join(format!("pwl441-local-previews-{}", std::process::id()));

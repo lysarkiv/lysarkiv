@@ -21,6 +21,7 @@ fn badges(library: &RefCell<LibraryController>) -> Vec<String> {
 
 #[test]
 fn compare_key_opens_two_selected_versions_from_one_stack() {
+    require_raw_fixtures!(@three);
     let workspace =
         std::env::temp_dir().join(format!("desktop-compare-versions-{}", std::process::id()));
     std::fs::create_dir_all(&workspace).expect("workspace");
@@ -106,6 +107,7 @@ fn compare_key_opens_two_selected_versions_from_one_stack() {
 
 #[test]
 fn stacks_open_select_step_collect_and_delete_versions() {
+    require_raw_fixtures!(@three);
     let workspace = std::env::temp_dir().join(format!("desktop-stacks-{}", std::process::id()));
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog_path = workspace.join("catalog.sqlite3");
@@ -279,6 +281,7 @@ fn stacks_open_select_step_collect_and_delete_versions() {
 /// versions; culling auto-advance skips the rest of the open stack.
 #[test]
 fn stacks_collect_exact_versions_delete_mixed_and_advance_past() {
+    require_raw_fixtures!(@three);
     let workspace =
         std::env::temp_dir().join(format!("desktop-stacks-routes-{}", std::process::id()));
     std::fs::create_dir_all(&workspace).expect("workspace");

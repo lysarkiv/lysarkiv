@@ -210,6 +210,7 @@ fn pack_selection_edits_and_missing_data(starter: &Path) {
 }
 
 fn film_previews_in_the_main_view(starter: &Path) {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use render_core::film_stage::FilmAdapter;
 
     let Some(compositor) = headless_compositor() else {
@@ -465,6 +466,7 @@ fn film_previews_in_the_main_view(starter: &Path) {
 type Pump<'a> = &'a dyn Fn(&mut Harness, &str, &dyn Fn(&Harness) -> bool);
 
 fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
+    require_raw_fixtures!(["fujifilm-gfx-50r-iso100-compressed.raf"]);
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf");
     ui.editor

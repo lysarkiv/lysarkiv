@@ -269,7 +269,7 @@ impl CorpusFile {
 }
 
 /// Percent-encodes a URL path segment (`/` kept when `keep_slash`).
-fn encode(text: &str, keep_slash: bool) -> String {
+pub(crate) fn encode(text: &str, keep_slash: bool) -> String {
     let mut encoded = String::new();
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric()
@@ -284,7 +284,7 @@ fn encode(text: &str, keep_slash: bool) -> String {
     encoded
 }
 
-fn sha256(path: &Path) -> Result<String, Box<dyn Error>> {
+pub(crate) fn sha256(path: &Path) -> Result<String, Box<dyn Error>> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 1 << 20];
@@ -393,6 +393,19 @@ fn retry_wait(
 /// Downloads `url` to `part` and checks it is `file`, waiting out rate limits
 /// and retrying connection errors within [`RETRY_BUDGET`].
 fn download(file: &CorpusFile, url: &str, part: &Path) -> Result<(), Box<dyn Error>> {
+    download_to("raw-corpus", url, part)?;
+    let digest = sha256(part)?;
+    if digest != file.sha256 {
+        return Err(format!(
+            "{url}: downloaded SHA-256 {digest}, expected {}",
+            file.sha256
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub(crate) fn download_to(source: &str, url: &str, part: &Path) -> Result<(), Box<dyn Error>> {
     let headers = part.with_extension("headers");
     let started = Instant::now();
     let mut transport_retries = 0;
@@ -435,13 +448,13 @@ fn download(file: &CorpusFile, url: &str, part: &Path) -> Result<(), Box<dyn Err
             Some(wait) => {
                 if matches!(code.as_str(), "429" | "503") {
                     eprintln!(
-                        "raw-corpus: {url} is rate-limited (HTTP {code}); waiting {} s",
+                        "{source}: {url} is rate-limited (HTTP {code}); waiting {} s",
                         wait.as_secs()
                     );
                 } else {
                     transport_retries += 1;
                     eprintln!(
-                        "raw-corpus: {url} failed ({}); retrying in {} s",
+                        "{source}: {url} failed ({}); retrying in {} s",
                         output.status,
                         wait.as_secs()
                     );
@@ -459,16 +472,7 @@ fn download(file: &CorpusFile, url: &str, part: &Path) -> Result<(), Box<dyn Err
         }
     };
     let _ = fs::remove_file(&headers);
-    result?;
-    let digest = sha256(part)?;
-    if digest != file.sha256 {
-        return Err(format!(
-            "{url}: downloaded SHA-256 {digest}, expected {}",
-            file.sha256
-        )
-        .into());
-    }
-    Ok(())
+    Ok(result?)
 }
 
 /// The last response's `Retry-After`, in seconds (at least one).
@@ -1211,6 +1215,7 @@ mod tests {
     #[test]
     fn the_manifest_is_cc0_pinned_and_covers_every_validated_body() {
         let (files, _) = read_manifest(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let fixture_hashes = crate::fetch_fixtures::hashes().unwrap();
         assert!(!files.is_empty());
         let mut seen = std::collections::BTreeSet::new();
         for file in &files {
@@ -1235,12 +1240,10 @@ mod tests {
                     && body.validates(&file.extension())
             });
             let fixtures = !body.fixtures.is_empty()
-                && body.fixtures.iter().all(|name| {
-                    Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../fixtures/raw")
-                        .join(name)
-                        .is_file()
-                });
+                && body
+                    .fixtures
+                    .iter()
+                    .all(|name| fixture_hashes.contains_key(name));
             assert!(
                 pinned || fixtures,
                 "{} {} has neither a fixture nor a pinned corpus file",

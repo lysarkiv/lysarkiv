@@ -264,15 +264,16 @@ fn ui_tick_drag(ui: &Harness, (x, y): (f32, f32)) -> (Option<Duration>, Duration
 /// `PWL_BENCH_INPUTS` (one path per line, default the GFX 50R fixture) and
 /// the JSON lines are appended to `PWL_BENCH_OUT` (default stdout).
 pub(super) fn stage_bench_ui_tick() {
-    let inputs: Vec<PathBuf> = std::env::var("PWL_BENCH_INPUTS").map_or_else(
-        |_| {
+    let inputs: Vec<PathBuf> = match std::env::var("PWL_BENCH_INPUTS") {
+        Ok(inputs) => inputs.lines().map(PathBuf::from).collect(),
+        Err(_) => {
+            require_raw_fixtures!(["fujifilm-gfx-50r-iso100-compressed.raf"]);
             vec![
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../../fixtures/raw/fujifilm-gfx-50r-iso100-compressed.raf"),
             ]
-        },
-        |inputs| inputs.lines().map(PathBuf::from).collect(),
-    );
+        }
+    };
     let repeats: usize = std::env::var("PWL_BENCH_REPEATS")
         .ok()
         .and_then(|value| value.parse().ok())

@@ -3,6 +3,11 @@
 //! photos import as offline under the volume, a re-import changes nothing,
 //! and their thumbnails come from Lightroom's previews.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -436,6 +441,7 @@ impl library_index::MountSource for FakeMounts {
 
 #[test]
 fn the_first_scan_after_the_share_mounts_adopts_the_offline_photos() {
+    require_raw_fixtures!(@three);
     use catalog_sqlite::{ScanOutcome, VolumeId};
     use library_index::{
         IndexConfig, IndexEvent, IndexService, MonitorOptions, Mount, RefreshReason, VolumeEvent,

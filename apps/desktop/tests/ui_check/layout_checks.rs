@@ -6,6 +6,7 @@ use super::*;
 /// Every Develop control fits at 1440x891. A focused slider keeps Tab for
 /// moving focus.
 pub(super) fn tab_and_shift_tab_hide_panels_per_view_and_are_remembered() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
 
     let fixtures = three_fixtures();
@@ -469,6 +470,7 @@ pub(super) fn pane_json(ui: &Harness, pane: &str) -> serde_json::Value {
 /// own sizes, across a hidden pane and across launches (in
 /// `<catalog>.layout`), and the filmstrip's thumbnails grow with it.
 pub(super) fn splitters_resize_the_side_panel_and_filmstrip_per_view_and_are_remembered() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
     use i_slint_core::accessibility::AccessibilityAction;
     use i_slint_core::input::FocusReason;
@@ -826,6 +828,7 @@ pub(super) fn a_wider_develop_panel_gives_finer_sliders_and_keeps_the_alt_drag_p
 /// spatial stage runs, only the final pass. Needs a GPU adapter; passes
 /// without one.
 pub(super) fn dragging_a_splitter_refits_the_photo_without_developing_it_again() {
+    require_raw_fixtures!(@three);
     let Some(compositor) = headless_compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;

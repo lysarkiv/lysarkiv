@@ -568,6 +568,10 @@ mod tests {
 
     #[test]
     fn the_loader_decodes_embedded_previews_in_request_order() {
+        require_raw_fixtures!([
+            "fujifilm-gfx-50r-iso100-compressed.raf",
+            "pentax-k10d-iso100.pef"
+        ]);
         let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
         let loader = StandinLoader::new(STANDIN_LONG_EDGE, None).expect("loader");
         let gfx = fixtures.join("fujifilm-gfx-50r-iso100-compressed.raf");
@@ -601,6 +605,7 @@ mod tests {
     /// 3:2 preview, then the middle half of the turned frame's width.
     #[test]
     fn stand_ins_are_framed_by_the_requested_geometry() {
+        require_raw_fixtures!(["fujifilm-x-pro2-iso500-compressed.raf"]);
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf");
         let whole = load_standin(&path, Geometry::default(), 1200);
@@ -649,6 +654,7 @@ mod tests {
 
     #[test]
     fn a_stored_preview_is_read_before_the_file_and_framed_unless_developed() {
+        require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
         let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
         // The share is away: the file cannot be read.
         let away = fixtures.join("away/DSCF0001.RAF");

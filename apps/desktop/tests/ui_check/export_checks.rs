@@ -29,6 +29,7 @@ fn finish_export(ui: &mut Harness, export: &RefCell<export::ExportController>) {
 }
 
 pub(super) fn export_dialog_validates_exports_in_the_background_and_remembers() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-export-check-{}", std::process::id()));
@@ -244,6 +245,7 @@ pub(super) fn export_dialog_validates_exports_in_the_background_and_remembers() 
 /// "Web & sharing" sharpens for Screen at Standard (#300), whose Custom
 /// sliders show only for Custom.
 pub(super) fn export_profiles_and_export_with() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
     use i_slint_core::window::WindowInner;
     use serde_json::json;
@@ -801,6 +803,7 @@ fn exiftool_list(path: &Path, tag: &str) -> Option<Vec<String>> {
 /// (when installed) exiftool; the choice is remembered and fits the
 /// dialog.
 pub(super) fn export_writes_keywords_with_their_hierarchy_or_leaves_only() {
+    require_raw_fixtures!(@three);
     use serde_json::json;
 
     let fixtures = three_fixtures();

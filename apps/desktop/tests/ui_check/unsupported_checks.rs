@@ -54,6 +54,7 @@ fn id_of(library: &RefCell<LibraryController>, name: &str) -> PhotoId {
 
 #[test]
 fn unsupported_photos_show_their_preview_read_only() {
+    require_raw_fixtures!([ORIGINAL]);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
         PathBuf::from("/tmp").join(format!("pwl282-unsupported-ui-{}", std::process::id()));

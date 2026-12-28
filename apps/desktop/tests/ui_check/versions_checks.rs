@@ -6,6 +6,7 @@ use serde_json::json;
 
 #[test]
 fn versions_open_compare_export_and_undo_delete_by_id() {
+    require_raw_fixtures!(@three);
     let workspace = std::env::temp_dir().join(format!("desktop-versions-{}", std::process::id()));
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog_path = workspace.join("catalog.sqlite3");

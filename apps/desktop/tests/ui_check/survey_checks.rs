@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn survey_keys_clicks_culling_removal_develop_and_back() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
     use slint::Model;
 

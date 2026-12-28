@@ -1,6 +1,11 @@
 //! Offline previews (#227, step 3): the durable store and the background
 //! pass, over a fake share made of temporary folders.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -286,6 +291,7 @@ fn settle(previews: &OfflinePreviews) {
 
 #[test]
 fn thumbnails_of_a_share_are_durable_and_survive_a_cache_purge() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::new("durable");
     let library = setup.library();
     let usage = library.preview_usage().unwrap();
@@ -342,6 +348,7 @@ fn thumbnails_of_a_share_are_durable_and_survive_a_cache_purge() {
 
 #[test]
 fn all_makes_every_preview_and_nothing_is_evicted_while_the_share_is_away() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::new("all");
     let previews = setup.previews(plenty);
     setup.set_policy(PreviewPolicy::All);
@@ -379,6 +386,7 @@ fn all_makes_every_preview_and_nothing_is_evicted_while_the_share_is_away() {
 
 #[test]
 fn eviction_is_least_recently_shown_first_and_never_pinned() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::new("lru");
     let previews = setup.previews(plenty);
     setup.set_policy(PreviewPolicy::All);
@@ -443,6 +451,7 @@ fn scarce(_: &Path) -> Option<u64> {
 
 #[test]
 fn the_pass_stops_when_this_mac_is_low_on_disk() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::new("disk");
     FREE.store(5_000_000_000, Ordering::Relaxed);
     let previews = setup.previews(scarce);
@@ -461,6 +470,7 @@ fn the_pass_stops_when_this_mac_is_low_on_disk() {
 
 #[test]
 fn a_shown_photo_keeps_the_stand_in_it_was_shown_with() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::new("viewed");
     let previews = setup.previews(plenty);
     setup.set_policy(PreviewPolicy::Viewed);
@@ -523,6 +533,7 @@ fn show(previews: &OfflinePreviews, photo: &LibraryPhoto) {
 /// preview, which is redrawn in the background when its edits change.
 #[test]
 fn a_viewed_photo_on_this_mac_keeps_its_preview_and_follows_its_edits() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::local("local-viewed");
     assert_eq!(
         setup.library().local_previews().unwrap(),
@@ -597,6 +608,7 @@ fn a_viewed_photo_on_this_mac_keeps_its_preview_and_follows_its_edits() {
 /// while the budget has room; Clear Previews… deletes them.
 #[test]
 fn all_photos_on_this_mac_fill_the_budget_and_clear_deletes_them() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::local("local-all");
     let previews = setup.previews(plenty);
     let mut library = setup.library();
@@ -644,6 +656,7 @@ fn all_photos_on_this_mac_fill_the_budget_and_clear_deletes_them() {
 /// scan ends, not dropped with the pass that waited.
 #[test]
 fn clear_previews_waits_out_a_scan() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::local("clear-scan");
     let previews = setup.previews(plenty);
     let mut library = setup.library();
@@ -673,6 +686,7 @@ fn clear_previews_waits_out_a_scan() {
 /// runs once the catalog reads again.
 #[test]
 fn a_failing_catalog_holds_free_space_now_without_spinning() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::new("failing");
     let published = Arc::new(AtomicU64::new(0));
     let mut config = OfflineConfig::new(setup.catalog(), setup.store.clone());
@@ -704,6 +718,7 @@ fn a_failing_catalog_holds_free_space_now_without_spinning() {
 
 #[test]
 fn clear_previews_keeps_pinned_ones() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::new("clear-pinned");
     let previews = setup.previews(plenty);
     setup.set_policy(PreviewPolicy::All);
@@ -716,6 +731,7 @@ fn clear_previews_keeps_pinned_ones() {
 
 #[test]
 fn an_edit_made_offline_makes_the_preview_stale_until_the_share_is_back() {
+    require_raw_fixtures!(FIXTURES);
     let setup = Setup::new("stale");
     let previews = setup.previews(plenty);
     setup.set_policy(PreviewPolicy::All);
@@ -747,6 +763,7 @@ fn an_edit_made_offline_makes_the_preview_stale_until_the_share_is_back() {
 /// pass makes a new one keyed on the installed file.
 #[test]
 fn a_profile_installed_later_makes_the_developed_preview_out_of_date() {
+    require_raw_fixtures!(FIXTURES);
     let profiles =
         std::env::temp_dir().join(format!("pwl254-offline-profiles-{}", std::process::id()));
     let _ = fs::remove_dir_all(&profiles);
@@ -809,6 +826,7 @@ fn a_profile_installed_later_makes_the_developed_preview_out_of_date() {
 /// no preview it stands in as the thumbnail.
 #[test]
 fn a_photo_without_an_embedded_preview_is_developed_offline_too() {
+    require_raw_fixtures!(["apple-iphone-16-pro-max-proraw.dng"]);
     let setup = Setup::with_fixtures("unpreviewed", &["apple-iphone-16-pro-max-proraw.dng"]);
     let photo = &setup.photos[0];
     assert_eq!(photo.index_state, catalog_sqlite::IndexState::Indexed);
@@ -881,6 +899,7 @@ fn a_photo_without_an_embedded_preview_is_developed_offline_too() {
 /// last one stays then too. Records of photos that are gone are deleted.
 #[test]
 fn a_photo_without_an_embedded_preview_keeps_its_last_thumbnail_while_away() {
+    require_raw_fixtures!(["apple-iphone-16-pro-max-proraw.dng"]);
     let setup = Setup::with_fixtures("unpreviewed-away", &["apple-iphone-16-pro-max-proraw.dng"]);
     let photo = &setup.photos[0];
     let fingerprint = photo.fingerprint.clone().expect("fingerprint");

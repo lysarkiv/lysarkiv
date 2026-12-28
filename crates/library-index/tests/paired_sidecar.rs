@@ -1,6 +1,11 @@
 //! A paired DNG reads the shared sidecar until its own becomes available.
 //! Rescanning an older catalog must not drop the metadata it already shows.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -97,6 +102,7 @@ fn write<'a>(descriptive: &'a Descriptive, expected: SidecarExpectation) -> Side
 
 #[test]
 fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
+    require_raw_fixtures!([RAF, DNG]);
     let dir = std::env::temp_dir().join(format!("library-index-paired-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let _scratch = Scratch(dir.clone());
@@ -282,6 +288,7 @@ fn rescanning_a_paired_dng_keeps_its_shared_sidecar_and_writes_its_own() {
 /// but a later change from outside the app still reaches both.
 #[test]
 fn a_paired_dng_does_not_adopt_its_partners_save_to_their_shared_sidecar() {
+    require_raw_fixtures!([RAF, DNG]);
     let dir = std::env::temp_dir().join(format!("library-index-shared-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let _scratch = Scratch(dir.clone());
@@ -388,6 +395,7 @@ fn a_paired_dng_does_not_adopt_its_partners_save_to_their_shared_sidecar() {
 /// must not later excuse a file someone else put there.
 #[test]
 fn a_cancelled_write_restores_the_previous_record() {
+    require_raw_fixtures!([RAF]);
     let dir = std::env::temp_dir().join(format!("library-index-cancel-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let _scratch = Scratch(dir.clone());

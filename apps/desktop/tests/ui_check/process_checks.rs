@@ -9,6 +9,7 @@ use super::*;
 /// Current Process updates the rest of the selection as one archive step,
 /// undone and redone photo by photo.
 pub(super) fn update_process_enables_sharpening_keeps_the_edits_and_undoes() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
     use catalog_sqlite::EditCatalog;
     use develop_settings::{EditDocument, EditHistory, ProcessVersion, control};

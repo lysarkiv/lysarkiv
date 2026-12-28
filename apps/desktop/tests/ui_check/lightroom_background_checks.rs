@@ -464,16 +464,19 @@ fn info_draft_survives_completion(filtered: bool) {
 
 #[test]
 fn lightroom_completion_merges_an_info_draft_after_the_import_in_undo_order() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     info_draft_survives_completion(false);
 }
 
 #[test]
 fn lightroom_completion_holds_an_info_draft_through_filter_and_collection_refreshes() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef", "canon-eos-5d-iso400.cr2"]);
     info_draft_survives_completion(true);
 }
 
 #[test]
 fn lightroom_completion_saves_an_info_draft_for_a_photo_the_refresh_takes_out_of_the_source() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef", "canon-eos-5d-iso400.cr2"]);
     use catalog_sqlite::{CollectionRule, CollectionRules, RuleField, RuleOp};
     use photo_metadata::EditField;
     let mut fixture = InfoDraftFixture::start("lightroom-info-smart", false);
@@ -520,6 +523,7 @@ fn lightroom_completion_saves_an_info_draft_for_a_photo_the_refresh_takes_out_of
 
 #[test]
 fn switching_source_with_an_info_draft_still_drops_it_without_an_import() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use catalog_sqlite::{CollectionRule, CollectionRules, RuleField, RuleOp};
     use photo_metadata::EditField;
     let mut fixture = InfoDraftFixture::start("info-draft-source-switch", false);
@@ -556,6 +560,7 @@ fn switching_source_with_an_info_draft_still_drops_it_without_an_import() {
 
 #[test]
 fn lightroom_completion_does_not_retry_a_refused_info_save() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use photo_metadata::EditField;
     let mut fixture = InfoDraftFixture::start("lightroom-info-refused", false);
     {
@@ -594,6 +599,7 @@ fn imports(catalog: &Path) -> usize {
 
 #[test]
 fn lightroom_write_pause_refuses_direct_develop_callbacks_and_keeps_browsing() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let dir = std::env::temp_dir().join(format!("pwl-background-edit-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

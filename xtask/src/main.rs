@@ -5,6 +5,7 @@ mod bench;
 mod bundle;
 mod control_demo;
 mod docs_tables;
+mod fetch_fixtures;
 mod format_drift;
 mod help;
 mod icon;
@@ -96,6 +97,9 @@ Commands:
       File > Export with, then the NEF step, whose exports follow it;
       --only relaunch runs only step 09's two launches (#315): one leaves
       Develop open on a photo, the next, without a folder, reopens it.
+  fetch-fixtures [--dest DIR]
+      Download the RAW test fixtures from RawDB into fixtures/raw (or DIR).
+      Verify their sizes and SHA-256 hashes before installing them.
   raw-corpus [--also LIST] [--only TEXT] [--offline] [--cache DIR] [--out FILE]
              [--source BASE]...
       Check every camera in the RAW corpus (#275): the CC0 files listed in
@@ -174,6 +178,7 @@ fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         Some("control") => control_demo::request(arguments),
         Some("docs-tables") => docs_tables::run(arguments),
         Some("look-drift") => look_drift::run(arguments),
+        Some("fetch-fixtures") => fetch_fixtures::run(arguments),
         Some("raw-corpus") => raw_corpus::run(arguments),
         Some("style-lab") => style_lab(arguments),
         Some("help-html") => {

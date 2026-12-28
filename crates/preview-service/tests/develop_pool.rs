@@ -7,6 +7,11 @@
 //! and both sides bind a camera profile (#254) installed while they show.
 //! They skip (pass) without a GPU adapter.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -103,6 +108,7 @@ fn has_draft(pool: &DevelopPool) -> bool {
 
 #[test]
 fn prefetched_neighbour_is_promoted_with_its_draft_and_no_new_decode() {
+    require_raw_fixtures!(&PHOTOS[..2]);
     let Some(mut pool) = pool(PoolConfig::default()) else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -351,6 +357,7 @@ fn a_recent_photo_stays_when_dropping_it_would_not_make_room() {
 
 #[test]
 fn a_view_under_another_process_version_is_never_reused() {
+    require_raw_fixtures!(&PHOTOS[..2]);
     let Some(mut pool) = pool(PoolConfig::default()) else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -375,6 +382,7 @@ fn a_view_under_another_process_version_is_never_reused() {
 /// nothing for the PEF, which has none.
 #[test]
 fn profile_corrections_reopen_only_a_photo_with_a_chromatic_profile() {
+    require_raw_fixtures!(&PHOTOS[..2]);
     let Some(mut pool) = pool(PoolConfig::default()) else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -416,6 +424,7 @@ fn profile_corrections_reopen_only_a_photo_with_a_chromatic_profile() {
 
 #[test]
 fn rapid_stepping_bounds_decodes_and_drains_abandoned_ones() {
+    require_raw_fixtures!(PHOTOS);
     let Some(mut pool) = pool(PoolConfig::default()) else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -453,6 +462,7 @@ fn rapid_stepping_bounds_decodes_and_drains_abandoned_ones() {
 
 #[test]
 fn a_compare_companion_decodes_follows_swaps_and_advances() {
+    require_raw_fixtures!(PHOTOS);
     let Some(mut pool) = pool(PoolConfig::default()) else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -533,6 +543,7 @@ fn a_compare_companion_decodes_follows_swaps_and_advances() {
 /// both sides once the background has read it, the companion's too.
 #[test]
 fn the_compare_companion_binds_a_profile_installed_while_it_shows() {
+    require_raw_fixtures!(&PHOTOS[1..]);
     let Some(mut pool) = pool(PoolConfig::default()) else {
         eprintln!("no GPU adapter; skipping");
         return;

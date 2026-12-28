@@ -50,6 +50,7 @@ fn the_help_menu_opens_the_guide_and_shortcuts() {
 /// without a click first.
 #[test]
 fn closing_the_preset_import_review_gives_the_keyboard_back() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let presets =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/preset-import/tests/fixtures");

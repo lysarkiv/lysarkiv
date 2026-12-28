@@ -24,6 +24,7 @@ fn value(adjustments: &develop_settings::Adjustments, id: ControlId) -> f32 {
 
 #[test]
 fn presets_are_saved_applied_amended_and_managed_by_command() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace = std::env::temp_dir().join(format!("pwl188-presets-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
@@ -363,6 +364,7 @@ fn rows(panel: &Value) -> Vec<String> {
 
 #[test]
 fn the_presets_section_lists_previews_applies_and_manages_presets() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("pwl188-presets-panel-{}", std::process::id()));
@@ -711,6 +713,7 @@ fn the_presets_section_lists_previews_applies_and_manages_presets() {
 /// file through a rename, a move and reading the folder again at launch.
 #[test]
 fn favourites_are_added_from_the_row_menus_and_follow_their_presets() {
+    require_raw_fixtures!(@three);
     use slint::platform::{PointerEventButton, WindowEvent};
 
     let fixtures = three_fixtures();
@@ -1198,6 +1201,7 @@ fn lightroom_presets_are_reviewed_then_imported_as_one_undo_step() {
 /// hidden for one whose curves fade.
 #[test]
 fn the_amount_names_what_switches_at_any_amount() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace = std::env::temp_dir().join(format!("pwl256-amount-note-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);

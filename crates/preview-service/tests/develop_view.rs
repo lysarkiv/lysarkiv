@@ -2,6 +2,11 @@
 //! binned draft first, regional tiles only, stage keys, exact-current
 //! presentation and the GPU budget. They skip (pass) without a GPU adapter.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -530,6 +535,7 @@ fn mean_luma(rgba: &[u8]) -> f64 {
 
 #[test]
 fn opening_shows_the_binned_draft_before_any_regional_develop() {
+    require_raw_fixtures!(["fujifilm-gfx-50r-iso100-compressed.raf"]);
     let Some(mut harness) =
         Harness::open("fujifilm-gfx-50r-iso100-compressed.raf", GPU_CACHE_BYTES)
     else {
@@ -556,6 +562,7 @@ fn opening_shows_the_binned_draft_before_any_regional_develop() {
 
 #[test]
 fn exposure_reruns_only_the_final_pass_and_stale_frames_are_rejected() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
         eprintln!("skipping: no GPU adapter");
         return;
@@ -600,6 +607,7 @@ fn exposure_reruns_only_the_final_pass_and_stale_frames_are_rejected() {
 
 #[test]
 fn a_linear_change_reruns_the_linear_stage_once_per_plane() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
         eprintln!("skipping: no GPU adapter");
         return;
@@ -634,6 +642,7 @@ fn a_linear_change_reruns_the_linear_stage_once_per_plane() {
 
 #[test]
 fn a_white_balance_change_corrects_resident_planes_then_redevelops_them() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let name = "pentax-k10d-iso100.pef";
     let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
         eprintln!("skipping: no GPU adapter");
@@ -703,6 +712,7 @@ fn a_white_balance_change_corrects_resident_planes_then_redevelops_them() {
 /// reported Settled with nothing pending and tiles missing.
 #[test]
 fn every_white_balance_change_redevelops_every_visible_tile() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let name = "pentax-k10d-iso100.pef";
     let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
         eprintln!("skipping: no GPU adapter");
@@ -751,6 +761,7 @@ fn every_white_balance_change_redevelops_every_visible_tile() {
 
 #[test]
 fn the_eyedropper_neutralises_the_picked_area() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let name = "pentax-k10d-iso100.pef";
     let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
         eprintln!("skipping: no GPU adapter");
@@ -835,6 +846,7 @@ fn the_eyedropper_neutralises_the_picked_area() {
 /// curve, and unchanged by one.
 #[test]
 fn the_tone_pick_reads_the_values_entering_the_curve() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let name = "pentax-k10d-iso100.pef";
     let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
         eprintln!("skipping: no GPU adapter");
@@ -898,6 +910,7 @@ fn the_tone_pick_reads_the_values_entering_the_curve() {
 
 #[test]
 fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     // Small enough that panning evicts tiles; each tile keeps its source
     // and spatial planes resident.
     let budget = 96 * 1024 * 1024;
@@ -944,6 +957,7 @@ fn full_zoom_tiles_match_one_regional_develop_and_stay_in_budget() {
 /// region within a code.
 #[test]
 fn sharpening_reruns_only_the_spatial_stage_and_matches_the_cpu_twin() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let process = ProcessVersion::V6;
     let name = "pentax-k10d-iso100.pef";
     let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
@@ -1048,6 +1062,7 @@ fn process_nine_presence_reruns_only_the_spatial_stage_and_matches_the_cpu_twin(
 /// planes, so it settles instead of waiting for a frame that never comes.
 #[test]
 fn an_edit_the_process_ignores_still_presents_its_revision() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let Some(mut harness) = Harness::open_with(
         "pentax-k10d-iso100.pef",
         GPU_CACHE_BYTES,
@@ -1096,6 +1111,7 @@ fn an_edit_the_process_ignores_still_presents_its_revision() {
 }
 
 fn presence_reruns_only_the_spatial_stage(process: ProcessVersion) {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let name = "pentax-k10d-iso100.pef";
     let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
         eprintln!("skipping: no GPU adapter");
@@ -1220,6 +1236,7 @@ fn presence_reruns_only_the_spatial_stage(process: ProcessVersion) {
 /// linear or spatial stage, and every frame matches the CPU twin.
 #[test]
 fn black_white_reruns_only_the_final_pass_and_matches_the_cpu_twin() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let process = ProcessVersion::LATEST;
     let name = "pentax-k10d-iso100.pef";
     let Some(mut harness) = Harness::open_with(name, GPU_CACHE_BYTES, process) else {
@@ -1296,6 +1313,7 @@ fn black_white_reruns_only_the_final_pass_and_matches_the_cpu_twin() {
 /// frame matches the CPU twin.
 #[test]
 fn vignetting_reruns_only_the_final_pass_and_matches_the_cpu_twin() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let process = ProcessVersion::LATEST;
     assert!(process.has_lens_vignetting());
     let name = "pentax-k10d-iso100.pef";
@@ -1401,6 +1419,7 @@ fn vignetting_reruns_only_the_final_pass_and_matches_the_cpu_twin() {
 /// on, with Lens ▸ Vignetting's shape controls moved but no amount.
 #[test]
 fn process_ten_at_zero_composes_process_nine_bytes_with_presence_on() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let name = "pentax-k10d-iso100.pef";
     let frames = |process: ProcessVersion| -> Option<Vec<Vec<u8>>> {
         let mut harness = Harness::open_with(name, GPU_CACHE_BYTES, process)?;
@@ -1447,6 +1466,7 @@ fn process_ten_at_zero_composes_process_nine_bytes_with_presence_on() {
 /// 1:1 and fitted, with Presence and Masking on.
 #[test]
 fn process_eleven_at_base_iso_composes_process_ten_bytes() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let name = "pentax-k10d-iso100.pef";
     let frames = |process: ProcessVersion| -> Option<Vec<Vec<u8>>> {
         let mut harness = Harness::open_with(name, GPU_CACHE_BYTES, process)?;
@@ -1490,6 +1510,7 @@ fn process_eleven_at_base_iso_composes_process_ten_bytes() {
 /// this photo's lens correction warps it past `regional_reference`.)
 #[test]
 fn process_eleven_masks_default_sharpening_above_base_iso() {
+    require_raw_fixtures!(["fujifilm-x-pro2-iso500-compressed.raf"]);
     let name = "fujifilm-x-pro2-iso500-compressed.raf";
     let frames = |process: ProcessVersion| -> Option<Vec<Vec<u8>>> {
         let mut harness = Harness::open_with(name, GPU_CACHE_BYTES, process)?;
@@ -1541,6 +1562,7 @@ fn process_eleven_masks_default_sharpening_above_base_iso() {
 /// frame replaces the drafts (#25, #28).
 #[test]
 fn a_drag_never_reads_back_and_settles_after_release() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
         eprintln!("skipping: no GPU adapter");
         return;
@@ -1616,6 +1638,7 @@ fn a_drag_never_reads_back_and_settles_after_release() {
 /// mid-zoom turns it round from where it has got to.
 #[test]
 fn an_animated_zoom_lands_on_the_jump_and_develops_only_its_landing_tiles() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     const EASE: Duration = Duration::from_millis(200);
     let process = ProcessVersion::V6;
     let name = "pentax-k10d-iso100.pef";
@@ -1738,6 +1761,7 @@ fn an_animated_zoom_lands_on_the_jump_and_develops_only_its_landing_tiles() {
 /// histogram or any stage.
 #[test]
 fn the_histogram_follows_a_drag_without_reruns_and_the_overlay_marks_clipping() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
         eprintln!("skipping: no GPU adapter");
         return;
@@ -1860,6 +1884,7 @@ fn the_histogram_follows_a_drag_without_reruns_and_the_overlay_marks_clipping() 
 /// (#25).
 #[test]
 fn a_frame_beyond_the_device_texture_limit_is_composed_on_the_cpu() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let name = "pentax-k10d-iso100.pef";
     // Narrower than the 1200-pixel viewport, wide enough for every plane.
     let Some(compositor) = compositor_within(Some(1024)) else {
@@ -1895,6 +1920,7 @@ fn a_frame_beyond_the_device_texture_limit_is_composed_on_the_cpu() {
 
 #[test]
 fn the_cpu_fallback_applies_the_tone_controls_like_the_gpu() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let name = "pentax-k10d-iso100.pef";
     let (Some(gpu), Some(cpu)) = (compositor(), compositor_within(Some(1024))) else {
         eprintln!("skipping: no GPU adapter");
@@ -1948,6 +1974,7 @@ fn the_cpu_fallback_applies_the_tone_controls_like_the_gpu() {
 
 #[test]
 fn a_crop_frames_the_view_and_develops_only_its_tiles() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let Some(mut harness) = Harness::open("pentax-k10d-iso100.pef", GPU_CACHE_BYTES) else {
         eprintln!("skipping: no GPU adapter");
         return;
@@ -2028,6 +2055,7 @@ fn a_crop_frames_the_view_and_develops_only_its_tiles() {
 
 #[test]
 fn photos_open_with_their_stored_process_highlight_handling() {
+    require_raw_fixtures!(["fujifilm-gfx-50r-iso100-compressed.raf"]);
     let name = "fujifilm-gfx-50r-iso100-compressed.raf";
     let mut frames = Vec::new();
     for (process, highlights) in [
@@ -2121,6 +2149,7 @@ fn photos_open_with_their_stored_process_highlight_handling() {
 /// a grey display mode.
 #[test]
 fn spots_heal_only_the_planes_under_them_and_match_the_cpu_twin() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use image_domain::{Spot, SpotMode};
     use viewport_renderer::SpotVisualise;
     let process = ProcessVersion::V6;
@@ -2244,6 +2273,7 @@ fn spots_heal_only_the_planes_under_them_and_match_the_cpu_twin() {
 /// the cached planes.
 #[test]
 fn local_texture_and_clarity_rerun_only_the_planes_under_their_mask() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use image_domain::{LocalEdits, LocalMask, LocalMasks, LocalShape};
     for process in [ProcessVersion::V6, ProcessVersion::V9] {
         let name = "pentax-k10d-iso100.pef";
@@ -2377,6 +2407,7 @@ fn local_texture_and_clarity_rerun_only_the_planes_under_their_mask() {
 /// is the plain one from the cached planes.
 #[test]
 fn range_masks_and_components_match_the_cpu_twin_across_tiles() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use image_domain::{LocalEdits, LocalMask, LocalMasks, LocalParts, LocalShape, MaskMode};
     let name = "pentax-k10d-iso100.pef";
     let Some(mut harness) = Harness::open(name, GPU_CACHE_BYTES) else {
@@ -2526,6 +2557,7 @@ fn range_masks_and_components_match_the_cpu_twin_across_tiles() {
 /// away, the frame is byte for byte the plain one.
 #[test]
 fn a_brush_stroke_paints_live_and_matches_the_cpu_twin() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use image_domain::{
         BrushPainter, BrushStroke, BrushStrokes, LocalEdits, LocalMask, LocalMasks, LocalShape,
     };
@@ -2663,6 +2695,7 @@ fn a_brush_stroke_paints_live_and_matches_the_cpu_twin() {
 /// the tiles under it (#131).
 #[test]
 fn a_spot_moved_mid_glide_lands_like_the_jump_and_reruns_only_its_tiles() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use image_domain::{Spot, SpotMode, Spots};
     const EASE: Duration = Duration::from_millis(200);
     let process = ProcessVersion::V6;
@@ -2831,6 +2864,7 @@ impl viewport_renderer::film::FilmRenderer for ReachingFilm {
 /// wherever the pan puts it, as in a whole-frame render.
 #[test]
 fn a_zoomed_film_reads_its_margin_from_tiles_at_every_pan() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use viewport_renderer::film::install_film_renderer;
     let _turn = film_turn();
     let Some(compositor) = compositor() else {
@@ -2911,6 +2945,7 @@ fn a_zoomed_film_reads_its_margin_from_tiles_at_every_pan() {
 /// and the film's input covered, and nothing is refused.
 #[test]
 fn a_film_margin_that_fills_the_gpu_cache_never_starves_the_visible_tiles() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use viewport_renderer::film::install_film_renderer;
     let _turn = film_turn();
     let Some(compositor) = compositor() else {
@@ -2992,6 +3027,7 @@ fn a_film_margin_that_fills_the_gpu_cache_never_starves_the_visible_tiles() {
 /// level; one that changes the stages kept per tile plans afresh.
 #[test]
 fn visible_tiles_the_cache_refuses_settle_one_level_coarser() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let Some(compositor) = compositor() else {
         eprintln!("skipping: no GPU adapter");
         return;
@@ -3143,6 +3179,7 @@ impl viewport_renderer::film::FilmRenderer for GpuStandIn {
 /// then would be thrown away and delay its next draft.
 #[test]
 fn the_film_base_warms_only_once_no_control_is_held() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use preview_service::develop::SETTLE_DELAY;
     use viewport_renderer::film::install_film_renderer;
     let _turn = film_turn();
@@ -3204,6 +3241,7 @@ fn the_film_base_warms_only_once_no_control_is_held() {
 /// exactly the frame of the same edits that never drafted.
 #[test]
 fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use preview_service::develop::SETTLE_DELAY;
     use viewport_renderer::film::{DRAFT_PIXELS, install_film_renderer};
     let _turn = film_turn();
@@ -3322,6 +3360,7 @@ fn a_dragged_slider_drafts_the_film_and_settles_at_full_quality() {
 /// (a small window drafts at full quality) (#336).
 #[test]
 fn a_pan_after_a_detail_preview_shows_the_photos_film() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use viewport_renderer::film::install_film_renderer;
     let _turn = film_turn();
     let Some(compositor) = compositor() else {
@@ -3505,6 +3544,7 @@ fn snapshots_of_the_develop_view_when_requested() {
     else {
         return;
     };
+    require_raw_fixtures!(@three);
     let directory = PathBuf::from(directory);
     std::fs::create_dir_all(&directory).expect("snapshot directory");
     for (name, stem) in [
@@ -3554,6 +3594,7 @@ fn snapshots_of_the_develop_view_when_requested() {
 ///   tiles still drawn, were refused twice and never asked for again.
 #[test]
 fn a_wide_crop_with_a_film_settles_after_each_zoom() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use viewport_renderer::film::install_film_renderer;
     let _turn = film_turn();
     let Some(compositor) = compositor() else {

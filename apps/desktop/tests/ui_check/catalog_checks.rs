@@ -202,6 +202,7 @@ fn catalog_missing_recent_explains_the_path_and_preferences_writes_keep_recent()
 
 #[test]
 fn catalog_switch_waits_for_move_to_trash_and_its_catalog_commit() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use library_index::{FolderTrash, Trash};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};

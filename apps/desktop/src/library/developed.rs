@@ -24,6 +24,12 @@
 //! come back as RGBA buffers for the UI thread to wrap; a background job
 //! that finds its thumbnail already cached sends no pixels.
 
+#[cfg(test)]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -758,6 +764,7 @@ mod tests {
     /// a job for another photo, or once Develop moves on, does not wait.
     #[test]
     fn a_job_for_the_photo_in_develop_renders_from_its_mosaic() {
+        require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
         let workspace =
             std::env::temp_dir().join(format!("pwl-developed-mosaic-{}", std::process::id()));
         let renderer = DevelopedRenderer::new(ThumbnailStore::new(&workspace.join("cache")), None);

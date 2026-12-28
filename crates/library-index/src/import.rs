@@ -3,6 +3,12 @@
 //! with what it skips counted, and each candidate's capture time and a
 //! small thumbnail from its embedded preview. Originals are only read.
 
+#[cfg(test)]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -309,6 +315,7 @@ mod tests {
 
     #[test]
     fn a_fixture_has_a_capture_time_and_an_oriented_thumbnail() {
+        require_raw_fixtures!(["fujifilm-x-pro2-iso500-compressed.raf"]);
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/raw/fujifilm-x-pro2-iso500-compressed.raf");
         let preview = candidate_preview(&RawDecoder, &fixture).expect("preview");

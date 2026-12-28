@@ -1,6 +1,12 @@
 //! Orientation alone, without mapping the original or asking the decoder
 //! to prefetch its pixels. Offsets are sought, not read through.
 
+#[cfg(test)]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -494,7 +500,7 @@ mod tests {
 
     #[test]
     fn orientation_bytes_read_for_reviewed_corpus_originals() {
-        for name in [
+        let names = [
             "pentax-k10d-iso100.pef",
             "fujifilm-x-pro2-iso500-compressed.raf",
             "fujifilm-gfx-50r-iso100-compressed.raf",
@@ -502,7 +508,9 @@ mod tests {
             "canon-eos-5d-iso400.cr2",
             "apple-iphone-16-pro-max-proraw.dng",
             "canon-eos-10d.crw",
-        ] {
+        ];
+        require_raw_fixtures!(names);
+        for name in names {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/raw")
                 .join(name);

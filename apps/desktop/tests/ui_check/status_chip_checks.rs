@@ -82,6 +82,7 @@ fn an_empty_label_hides_the_chip_and_a_state_shows_it() {
 
 #[test]
 fn the_chip_reads_developing_while_loading_and_is_hidden_once_shown() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef", "canon-eos-5d-iso400.cr2"]);
     let Some(compositor) = headless_compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;

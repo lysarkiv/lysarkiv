@@ -1,5 +1,10 @@
 //! The dry-run relink plan (#227, step 4) on temporary folders.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -205,6 +210,7 @@ fn catalogued_rows_are_duplicates_and_rows_with_work_are_conflicts() {
 
 #[test]
 fn a_capture_time_read_from_the_file_must_match() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let temp = Temp::new("capture");
     let local = temp.0.join("local");
     let nas = temp.0.join("nas");

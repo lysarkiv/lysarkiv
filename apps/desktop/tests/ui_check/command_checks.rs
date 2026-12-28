@@ -4,6 +4,7 @@ use super::*;
 /// key binding fits its command, and running commands by id (as the menus,
 /// keys and the control channel do) changes the same state.
 pub(super) fn commands_are_listed_and_drive_the_library_and_develop() {
+    require_raw_fixtures!(@three);
     use serde_json::{Value, json};
 
     let fixtures = three_fixtures();

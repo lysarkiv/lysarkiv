@@ -137,6 +137,7 @@ pub(super) fn j_the_view_menu_and_the_histogram_triangles_toggle_the_clipping_ov
 /// channel; J then lays the overlay over the photo, still with no rerun.
 /// Runs the develop pool on a headless GPU adapter; passes without one.
 pub(super) fn an_exposure_drag_to_plus_three_shows_highlight_clipping() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use crate::control::widgets;
     use viewport_renderer::ClippingOverlay;
 

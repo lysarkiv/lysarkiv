@@ -241,6 +241,7 @@ pub(super) fn develop_view_click_drag_scroll_keys_and_buttons() {
 /// Z mid-zoom heads back. The zoom bar shows where the zoom is heading.
 /// Needs a GPU adapter; passes without one.
 pub(super) fn animated_zooms_land_exactly_where_the_jumps_do() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use crate::control::widgets;
 
     let Some(compositor) = headless_compositor() else {

@@ -80,6 +80,7 @@ fn assert_cmd_released(ui: &mut Harness, library: &RefCell<LibraryController>) {
 /// after Cmd was let go in the native menu.
 #[test]
 fn cmd_released_when_winit_reports_no_modifiers() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     let (mut ui, library, workspace) = cmd_down("reported");
     handle(
@@ -96,6 +97,7 @@ fn cmd_released_when_winit_reports_no_modifiers() {
 /// check, decide.
 #[test]
 fn cmd_released_after_focus_comes_back() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     let (mut ui, library, workspace) = cmd_down("focus");
     handle(
@@ -110,6 +112,7 @@ fn cmd_released_after_focus_comes_back() {
 /// Cmd still held per winit: a click still adds to the selection.
 #[test]
 fn cmd_held_still_adds_to_the_selection() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     let (mut ui, library, workspace) = cmd_down("held");
     let cmd = if cfg!(target_os = "macos") {

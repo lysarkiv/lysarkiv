@@ -1,6 +1,11 @@
 //! End-to-end indexing of the committed RAW fixtures into a temporary
 //! catalog and cache.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,6 +33,7 @@ const FIXTURES: [&str; 3] = [
 
 #[test]
 fn sidecar_changes_refresh_metadata_without_rebuilding_derivatives_or_culling() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("sidecar-refresh");
     workspace.populate();
     let root = workspace.root();
@@ -270,6 +276,7 @@ fn tree_state(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
 
 #[test]
 fn indexing_fixtures_is_incremental_cancellable_and_leaves_originals_alone() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("fixtures");
     workspace.populate();
     let root = workspace.root();
@@ -426,6 +433,7 @@ fn indexing_fixtures_is_incremental_cancellable_and_leaves_originals_alone() {
 
 #[test]
 fn replaced_and_cancelled_scans_never_leak_events_and_converge() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("cancel");
     workspace.populate();
     let root = workspace.root();
@@ -469,6 +477,7 @@ fn replaced_and_cancelled_scans_never_leak_events_and_converge() {
 /// re-reads the in-camera aspect in the background once the folder is back.
 #[test]
 fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_absent_folders() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("library-v1");
     workspace.populate();
     let root = workspace.root();
@@ -615,6 +624,7 @@ fn a_library_v1_catalog_upgrades_in_the_background_and_tolerates_absent_folders(
 /// key: the re-read discards it, and keeps the others.
 #[test]
 fn a_re_read_that_turns_a_photo_discards_its_offline_preview() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("reoriented");
     workspace.populate();
     let root = workspace.root();
@@ -687,6 +697,11 @@ fn a_re_read_that_turns_a_photo_discards_its_offline_preview() {
 /// The shared metadata bump (#191) refreshes every format, once.
 #[test]
 fn a_shared_metadata_extractor_bump_refreshes_every_format_once() {
+    require_raw_fixtures!([
+        "canon-eos-10d.crw",
+        "canon-eos-5d-iso400.cr2",
+        "nikon-z-50-iso250-12bit-lossless.nef"
+    ]);
     const CRW: &str = "canon-eos-10d.crw";
     let workspace = Workspace::new("crw-refresh");
     let root = workspace.root();
@@ -773,6 +788,7 @@ fn an_unsupported_photo_keeps_its_embedded_preview() {
 /// support grows (#279), and only once.
 #[test]
 fn an_unsupported_photo_is_retried_once_when_support_grows() {
+    require_raw_fixtures!(["apple-iphone-16-pro-max-proraw.dng"]);
     const PRORAW: &str = "apple-iphone-16-pro-max-proraw.dng";
     let workspace = Workspace::new("support");
     let root = workspace.root();
@@ -839,6 +855,7 @@ fn an_unsupported_photo_is_retried_once_when_support_grows() {
 /// none is created for photos without one.
 #[test]
 fn an_existing_sidecar_is_read_and_left_alone() {
+    require_raw_fixtures!(FIXTURES);
     let workspace = Workspace::new("sidecar");
     workspace.populate();
     let root = workspace.root();

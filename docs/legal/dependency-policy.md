@@ -94,6 +94,11 @@ Require full review, including transitive dependencies that affect distribution 
 
 Record their license and source. Distinguish tools that merely run during development from code or assets embedded into distributed artifacts.
 
+`cargo xtask fetch-fixtures` uses the RAW corpus command's `curl` transport.
+It reuses the already locked [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0)
+(MIT OR Apache-2.0) to stage downloads. This use is only in the development
+tool, not in the app.
+
 ### Test-only dependencies and fixtures
 
 Review licenses and redistribution rights even when material is not shipped to end users. Private test use and public repository redistribution are different permissions.

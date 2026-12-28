@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn compare_keys_swap_pick_cull_and_filmstrip() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-compare-check-{}", std::process::id()));
@@ -209,6 +210,7 @@ fn pump_compare(ui: &Harness, stage: &str) {
 /// together, and both land where the jump puts them. Needs a GPU adapter;
 /// passes without one.
 pub(super) fn linked_compare_panes_glide_together() {
+    require_raw_fixtures!(@three);
     let Some(compositor) = headless_compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -313,6 +315,7 @@ fn finish_compare(ui: Harness, library: Rc<RefCell<LibraryController>>, workspac
 /// panes panicked. So did Pick after an unlinked swap and relinking. The
 /// pool needs a GPU adapter; the check passes without one.
 pub(super) fn compare_swap_and_pick_with_linked_panes_on_the_develop_pool() {
+    require_raw_fixtures!(@three);
     let Some(compositor) = headless_compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;

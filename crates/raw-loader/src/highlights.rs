@@ -58,6 +58,12 @@
 //! pixel itself, so regional, whole-frame and binned development stay
 //! consistent and bit-exact with each other.
 
+#[cfg(test)]
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use image_domain::ProcessVersion;
 
 use crate::binning::CLIP_FRACTION;
@@ -548,11 +554,13 @@ mod tests {
 
         #[test]
         fn bayer_clipped_square_develops_neutral() {
+            require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
             assert_clipped_square_is_neutral("pentax-k10d-iso100.pef");
         }
 
         #[test]
         fn xtrans_clipped_square_develops_neutral() {
+            require_raw_fixtures!(["fujifilm-x-pro2-iso500-compressed.raf"]);
             assert_clipped_square_is_neutral("fujifilm-x-pro2-iso500-compressed.raf");
         }
     }

@@ -1,6 +1,11 @@
 //! Volumes coming and going (#227), with a fake mount table over temporary
 //! folders standing in for a NAS share.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -315,6 +320,7 @@ struct Scan {
 
 #[test]
 fn unplugging_writes_nothing_and_a_remount_elsewhere_just_works() {
+    require_raw_fixtures!(FIXTURES);
     let (mut setup, photos) = Setup::new("unplug");
     let share = setup.base.join("Volumes/photo");
     let volume_id = photos[0].volume;
@@ -406,6 +412,7 @@ fn unplugging_writes_nothing_and_a_remount_elsewhere_just_works() {
 
 #[test]
 fn a_share_under_another_host_name_is_asked_about_once() {
+    require_raw_fixtures!(FIXTURES);
     let (mut setup, photos) = Setup::new("host");
     let share = setup.base.join("Volumes/photo");
     let volume_id = photos[0].volume;
@@ -466,6 +473,7 @@ fn a_share_under_another_host_name_is_asked_about_once() {
 
 #[test]
 fn keeping_a_look_alike_separate_is_remembered() {
+    require_raw_fixtures!(FIXTURES);
     let (setup, photos) = Setup::new("separate");
     let share = setup.base.join("Volumes/photo");
     let volume_id = photos[0].volume;
@@ -485,6 +493,7 @@ fn keeping_a_look_alike_separate_is_remembered() {
 
 #[test]
 fn a_different_disk_at_a_known_path_is_not_taken_for_the_share() {
+    require_raw_fixtures!(FIXTURES);
     let (mut setup, photos) = Setup::new("other-disk");
     let share = setup.base.join("Volumes/photo");
     let volume_id = photos[0].volume;
@@ -543,6 +552,7 @@ fn a_different_disk_at_a_known_path_is_not_taken_for_the_share() {
 
 #[test]
 fn an_unreadable_subfolder_does_not_make_its_photos_missing() {
+    require_raw_fixtures!(FIXTURES);
     use std::os::unix::fs::PermissionsExt;
 
     let (mut setup, _) = Setup::new("unreadable");
@@ -577,6 +587,7 @@ fn an_unreadable_subfolder_does_not_make_its_photos_missing() {
 
 #[test]
 fn a_share_that_stops_answering_is_unresponsive_within_the_deadline() {
+    require_raw_fixtures!(FIXTURES);
     let (mut setup, photos) = Setup::new("dead");
     let share = setup.base.join("Volumes/photo");
     let volume_id = photos[0].volume;
@@ -614,6 +625,7 @@ fn a_share_that_stops_answering_is_unresponsive_within_the_deadline() {
 
 #[test]
 fn a_mount_with_no_catalogued_folders_is_never_identified_or_probed() {
+    require_raw_fixtures!(FIXTURES);
     let (mut setup, photos) = Setup::new("unrelated");
     let volume_id = photos[0].volume;
     // A disk the catalog has never seen, whose drive would hang anyone
@@ -665,6 +677,7 @@ fn a_mount_with_no_catalogued_folders_is_never_identified_or_probed() {
 
 #[test]
 fn a_stuck_catalogued_volume_holds_one_thread_and_the_library_stays_usable() {
+    require_raw_fixtures!(FIXTURES);
     let (mut setup, photos) = Setup::new("stuck");
     let share = setup.base.join("Volumes/photo");
     let volume_id = photos[0].volume;
@@ -737,6 +750,7 @@ fn a_stuck_catalogued_volume_holds_one_thread_and_the_library_stays_usable() {
 
 #[test]
 fn a_disk_stuck_in_io_elsewhere_is_still_recognised_and_not_duplicated() {
+    require_raw_fixtures!(FIXTURES);
     let (mut setup, _) = Setup::new("described");
     let disk = setup.base.join("Volumes/WD");
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");

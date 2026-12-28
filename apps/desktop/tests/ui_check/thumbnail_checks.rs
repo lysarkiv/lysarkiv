@@ -5,6 +5,7 @@ use super::*;
 /// thumbnails; an edited one matches render-core's exact render at the same
 /// size, and an unedited one is the embedded thumbnail, byte for byte.
 pub(super) fn developed_thumbnails_follow_edits_paste_undo_and_reset() {
+    require_raw_fixtures!(@three);
     let fixtures = three_fixtures();
     let workspace =
         std::env::temp_dir().join(format!("desktop-developed-check-{}", std::process::id()));
@@ -224,6 +225,7 @@ pub(super) fn developed_thumbnails_follow_edits_paste_undo_and_reset() {
 /// shows as unreadable.
 #[test]
 fn missing_thumbnails_are_made_again_without_a_scan() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     let fixtures = three_fixtures();
     let workspace =
@@ -295,6 +297,7 @@ fn missing_thumbnails_are_made_again_without_a_scan() {
 /// unreadable for good: once the drive is back, it is made again.
 #[test]
 fn a_missing_thumbnail_is_made_once_its_drive_is_back() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     let workspace =
         std::env::temp_dir().join(format!("desktop-rebuild-away-check-{}", std::process::id()));
@@ -379,6 +382,7 @@ fn a_missing_thumbnail_is_made_once_its_drive_is_back() {
 /// developed thumbnails back: only thumbnails being made hold them.
 #[test]
 fn an_indexed_folder_with_its_thumbnails_never_holds_developed_looks() {
+    require_raw_fixtures!(@three);
     crate::assert_test_mode();
     let workspace = std::env::temp_dir().join(format!("desktop-hold-check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);

@@ -69,6 +69,7 @@ fn lines(value: &Value) -> Vec<String> {
 
 #[test]
 fn i_cycles_the_info_overlay_and_shift_i_toggles_the_info_panel() {
+    require_raw_fixtures!([RAF, NEF, DNG]);
     let (mut ui, library, workspace) = overlay_library("keys");
     let app = ui.app.clone_strong();
     let layout_state = app.global::<LayoutState>();
@@ -239,6 +240,7 @@ fn i_cycles_the_info_overlay_and_shift_i_toggles_the_info_panel() {
 
 #[test]
 fn templates_render_each_formats_values_and_missing_ones_collapse() {
+    require_raw_fixtures!([RAF, NEF, DNG]);
     let (mut ui, library, workspace) = overlay_library("templates");
     let commands = Rc::clone(&ui.editor.commands);
     let set = |info: i64, line: i64, template: &str| {
@@ -350,6 +352,7 @@ fn templates_render_each_formats_values_and_missing_ones_collapse() {
 
 #[test]
 fn settings_edit_the_sets_with_a_live_preview_and_keep_them_app_wide() {
+    require_raw_fixtures!([RAF, NEF, DNG]);
     let (mut ui, library, workspace) = overlay_library("settings");
     let commands = Rc::clone(&ui.editor.commands);
     let path = preferences::path().expect("preferences path");
@@ -504,6 +507,7 @@ fn app_mode(ui: &Harness) -> i32 {
 
 #[test]
 fn info_overlay_settings_undo_after_committing_trimmed_text() {
+    require_raw_fixtures!([RAF, NEF, DNG]);
     let (mut ui, library, workspace) = overlay_library("trimmed-undo");
     let commands = Rc::clone(&ui.editor.commands);
     commands

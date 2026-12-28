@@ -3,6 +3,7 @@ use super::*;
 
 #[test]
 fn survey_return_keeps_grid_position_and_reveals_changed_current() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let (workspace, mut ui, library) = open_grid("survey-return");
     let app = ui.app.clone_strong();
     let state = app.global::<LibraryState>();
@@ -80,6 +81,7 @@ fn survey_return_keeps_grid_position_and_reveals_changed_current() {
 
 #[test]
 fn survey_return_does_not_scroll_to_an_unchanged_offscreen_current() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let (workspace, mut ui, library) = open_grid("survey-return-offscreen");
     let app = ui.app.clone_strong();
     let state = app.global::<LibraryState>();

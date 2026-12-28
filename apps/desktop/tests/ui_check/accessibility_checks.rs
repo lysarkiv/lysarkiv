@@ -55,6 +55,7 @@ pub(super) fn an_unavailable_photo_says_why_in_the_banner() {
 }
 
 pub(super) fn every_interactive_element_has_a_role_and_a_label() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
     use serde_json::Value;
     use slint::Model;

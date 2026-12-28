@@ -67,6 +67,11 @@ fn shown(library: &LibraryController) -> usize {
 
 #[test]
 fn opening_folders_adds_nothing_unless_synced_or_chosen() {
+    require_raw_fixtures!([
+        "pentax-k10d-iso100.pef",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "fujifilm-x-pro2-iso500-compressed.raf"
+    ]);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")

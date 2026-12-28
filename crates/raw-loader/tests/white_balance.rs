@@ -9,6 +9,11 @@
 //! - a baseline exposure (#174) changes neither the eyedropper's sample nor
 //!   Auto, and the neutralised patch stays neutral through its roll-off.
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../fixtures/raw_test_guard.rs"
+));
+
 use std::path::{Path, PathBuf};
 
 use image_domain::{ProcessVersion, TemperatureTint, WhiteBalance, WorkingLinearRgb};
@@ -60,6 +65,7 @@ fn bits(image: &WorkingLinearRgb) -> Vec<[u32; 3]> {
 
 #[test]
 fn as_shot_multipliers_reproduce_as_shot_development() {
+    require_raw_fixtures!(FIXTURES);
     for file_name in FIXTURES {
         let source = source(file_name);
         let model = source.camera_white_balance();
@@ -99,6 +105,7 @@ fn as_shot_multipliers_reproduce_as_shot_development() {
 
 #[test]
 fn custom_white_balance_regions_match_the_whole_frame() {
+    require_raw_fixtures!(&FIXTURES[..2]);
     // The Bayer and X-Trans fixtures; the GFX takes the same Bayer path.
     for file_name in &FIXTURES[..2] {
         let source = source(file_name);
@@ -152,6 +159,7 @@ fn custom_white_balance_regions_match_the_whole_frame() {
 
 #[test]
 fn eyedropper_multipliers_neutralise_the_patch() {
+    require_raw_fixtures!(FIXTURES);
     for file_name in FIXTURES {
         let source = source(file_name);
         let model = source.camera_white_balance();
@@ -206,6 +214,7 @@ fn eyedropper_multipliers_neutralise_the_patch() {
 #[test]
 fn the_eyedropper_and_auto_ignore_the_baseline_exposure() {
     let file_name = FIXTURES[1];
+    require_raw_fixtures!([file_name]);
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/raw")
         .join(file_name);
@@ -261,6 +270,7 @@ fn the_eyedropper_and_auto_ignore_the_baseline_exposure() {
 
 #[test]
 fn as_shot_and_auto_temperatures_are_plausible() {
+    require_raw_fixtures!(FIXTURES);
     for file_name in FIXTURES {
         let source = source(file_name);
         let model = source.camera_white_balance();
@@ -306,6 +316,7 @@ fn as_shot_and_auto_temperatures_are_plausible() {
 
 #[test]
 fn auto_keeps_plausible_estimates_and_constrains_implausible_ones() {
+    require_raw_fixtures!(FIXTURES);
     for file_name in FIXTURES {
         let model = source(file_name).camera_white_balance();
         // A plausible illuminant is neutralised exactly.

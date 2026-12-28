@@ -7,6 +7,7 @@ use super::*;
 /// (never off the disk), Add to Collection…, the Info panel's Collections
 /// row, undo, and the 13" fit with the sidebar and Info shown.
 pub(super) fn collections_sidebar_target_keys_removal_picker_and_undo() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
     use serde_json::{Value, json};
     use slint::Model;
@@ -409,6 +410,7 @@ pub(super) fn collections_sidebar_target_keys_removal_picker_and_undo() {
 /// changes them as one undo step, it takes no photos, and the editor fits
 /// 13".
 pub(super) fn smart_collections_counts_editor_and_undo() {
+    require_raw_fixtures!(@three);
     use crate::control::widgets;
     use serde_json::{Value, json};
 
@@ -695,6 +697,7 @@ pub(super) fn smart_collections_counts_editor_and_undo() {
 /// counted by City and Has location rules, and the GFX's own creator by a
 /// Creator rule.
 pub(super) fn smart_rules_and_search_read_creator_copyright_and_place() {
+    require_raw_fixtures!(@three);
     use serde_json::{Value, json};
 
     let fixtures = three_fixtures();
