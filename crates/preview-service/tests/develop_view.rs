@@ -3372,8 +3372,113 @@ fn a_pan_after_a_detail_preview_shows_the_photos_film() {
         draft == harness.pixels(&settled),
         "the photo's film, not the preview's"
     );
-    // The pool parks the previous view when another photo opens.
-    assert!(compositor.film_cache_bytes() > 0);
+    // The pool parks the previous view when another photo opens: only its
+    // last film output stays (#526).
+    let before = compositor.film_cache_bytes();
+    assert!(before > 0);
+    harness.view.park();
+    let parked = compositor.film_cache_bytes();
+    assert!(parked > 0 && parked <= before, "{parked} of {before}");
+    install_film_renderer(None);
+    harness.view.shutdown();
+}
+
+/// [`ReachingFilm`] that counts the film renders it runs.
+struct CountingFilm(ReachingFilm, Arc<std::sync::atomic::AtomicUsize>);
+
+impl viewport_renderer::film::FilmRenderer for CountingFilm {
+    fn margin(&self, key: u64, pitch_um: f64) -> Result<usize, viewport_renderer::film::FilmError> {
+        self.0.margin(key, pitch_um)
+    }
+
+    fn render_cpu(
+        &self,
+        request: &viewport_renderer::film::FilmRequest<'_>,
+    ) -> Result<Vec<f32>, viewport_renderer::film::FilmError> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.render_cpu(request)
+    }
+
+    fn render_gpu(
+        &self,
+        _: Option<(&wgpu::Device, &wgpu::Queue)>,
+        request: &viewport_renderer::film::FilmRequest<'_>,
+    ) -> Result<Vec<f32>, viewport_renderer::film::FilmError> {
+        self.render_cpu(request)
+    }
+}
+
+/// Stepping back to a photo with a film look (#526): its parked view keeps
+/// its last film output, so showing it again under the same edits shows
+/// that output instead of running the film again. Other film edits run it
+/// again.
+#[test]
+fn a_parked_view_shows_its_film_again_without_running_it() {
+    use viewport_renderer::film::install_film_renderer;
+    let _turn = film_turn();
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no GPU adapter");
+        return;
+    };
+    let mut harness = Harness::open_on(
+        compositor.clone(),
+        "pentax-k10d-iso100.pef",
+        GPU_CACHE_BYTES,
+        ProcessVersion::LATEST,
+    )
+    .expect("harness");
+    harness.view.set_viewport(1200, 800);
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    install_film_renderer(Some(Arc::new(CountingFilm(
+        ReachingFilm { reach: 4 },
+        Arc::clone(&runs),
+    ))));
+    let runs = || runs.load(std::sync::atomic::Ordering::Relaxed);
+    harness.first_frame();
+    let process = harness.view.process();
+    let film = |stops: f32| {
+        EditParameters::with_process(process, ExposureEv::new(stops).unwrap())
+            .with_film(Some(image_domain::FilmEdit { key: 7 }))
+    };
+    harness.set_edits(film(0.0));
+    let settled = harness.settle();
+    let expected = harness.pixels(&settled);
+    let before = runs();
+    assert!(before > 0);
+
+    harness.view.park();
+    harness.view.activate(film(0.0));
+    let again = harness.settle();
+    assert_eq!(runs(), before, "the film did not run again");
+    let stats = compositor.film_stats().expect("a film frame");
+    assert!(stats.reused && stats.draft == 1, "{stats:?}");
+    assert_eq!(harness.pixels(&again), expected);
+
+    // Shown again, the kept output is the view's own last output: a small
+    // cap keeps it, and a curve (after the film) reuses it.
+    compositor.set_film_cache_cap(1 << 20);
+    assert!(compositor.film_cache_bytes() > 1 << 20);
+    let curves = image_domain::ToneCurves {
+        point: image_domain::PointCurve::new(&[[0, 0], [128, 160], [255, 255]]).unwrap(),
+        ..image_domain::ToneCurves::IDENTITY
+    };
+    harness.set_edits(film(0.0).with_curves(curves));
+    harness.settle();
+    assert_eq!(runs(), before, "the curve reuses the film");
+    compositor.set_film_cache_cap(512 << 20);
+    harness.set_edits(film(0.0));
+    harness.settle();
+
+    harness.view.park();
+    harness.view.activate(film(0.5));
+    let brighter = harness.settle();
+    assert!(runs() > before, "other edits run the film");
+    assert_ne!(harness.pixels(&brighter), expected);
+
+    // A parked view's output counts under the cap: on a full cache it goes
+    // (the visible view's last output stays whatever the cap).
+    compositor.set_film_cache_cap(1 << 20);
+    assert!(compositor.film_cache_bytes() > 1 << 20);
     harness.view.park();
     assert_eq!(compositor.film_cache_bytes(), 0);
     install_film_renderer(None);

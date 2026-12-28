@@ -21,9 +21,16 @@
 //! A parked view (prefetched, or the photo just left) keeps its retained
 //! mosaic and binned planes only (see [`DevelopView::park`]); at most
 //! [`PoolConfig::neighbours`] are kept, and prefetch stops once their
-//! mosaics reach [`PoolConfig::mosaic_budget_bytes`]. Each view is opened
-//! under its own photo's process version, so edits, undo and processes
-//! stay per photo.
+//! mosaics reach [`PoolConfig::mosaic_budget_bytes`]. The
+//! [`PoolConfig::recent`] photos shown last are kept too, even when they
+//! are not neighbours, so switching back and forth between two photos
+//! never reads either RAW again (#526). Each view is opened under its own
+//! photo's process version, so edits, undo and processes stay per photo.
+//!
+//! Views of one file share its decoded RAW (#526): a view opened while
+//! another view of the same file holds a decoded source its edits can use
+//! (two versions of one photo, say) bins its planes from that source
+//! instead of reading the file again.
 //!
 //! Comparing two photos side by side (#57) adds a second visible photo,
 //! the *companion* ([`DevelopPool::show_companion`]). It is decoded with
@@ -56,6 +63,11 @@ pub struct PoolConfig {
     /// Parked views kept besides the visible one (the N nearest
     /// neighbours in prefetch order).
     pub neighbours: usize,
+    /// Photos shown last that stay parked even when they are not
+    /// neighbours (#526). The one just left always stays; older ones only
+    /// while the parked mosaics fit [`Self::mosaic_budget_bytes`], and
+    /// they make room for prefetching a neighbour.
+    pub recent: usize,
     /// Retained mosaics of parked views. Prefetch does not start a decode
     /// that would take them past this.
     pub mosaic_budget_bytes: u64,
@@ -73,6 +85,7 @@ impl Default for PoolConfig {
     fn default() -> Self {
         Self {
             neighbours: 2,
+            recent: 2,
             mosaic_budget_bytes: 640 * 1024 * 1024,
             rapid_step: Duration::from_millis(250),
             dwell: Duration::from_millis(150),
@@ -121,6 +134,22 @@ pub fn prefetch_offsets(count: usize, forward: bool) -> Vec<isize> {
             }
         })
         .collect()
+}
+
+/// Bytes of the decoded mosaics `views` hold, a mosaic shared by views of
+/// one file once.
+fn mosaic_bytes<'a>(views: impl Iterator<Item = &'a DevelopView>) -> u64 {
+    let mut seen: Vec<Arc<raw_loader::MosaicSource>> = Vec::new();
+    let mut bytes = 0;
+    for view in views {
+        if let Some(source) = view.mosaic()
+            && !seen.iter().any(|other| Arc::ptr_eq(other, &source))
+        {
+            bytes += source.mosaic_bytes() as u64;
+            seen.push(source);
+        }
+    }
+    bytes
 }
 
 /// What a visible photo's view is doing, for [`next_decode`].
@@ -188,12 +217,16 @@ pub struct PoolStats {
     pub decoding: usize,
     /// Abandoned views waiting for their decode to end.
     pub retiring: usize,
-    /// Retained mosaics of every live view, visible included.
+    /// Retained mosaics of every live view, visible included. A mosaic
+    /// shared by views of one file counts once.
     pub mosaic_bytes: u64,
     /// GPU planes, tiles and stage outputs of every live view.
     pub gpu_bytes: u64,
     pub visible_opens: u64,
     pub prefetch_opens: u64,
+    /// Views that read and decoded their RAW file. A view that shares the
+    /// decoded RAW of another view of the same file does not count.
+    pub raw_reads: u64,
     /// Steps that found their photo prefetched or parked.
     pub prefetch_hits: u64,
     /// Prefetched views dropped without ever being shown.
@@ -227,6 +260,9 @@ struct Entry {
     unused: bool,
     /// Its Fit tiles are resident (see [`DevelopView::warm_fit`]).
     warm: bool,
+    /// When it stopped being visible, as a count of steps: larger is more
+    /// recent. `None` if it was never shown.
+    left: Option<u64>,
 }
 
 impl Entry {
@@ -239,6 +275,7 @@ impl Entry {
             failed: false,
             unused: false,
             warm: false,
+            left: None,
         }
     }
 
@@ -284,6 +321,8 @@ pub struct DevelopPool {
     neighbours: Vec<PhotoRequest>,
     viewport: (u32, u32),
     next_source: u64,
+    /// Counts views stepped away from, for [`Entry::left`].
+    steps_left: u64,
     last_step: Option<Instant>,
     hold_until: Option<Instant>,
     failure: Option<DevelopServiceError>,
@@ -303,6 +342,7 @@ impl DevelopPool {
             neighbours: Vec::new(),
             viewport: (0, 0),
             next_source: 1,
+            steps_left: 0,
             last_step: None,
             hold_until: None,
             failure: None,
@@ -429,8 +469,10 @@ impl DevelopPool {
     }
 
     /// Parks a photo that is no longer visible (dropped by the next
-    /// [`Self::set_neighbours`] unless it is a neighbour).
+    /// [`Self::set_neighbours`] unless it is a neighbour or recent).
     fn retire_visible(&mut self, mut previous: Entry) {
+        self.steps_left += 1;
+        previous.left = Some(self.steps_left);
         match &mut previous.view {
             Some(view) if !previous.failed => {
                 view.park();
@@ -500,15 +542,28 @@ impl DevelopPool {
     }
 
     /// Replaces the neighbours to keep or prefetch (nearest first) and
-    /// drops parked views that are no longer among them.
+    /// drops parked views that are no longer among them, except the
+    /// [`PoolConfig::recent`] photos shown last.
     pub fn set_neighbours(&mut self, mut neighbours: Vec<PhotoRequest>) {
         for visible in self.current.iter().chain(&self.companion) {
             neighbours.retain(|request| !visible.matches(request));
         }
         neighbours.truncate(self.config.neighbours);
+        let is_neighbour = |entry: &Entry| neighbours.iter().any(|request| entry.matches(request));
+        // Recent photos that are not neighbours, the most recent first.
+        let mut recent: Vec<u64> = self
+            .parked
+            .iter()
+            .filter(|entry| !is_neighbour(entry))
+            .filter_map(|entry| entry.left)
+            .collect();
+        recent.sort_unstable_by(|a, b| b.cmp(a));
+        recent.truncate(self.config.recent);
         let (kept, dropped): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.parked)
             .into_iter()
-            .partition(|entry| neighbours.iter().any(|request| entry.matches(request)));
+            .partition(|entry| {
+                is_neighbour(entry) || entry.left.is_some_and(|left| recent.contains(&left))
+            });
         self.parked = kept;
         for entry in dropped {
             self.evict(entry);
@@ -520,6 +575,64 @@ impl DevelopPool {
             }
         }
         self.neighbours = neighbours;
+        self.fit_recent(0);
+    }
+
+    /// Drops recent photos that are not neighbours, oldest first, until the
+    /// parked mosaics and `extra` bytes more fit
+    /// [`PoolConfig::mosaic_budget_bytes`]. The photo just left always
+    /// stays. Returns whether they fit.
+    /// If they cannot fit even without all of those, none is dropped; nor
+    /// is one whose mosaic another parked view still holds, as dropping it
+    /// frees nothing.
+    fn fit_recent(&mut self, extra: u64) -> bool {
+        let budget = self.config.mosaic_budget_bytes;
+        let without = |drop: &[usize]| {
+            mosaic_bytes(
+                self.parked
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| !drop.contains(index))
+                    .filter_map(|(_, entry)| entry.view.as_ref()),
+            ) + extra
+        };
+        if without(&[]) <= budget {
+            return true;
+        }
+        let just_left = self.steps_left;
+        let mut candidates: Vec<usize> = (0..self.parked.len())
+            .filter(|&index| {
+                let entry = &self.parked[index];
+                entry.left.is_some_and(|left| left != just_left)
+                    && !self.neighbours.iter().any(|request| entry.matches(request))
+            })
+            .collect();
+        candidates.sort_unstable_by_key(|&index| self.parked[index].left);
+        // The oldest first, until they fit.
+        let mut drop = Vec::new();
+        for index in candidates {
+            drop.push(index);
+            if without(&drop) <= budget {
+                break;
+            }
+        }
+        if without(&drop) > budget {
+            return false;
+        }
+        // Keep those whose going would not have helped, newest first.
+        for position in (0..drop.len()).rev() {
+            let mut fewer = drop.clone();
+            fewer.remove(position);
+            if without(&fewer) <= budget {
+                drop = fewer;
+            }
+        }
+        drop.sort_unstable_by(|a, b| b.cmp(a));
+        for index in drop {
+            let entry = self.parked.remove(index);
+            self.evict(entry);
+        }
+        true
     }
 
     fn evict(&mut self, entry: Entry) {
@@ -665,17 +778,42 @@ impl DevelopPool {
             + self.retiring.len()
     }
 
+    /// A decoded RAW of `path` that `edits` can develop, held by a live
+    /// view, and the variant it was decoded for.
+    fn decoded(
+        &self,
+        path: &Path,
+        edits: &EditParameters,
+    ) -> Option<(Arc<raw_loader::MosaicSource>, SourceVariant)> {
+        self.current
+            .iter()
+            .chain(&self.companion)
+            .chain(&self.parked)
+            .filter(|entry| entry.path == path && !entry.failed)
+            .filter_map(|entry| entry.view.as_ref())
+            .filter(|view| view.develops(edits))
+            .find_map(|view| Some((view.mosaic()?, view.variant())))
+    }
+
+    /// Opens a view of `request`, sharing the decoded RAW of another view
+    /// of the same file when there is one.
     fn open(&mut self, request: &PhotoRequest) -> Result<DevelopView, DevelopServiceError> {
         let source = SourceId(self.next_source);
         self.next_source += 1;
-        let mut view = DevelopView::open(
+        let decoded = self.decoded(&request.path, &request.edits);
+        let reads = decoded.is_none();
+        let mut view = DevelopView::open_decoded(
             request.path.clone(),
             source,
             Arc::clone(&self.compositor),
             self.config.develop,
             self.config.gpu_cache_bytes,
             request.edits,
+            decoded,
         )?;
+        if reads {
+            self.stats.raw_reads += 1;
+        }
         view.set_viewport(self.viewport.0, self.viewport.1);
         Ok(view)
     }
@@ -836,22 +974,21 @@ impl DevelopPool {
     }
 
     fn start_prefetch(&mut self, request: PhotoRequest) {
-        let retained: u64 = self
-            .parked
-            .iter()
-            .filter_map(|entry| entry.view.as_ref())
-            .map(|view| view.resident_bytes().0)
-            .sum();
-        // The next mosaic is assumed to be as large as the largest known.
-        let estimate = self
-            .current()
-            .into_iter()
-            .chain(self.companion())
-            .chain(self.parked.iter().filter_map(|entry| entry.view.as_ref()))
-            .map(|view| view.resident_bytes().0)
-            .max()
-            .unwrap_or(0);
-        if retained + estimate > self.config.mosaic_budget_bytes {
+        // The next mosaic is assumed to be as large as the largest known,
+        // unless it shares one already decoded.
+        let estimate = if self.decoded(&request.path, &request.edits).is_some() {
+            0
+        } else {
+            self.current()
+                .into_iter()
+                .chain(self.companion())
+                .chain(self.parked.iter().filter_map(|entry| entry.view.as_ref()))
+                .map(|view| view.resident_bytes().0)
+                .max()
+                .unwrap_or(0)
+        };
+        // Recent photos make room for a neighbour, except the one just left.
+        if !self.fit_recent(estimate) {
             return;
         }
         // A view that cannot even start is not the visible photo's
@@ -872,17 +1009,13 @@ impl DevelopPool {
             .chain(self.companion())
             .chain(self.parked.iter().filter_map(|entry| entry.view.as_ref()))
             .chain(&self.retiring);
-        let (mut mosaic_bytes, mut gpu_bytes) = (0, 0);
-        for view in views {
-            let (mosaic, gpu) = view.resident_bytes();
-            mosaic_bytes += mosaic;
-            gpu_bytes += gpu;
-        }
+        let views: Vec<&DevelopView> = views.collect();
+        let gpu_bytes = views.iter().map(|view| view.resident_bytes().1).sum();
         PoolStats {
             parked: self.parked.len(),
+            mosaic_bytes: mosaic_bytes(views.into_iter()),
             decoding: self.running(),
             retiring: self.retiring.len(),
-            mosaic_bytes,
             gpu_bytes,
             companion: self.companion.is_some(),
             ..self.stats

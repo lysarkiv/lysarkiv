@@ -538,7 +538,33 @@ impl DevelopView {
         gpu_cache_bytes: u64,
         edits: EditParameters,
     ) -> Result<Self, DevelopServiceError> {
-        let variant = SourceVariant::of(&edits);
+        Self::open_decoded(
+            path,
+            source,
+            compositor,
+            config,
+            gpu_cache_bytes,
+            edits,
+            None,
+        )
+    }
+
+    /// As [`Self::open`], reusing `decoded`, the RAW of the same file that
+    /// another view decoded under its variant, when given: the file is not
+    /// read again (#526). `edits` must be ones that variant develops.
+    pub fn open_decoded(
+        path: PathBuf,
+        source: SourceId,
+        compositor: Arc<TiledCompositor>,
+        config: DevelopConfig,
+        gpu_cache_bytes: u64,
+        edits: EditParameters,
+        decoded: Option<(Arc<raw_loader::MosaicSource>, SourceVariant)>,
+    ) -> Result<Self, DevelopServiceError> {
+        let (decoded, variant) = match decoded {
+            Some((source, variant)) => (Some(source), variant),
+            None => (None, SourceVariant::of(&edits)),
+        };
         let service = DevelopService::start_variant(
             path,
             source,
@@ -546,6 +572,7 @@ impl DevelopView {
             edits.white_balance,
             Arc::clone(&compositor),
             config,
+            decoded,
         )?;
         Ok(Self {
             film_scope: FilmScope {
@@ -675,10 +702,14 @@ impl DevelopView {
     /// Steps away from this view without closing it: keeps the decoded
     /// source, the binned planes and the tiles the Fit view needs, drops
     /// every other tile, stage output and the CPU tile cache, and stops
-    /// requesting tiles. A parked neighbour costs its mosaic, its draft
-    /// and at most its Fit tiles.
+    /// requesting tiles. Its last film output stays only while the film
+    /// cache's cap has room for it (#526). A parked neighbour costs its
+    /// mosaic, its draft and at most its Fit tiles.
     pub fn park(&mut self) {
-        self.compositor.clear_film_cache(self.film_scope.id);
+        // The last film output stays while the film cache has room for it,
+        // so stepping back with the same edits does not run the film again
+        // (#526).
+        self.compositor.park_film(self.film_scope.id);
         self.service.park();
         let keep: HashSet<SourceKey> = self.fit_tiles().unwrap_or_default().into_iter().collect();
         self.gpu.retain(|key| match key {
@@ -747,6 +778,7 @@ impl DevelopView {
     /// source develops ([`Self::develops`]). Timings restart here.
     pub fn activate(&mut self, edits: EditParameters) {
         debug_assert!(self.develops(&edits));
+        let film_changed = film_reads_change(&self.edits, &edits);
         self.detail_preview = SpatialPreview::Off;
         self.params = self.stage_params(edits);
         self.edits = edits;
@@ -759,7 +791,13 @@ impl DevelopView {
         self.white_balance_changed = None;
         self.edits_changed = None;
         self.shown_film_draft = false;
-        self.invalidate_film();
+        if film_changed {
+            self.invalidate_film();
+        } else {
+            // Its last film output, kept by [`Self::park`], still matches.
+            self.compositor.unpark_film(self.film_scope.id);
+            self.film_base_attempted = false;
+        }
         if let Some(view) = &mut self.view {
             view.set_viewport(self.viewport);
             view.fit();

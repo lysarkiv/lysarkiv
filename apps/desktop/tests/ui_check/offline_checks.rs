@@ -197,6 +197,38 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
     assert_eq!(report["sheet"]["open"], true, "{report}");
     ui.snapshot("offline-1-sheet");
 
+    // A click is not lost when the sheet shows news while the button is
+    // down: here the volume is renamed between the press and the release.
+    let widget = widgets::find(&app, "offline_previews.0.policy.viewed").expect("As viewed");
+    let mut gesture = widgets::click(widget.point(0.5, 0.5), PointerEventButton::Left);
+    let release = gesture.pop_back().expect("the release").1;
+    for (_, event) in gesture {
+        ui.dispatch(event);
+    }
+    let mut volumes = as_share(&library, volume, VolumeState::Online);
+    for status in &mut volumes {
+        if status.volume.id == volume {
+            status.volume.label = Some("Studio NAS 2".to_owned());
+        }
+    }
+    library
+        .borrow_mut()
+        .inject_volume_events(vec![VolumeEvent::Volumes {
+            volumes,
+            came_online: Vec::new(),
+            went_offline: Vec::new(),
+        }]);
+    wait_until(&mut ui, &library, "the new name in the sheet", |_| {
+        sheet
+            .get_volumes()
+            .row_data(0)
+            .is_some_and(|row| row.name == "Studio NAS 2")
+    });
+    ui.dispatch(release);
+    ui.render();
+    let row = sheet.get_volumes().row_data(0).expect("the share");
+    assert_eq!(row.policy, "viewed", "the click lands on a refreshed sheet");
+
     // On a 13" MacBook the sheet, its rules open, fits the window.
     sheet.set_expanded(i32::try_from(volume.value()).expect("id"));
     ui.app

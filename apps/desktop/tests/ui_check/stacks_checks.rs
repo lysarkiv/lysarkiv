@@ -461,3 +461,107 @@ fn stacks_collect_exact_versions_delete_mixed_and_advance_past() {
     drop((editor, library, ui, app, catalog));
     std::fs::remove_dir_all(&workspace).expect("cleanup");
 }
+
+/// Two versions of one photo side by side in an open stack (#526): in
+/// Develop, the other version is prefetched as a neighbour under its own
+/// version and edits, sharing the open version's RAW, so stepping between
+/// the two shows each at once and never reads the file again. The pool
+/// needs a GPU adapter; the check passes without one.
+#[test]
+fn develop_prefetches_the_other_version_of_an_open_stack() {
+    let Some(compositor) = headless_compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-stacks-prefetch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let catalog_path = workspace.join("catalog.sqlite3");
+    let mut ui = Harness::start(&catalog_path);
+    ui.editor.develop.start_on(compositor);
+    let library = test_library(
+        &ui,
+        library::LibraryPaths {
+            catalog: catalog_path.clone(),
+            cache_dir: workspace.join("cache"),
+        },
+    );
+    library.borrow_mut().set_caps_lock_probe(|| false);
+    browse::install_callbacks(&ui.app, &library, &ui.editor);
+    library
+        .borrow_mut()
+        .open_folder(&three_fixtures())
+        .expect("open");
+    browse::show_grid(&ui.app, &library);
+    wait_for_grid(&mut ui, &library, 3);
+    let photo = grid_ids(&library).remove(0);
+    library.borrow_mut().select_id(&photo);
+    let catalog = Library::open(&catalog_path).expect("catalog");
+    let editor = Rc::clone(&ui.editor);
+    let run = |command, params| editor.commands.execute(command, &params).expect(command);
+    run("library.versions.new", json!({"name": "Warm"}));
+    run("view.grid", json!({}));
+    let ids: Vec<VersionId> = catalog
+        .versions(&photo)
+        .expect("versions")
+        .into_iter()
+        .map(|version| version.id)
+        .collect();
+    run("library.stack.toggle", json!({}));
+    assert_eq!(stacks(&library)["cells"], 4);
+    let open = |ui: &Harness| {
+        ui.editor
+            .edits
+            .borrow()
+            .version()
+            .map(|version| version.id.clone())
+    };
+    let pool = |ui: &Harness| ui.editor.develop.render_report().pool.expect("pool");
+
+    // Develop keeps nothing in flight for one second.
+    let quiet = |ui: &Harness, stage: &str| {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let mut since = Instant::now();
+        while since.elapsed() < Duration::from_secs(1) {
+            assert!(Instant::now() < deadline, "{stage}: {:?}", pool(ui));
+            ui.editor.develop.pump();
+            slint::platform::update_timers_and_animations();
+            if pool(ui).decoding > 0 {
+                since = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+
+    // From the next photo, Left steps to Warm, the current version. Its
+    // neighbours in the direction of travel are the Original's cell, then
+    // the photo just left.
+    run("library.select", json!({"index": 2}));
+    ui.key('d');
+    pump_develop(&ui, "open the next photo");
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+    pump_develop(&ui, "step to Warm");
+    quiet(&ui, "prefetch");
+    let before = pool(&ui);
+
+    // The Original shows from its prefetched view, and Warm again from its
+    // parked one, without reading the file.
+    ui.press_key(Key::LeftArrow);
+    assert_eq!(open(&ui), Some(ids[0].clone()));
+    pump_develop(&ui, "step to the Original");
+    let stats = pool(&ui);
+    assert_eq!(stats.prefetch_hits, before.prefetch_hits + 1, "{stats:?}");
+    ui.press_key(Key::RightArrow);
+    assert_eq!(open(&ui), Some(ids[1].clone()));
+    pump_develop(&ui, "back to Warm");
+    quiet(&ui, "settle");
+    let stats = pool(&ui);
+    assert_eq!(stats.prefetch_hits, before.prefetch_hits + 2, "{stats:?}");
+    assert_eq!(stats.raw_reads, before.raw_reads, "{stats:?}");
+    ui.editor.develop.shutdown();
+    library.borrow_mut().shutdown();
+    drop((editor, library, ui, catalog));
+    let _ = std::fs::remove_dir_all(&workspace);
+}

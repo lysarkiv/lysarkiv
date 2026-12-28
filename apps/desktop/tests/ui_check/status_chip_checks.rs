@@ -157,8 +157,9 @@ fn the_chip_reads_developing_while_loading_and_is_hidden_once_shown() {
         "no widget on the photo shows the frame identity or the summary"
     );
 
-    // Another photo, then the edited one again: "Decoding RAW", then
-    // "Developing" alone (never with the summary), then no chip.
+    // Another photo, then the edited one again: it shows from its parked
+    // view without reading the RAW again (#526), so the chip shows at most
+    // "Developing" alone (never with the summary), then nothing.
     let other = source.with_file_name("canon-eos-5d-iso400.cr2");
     ui.editor
         .open_photo(&other, develop::Surroundings::default());
@@ -173,11 +174,14 @@ fn the_chip_reads_developing_while_loading_and_is_hidden_once_shown() {
             .starts_with("Exposure +1")
     );
     let (_, seen) = settle(&ui, "reopen");
-    assert_eq!(seen.first().map(String::as_str), Some("Decoding RAW"));
+    assert!(
+        !seen.iter().any(|label| label == "Decoding RAW"),
+        "{seen:?}"
+    );
     assert_eq!(seen.last().map(String::as_str), Some(""), "{seen:?}");
     assert!(
         seen.iter()
-            .all(|label| ["Decoding RAW", develop::DEVELOPING, ""].contains(&label.as_str())),
+            .all(|label| [develop::DEVELOPING, ""].contains(&label.as_str())),
         "only the loading states: {seen:?}"
     );
 

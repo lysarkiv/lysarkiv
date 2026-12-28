@@ -905,12 +905,36 @@ impl TiledCompositor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Keeps only one view's last output for a view stepped away from
+    /// (#526), under the film cache cap, and stops its film job.
+    pub fn park_film(&self, scope: u64) {
+        self.film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .park(scope);
+        self.cancel_film_job(scope);
+    }
+
+    /// For a parked view shown again under the same film edits: its kept
+    /// output, if the cache still has it, is its last output again, outside
+    /// the cap (see [`Self::park_film`]).
+    pub fn unpark_film(&self, scope: u64) {
+        self.film_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unpark(scope);
+    }
+
     /// Drops the outputs of one view without disturbing other panes.
     pub fn clear_film_cache(&self, scope: u64) {
         self.film_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .invalidate(scope, None);
+        self.cancel_film_job(scope);
+    }
+
+    fn cancel_film_job(&self, scope: u64) {
         if let Some(job) = self
             .film_job
             .lock()

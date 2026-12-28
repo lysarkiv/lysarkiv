@@ -545,7 +545,7 @@ impl LibraryController {
                 collection: rules.in_collection,
             });
         }
-        self.offline_view.sheet_rows.set_vec(rows);
+        update_rows(&self.offline_view.sheet_rows, rows);
         let unlimited = budget == catalog_sqlite::UNLIMITED_PREVIEW_BUDGET;
         state.set_budget_unlimited(unlimited);
         state.set_budget_gb(if unlimited {
@@ -675,6 +675,44 @@ fn notice(volume: &Volume) -> (String, bool) {
             ),
             false,
         )
+    }
+}
+
+/// Shows `rows` in the sheet, changing the rows it already has where it
+/// can. Replacing them all builds the buttons again, and a click that is
+/// under way (the button pressed, not yet let go) is then lost. The sheet
+/// is shown again on most changes in the archive, such as a volume
+/// connecting.
+fn update_rows(model: &VecModel<OfflineVolumeRow>, rows: Vec<OfflineVolumeRow>) {
+    let same_volumes = model.row_count() == rows.len()
+        && model
+            .iter()
+            .zip(&rows)
+            .all(|(old, new)| old.volume == new.volume);
+    if !same_volumes {
+        model.set_vec(rows);
+        return;
+    }
+    for (index, mut row) in rows.into_iter().enumerate() {
+        let Some(old) = model.row_data(index) else {
+            continue;
+        };
+        if let Some(choices) = old
+            .choices
+            .as_any()
+            .downcast_ref::<VecModel<OfflineChoice>>()
+            && choices.row_count() == row.choices.row_count()
+        {
+            for (at, choice) in row.choices.iter().enumerate() {
+                if choices.row_data(at).as_ref() != Some(&choice) {
+                    choices.set_row_data(at, choice);
+                }
+            }
+            row.choices = old.choices.clone();
+        }
+        if old != row {
+            model.set_row_data(index, row);
+        }
     }
 }
 

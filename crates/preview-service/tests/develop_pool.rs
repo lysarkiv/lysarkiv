@@ -135,6 +135,220 @@ fn prefetched_neighbour_is_promoted_with_its_draft_and_no_new_decode() {
     pool.shutdown();
 }
 
+/// One version of a photo: its own id and edits (#526).
+fn version(index: usize, id: &str, stops: f32) -> PhotoRequest {
+    let edits =
+        EditParameters::with_process(ProcessVersion::LATEST, ExposureEv::new(stops).unwrap());
+    PhotoRequest::new(fixture(PHOTOS[index]), edits).with_version(Some(id))
+}
+
+/// Switching back to the photo just left reuses its decoded RAW, even
+/// when the two are not next to each other in the filmstrip (#526).
+#[test]
+fn switching_back_to_the_photo_just_left_reads_no_raw_again() {
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut now = Instant::now();
+    for round in 0..3 {
+        for index in [2, 0] {
+            now += Duration::from_secs(5);
+            let shown = pool.show(request(index), Vec::new(), now);
+            pump_until(&mut pool, has_draft);
+            eprintln!(
+                "round {round}, photo {index}: {shown:?}, {:?}",
+                pool.stats()
+            );
+            if round > 0 {
+                assert_eq!(shown, Shown::Prefetched { draft: true }, "{index}");
+            }
+        }
+    }
+    let stats = pool.stats();
+    assert_eq!(stats.raw_reads, 2, "{stats:?}");
+    assert_eq!(stats.prefetch_wasted, 0, "{stats:?}");
+    pool.shutdown();
+}
+
+/// Two versions of one file read the RAW once: switching between them
+/// only renders the other edits (#526). The other version is first the
+/// visible one's neighbour (two cells of an open stack), then not (picked
+/// from the versions list).
+#[test]
+fn versions_of_one_file_share_one_raw_read() {
+    for neighbours in [true, false] {
+        let Some(mut pool) = pool(PoolConfig::default()) else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let [first, second] = [version(2, "v1", 0.0), version(2, "v2", 1.0)];
+        let around = |other: &PhotoRequest| {
+            if neighbours {
+                vec![other.clone()]
+            } else {
+                Vec::new()
+            }
+        };
+        let mut now = Instant::now();
+        pool.show(first.clone(), around(&second), now);
+        pump_until(&mut pool, has_draft);
+        for round in 0..3 {
+            for (shown, other) in [(&second, &first), (&first, &second)] {
+                now += Duration::from_secs(5);
+                let result = pool.show(shown.clone(), around(other), now);
+                pump_until(&mut pool, has_draft);
+                let stats = pool.stats();
+                eprintln!("neighbours {neighbours}, round {round}: {result:?}, {stats:?}");
+                assert_eq!(stats.raw_reads, 1, "{stats:?}");
+            }
+        }
+        pool.shutdown();
+    }
+}
+
+/// Pumps until no decode has run for a while: prefetch has done all the
+/// budget allows.
+fn pump_quiet(pool: &mut DevelopPool) {
+    let deadline = Instant::now() + DEADLINE;
+    let mut since = Instant::now();
+    while since.elapsed() < Duration::from_millis(300) {
+        assert!(Instant::now() < deadline, "timed out: {:?}", pool.stats());
+        let pumped = pool.pump(Instant::now());
+        assert!(pumped.failed.is_none(), "{:?}", pumped.failed);
+        if pool.stats().decoding > 0 {
+            since = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Recent photos make room for the next photo's prefetch (#526): with
+/// mosaics so large that only about two and a half fit the budget,
+/// stepping forward still prefetches the next photo at every step, and
+/// shows it at once.
+#[test]
+fn recent_photos_make_room_for_the_next_prefetch() {
+    let Some(compositor) = compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    // Five files with the same mosaic: copies of one RAW.
+    let dir = std::env::temp_dir().join(format!("pwl526-pool-steps-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).expect("folder");
+    let photos: Vec<PathBuf> = (0..5)
+        .map(|index| {
+            let path = dir.join(format!("photo-{index}.pef"));
+            std::fs::copy(fixture(PHOTOS[0]), &path).expect("copy");
+            path
+        })
+        .collect();
+    let at = |index: usize| PhotoRequest::new(photos[index].clone(), edits(ProcessVersion::LATEST));
+
+    let mut measure = DevelopPool::new(Arc::clone(&compositor), PoolConfig::default());
+    measure.set_viewport(VIEWPORT.0, VIEWPORT.1);
+    measure.show(at(0), Vec::new(), Instant::now());
+    pump_until(&mut measure, has_draft);
+    let mosaic = measure.stats().mosaic_bytes;
+    measure.shutdown();
+
+    let mut pool = DevelopPool::new(
+        compositor,
+        PoolConfig {
+            mosaic_budget_bytes: mosaic * 5 / 2,
+            ..PoolConfig::default()
+        },
+    );
+    pool.set_viewport(VIEWPORT.0, VIEWPORT.1);
+    let mut now = Instant::now();
+    for index in 0..4_usize {
+        now += Duration::from_secs(5);
+        let neighbours = [Some(index + 1), index.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .map(at)
+            .collect();
+        let shown = pool.show(at(index), neighbours, now);
+        if index > 0 {
+            assert_eq!(shown, Shown::Prefetched { draft: true }, "{index}");
+        }
+        pump_until(&mut pool, has_draft);
+        pump_quiet(&mut pool);
+        let process = ProcessVersion::LATEST;
+        assert!(
+            pool.is_prefetched(&photos[index + 1], &edits(process)),
+            "photo {} after {index}: {:?}",
+            index + 1,
+            pool.stats()
+        );
+        assert!(
+            pool.stats().mosaic_bytes <= mosaic * 7 / 2,
+            "{:?}",
+            pool.stats()
+        );
+    }
+    pool.shutdown();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A recent photo is not dropped for a prefetch that would not fit even
+/// without it (#526): with a large photo open, the photo before the one
+/// just left stays, and going back to it reads no RAW.
+#[test]
+fn a_recent_photo_stays_when_dropping_it_would_not_make_room() {
+    let Some(compositor) = compositor() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut sizes = Vec::new();
+    let mut measure = DevelopPool::new(Arc::clone(&compositor), PoolConfig::default());
+    measure.set_viewport(VIEWPORT.0, VIEWPORT.1);
+    let mut now = Instant::now();
+    for index in [0, 1, 2] {
+        now += Duration::from_secs(5);
+        measure.show(request(index), Vec::new(), now);
+        pump_until(&mut measure, has_draft);
+        sizes.push(measure.current().expect("open").resident_bytes().0);
+    }
+    measure.shutdown();
+    let (older, just_left, large) = (sizes[0], sizes[1], sizes[2]);
+    // The two recent photos fit; the large photo's estimate does not fit
+    // beside even the photo just left alone.
+    let budget = older + just_left + large / 2;
+    assert!(just_left + large > budget && older < large / 2);
+
+    let mut pool = DevelopPool::new(
+        compositor,
+        PoolConfig {
+            mosaic_budget_bytes: budget,
+            ..PoolConfig::default()
+        },
+    );
+    pool.set_viewport(VIEWPORT.0, VIEWPORT.1);
+    let next = PhotoRequest::new(
+        fixture("canon-eos-5d-iso400.cr2"),
+        edits(ProcessVersion::LATEST),
+    );
+    for index in [0, 1] {
+        now += Duration::from_secs(5);
+        pool.show(request(index), Vec::new(), now);
+        pump_until(&mut pool, has_draft);
+    }
+    now += Duration::from_secs(5);
+    pool.show(request(2), vec![next], now);
+    pump_until(&mut pool, has_draft);
+    pump_quiet(&mut pool);
+    let stats = pool.stats();
+    assert_eq!((stats.parked, stats.prefetch_opens), (2, 0), "{stats:?}");
+
+    now += Duration::from_secs(5);
+    let shown = pool.show(request(0), Vec::new(), now);
+    assert_eq!(shown, Shown::Prefetched { draft: true });
+    assert_eq!(pool.stats().raw_reads, 3, "{:?}", pool.stats());
+    pool.shutdown();
+}
+
 #[test]
 fn a_view_under_another_process_version_is_never_reused() {
     let Some(mut pool) = pool(PoolConfig::default()) else {

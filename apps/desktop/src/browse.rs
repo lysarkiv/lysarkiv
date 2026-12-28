@@ -931,11 +931,18 @@ pub(crate) fn surroundings(
         .take(PoolConfig::default().neighbours)
         .filter(|entry| !entry.offline)
         .filter_map(|entry| {
-            let (version, edits) = editor.stored_look(&entry.id)?;
-            Some(
-                PhotoRequest::new(entry.path.clone(), edits)
-                    .with_version(Some(version.id.as_str())),
-            )
+            // A cell of an open stack is that exact version, not the
+            // photo's current one: with the current one, the other version
+            // of the photo on screen looks like the visible photo, and the
+            // pool drops it (#526).
+            let (version, edits) = match &entry.version {
+                Some(version) => (version.clone(), editor.version_edits(version).ok()?),
+                None => {
+                    let (version, edits) = editor.stored_look(&entry.id)?;
+                    (version.id, edits)
+                }
+            };
+            Some(PhotoRequest::new(entry.path.clone(), edits).with_version(Some(version.as_str())))
         })
         .collect();
     Surroundings {
