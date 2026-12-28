@@ -340,7 +340,12 @@ fn the_loupe_reads_an_edited_photo_without_its_edits_after_a_pause() {
         assert!(ui.editor.develop.edits_missing());
         assert!(held);
         assert_eq!(stats.raw_reads, 0, "{stats:?}");
+        assert!(ui.editor.develop.wants_developed_tile());
     }
+    // A developed tile is taken only while the pause runs: once it is
+    // over the read is due, and a late tile does not stop it.
+    std::thread::sleep(LOUPE_EDITS_PAUSE);
+    assert!(!ui.editor.develop.wants_developed_tile());
     // After the pause it is read, without a zoom, and its saved preview
     // is made from that read.
     wait(&ui, &library, "the read after the pause", &|| {
@@ -425,9 +430,9 @@ fn the_loupe_reads_an_edited_photo_without_its_edits_after_a_pause() {
     assert!(lysarkiv::loupe::active(&ui.app));
 
     // The third photo is edited in the Library, and opened before its
-    // developed tile is done. Develop is not pumped, so the pause cannot
-    // start a read: the tile arrives during it, shows the edits, and the
-    // Loupe waits for a zoom again.
+    // developed tile is done. Develop is not pumped and the pause is made
+    // long enough for the tile, so no read starts: the tile arrives during
+    // the pause, shows the edits, and the Loupe waits for a zoom again.
     ui.key('g');
     let mut edit = develop_settings::Adjustments::default();
     edit.light.exposure_ev = 1.0;
@@ -441,6 +446,9 @@ fn the_loupe_reads_an_edited_photo_without_its_edits_after_a_pause() {
     let (reads, opens) = (pool(&ui).raw_reads, pool(&ui).visible_opens);
     ui.key('e');
     assert!(lysarkiv::loupe::active(&ui.app));
+    ui.editor
+        .develop
+        .hold_read_until(Instant::now() + Duration::from_secs(300));
     if ui.editor.develop.standin_source() != "developed thumbnail" {
         assert!(ui.editor.develop.edits_missing());
         let deadline = Instant::now() + Duration::from_secs(300);

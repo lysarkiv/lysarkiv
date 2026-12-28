@@ -1290,6 +1290,14 @@ impl DevelopController {
         }
     }
 
+    /// Keeps the open photo's RAW read held until at least `until`, as a
+    /// longer pause would (checks: a tile that takes longer than the pause).
+    pub fn hold_read_until(&self, until: Instant) {
+        if let Some(pool) = self.pool.borrow_mut().as_mut() {
+            pool.delay_visible(until);
+        }
+    }
+
     /// Whether the open photo's RAW read waits on a hold (#526).
     pub fn read_held(&self) -> bool {
         self.pool
@@ -2169,11 +2177,7 @@ impl DevelopController {
             && self.edits_missing.get()
             && !self.read_released.get()
             && !self.presented.get()
-            && self
-                .pool
-                .borrow()
-                .as_ref()
-                .is_some_and(DevelopPool::current_waiting)
+            && self.read_held()
     }
 
     /// Shows the open photo's developed Library tile, done during the
