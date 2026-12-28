@@ -118,14 +118,34 @@ class Client:
 MARKER = ".readme-shots-work"
 
 
+def same(a, b):
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def inside(path, folder):
-    return path == folder or folder in path.parents
+    """True if PATH is FOLDER or inside it. Compares folders by identity,
+    not by name, since APFS usually ignores case and resolve() keeps the
+    case typed. Parts of PATH that don't exist yet can't match, so their
+    nearest existing parent decides. A FOLDER that doesn't exist yet is
+    compared by name, ignoring case."""
+    path, folder = Path(path).resolve(), Path(folder).resolve()
+    steps = (path, *path.parents)
+    if folder.exists():
+        return any(same(step, folder) for step in steps)
+    return any(str(step).casefold() == str(folder).casefold() for step in steps)
 
 
 def check_work(work, photos, out):
     """Returns why WORK, PHOTOS (None with --existing) and OUT can't be
     used, or None. A fresh run deletes WORK, so it must be missing, empty
-    or marked as made by this script."""
+    or marked as made by this script. Paths are resolved first, so `..`
+    and symlinks can't hide one folder inside another."""
+    work = Path(work).resolve()
+    out = None if out is None else Path(out).resolve()
+    photos = None if photos is None else Path(photos).resolve()
     if out is not None and inside(out, work):
         return f"{out} is inside the work folder {work}"
     if photos is None:
