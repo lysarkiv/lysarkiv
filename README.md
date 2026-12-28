@@ -8,7 +8,7 @@ with [Slint](https://slint.dev) and [wgpu](https://wgpu.rs).
 > archive and develop formats can still change. The project code is
 > licensed under [GPL-3.0-or-later](LICENSE).
 
-![The grid: RAW thumbnails with flags, star ratings and colour labels](docs/img/library.jpg)
+![The grid: RAW thumbnails with flags, star ratings and colour labels](docs/img/grid.jpg)
 
 Open a folder of RAW files and the grid shows the first thumbnails within a
 fraction of a second, from the files' embedded previews. Cull from the keyboard, look at photos large in
@@ -29,9 +29,9 @@ to Trash (or a holding folder on a share), or confirm permanent deletion.
   an update never silently changes an edited photo.
 - **Local.** No account, no cloud, no telemetry.
 
-| Loupe with Info | Develop |
+| Develop | Film |
 |---|---|
-| ![The Loupe: one photo large with its read-only metadata beside it](docs/img/loupe-info.jpg) | ![Develop: the photo with the histogram and the develop panel](docs/img/develop.jpg) |
+| ![Develop: an edited photo with the histogram and the develop panel](docs/img/develop.jpg) | ![Film: a photo with a Kodak Portra 400 look printed on paper, and the Film panel](docs/img/film.jpg) |
 
 ## Why this exists
 

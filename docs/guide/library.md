@@ -2,7 +2,7 @@
 
 ## Grid
 
-![The grid](../img/library.jpg)
+![The grid](../img/grid.jpg)
 
 Lysarkiv indexes the folder in the background and shows a thumbnail
 grid as thumbnails arrive: first the RAW files' embedded previews, for

@@ -248,17 +248,65 @@ the page it would open (`ui.inspect`'s `help.last_opened`) instead of
 opening a browser; `ui.inspect`'s `problem` is the problem banner's
 message, or null.
 
-The README's screenshots in [`docs/img`](img) were taken this way, on
-copies of the author's own photos in a folder named `Photos/City walks`,
-at 1000 × 560 (Library) and 1280 × 800 (Loupe and Develop) logical
-pixels, and saved as JPEGs at half the Retina resolution. The status
-chip at the top left of the Loupe and Develop viewports, which then also
-showed the frame's identity, has no switch, so for these shots it was
-hidden with a local, uncommitted `visible: false;` on `StatusLine` in
-`crates/desktop-ui/ui/develop-viewport.slint`. It now shows only the edit
-summary, and nothing for an unedited photo (#314); the frame's image,
-revision and sequence are in the develop trace, the diagnostics overlay
-and `ui.inspect`'s `render.presented_frame`.
+The README's screenshots in [`docs/img`](img) were taken this way, by
+[`docs/tools/readme-shots/readme_shots.py`](tools/readme-shots/readme_shots.py).
+They show 12 sample RAFs from a Fujifilm XF10, which will be published as
+CC0 files in the `photos-1` release of `lysarkiv/sample-raws` (not public
+yet): `DSCF9887` (forest path), `DSCF9909` (dune grass), `DSCF9936`
+(jellyfish in seaweed), `DSCF9953` (backlit shells), `DSCF9957` (sun over
+wet ripples), `DSCF9970` (smooth sea), `DSCF0289` (mosaic door),
+`DSCF0299` (shuttered window), `DSCF0338` (scooter), `DSCF0347` (lane),
+`DSCF0352` (graffiti rock) and `DSCF0354` (cliffs and sea, the Film
+shot).
+
+| Image | Shows | Window (logical px) |
+|---|---|---|
+| `grid.jpg` | The grid with flags, stars and labels, `DSCF9953` selected | 1000 × 740 |
+| `develop.jpg` | `DSCF0289` in Develop | 1280 × 800 |
+| `film.jpg` | `DSCF0354` with Kodak Portra 400 on Portra Endura, Film panel open | 1280 × 800 |
+
+Each is saved as a JPEG at half the Retina resolution.
+[`samples.json`](tools/readme-shots/samples.json) holds each photo's flag,
+stars, colour label and develop settings, with a short note on the edit.
+The script needs Pillow, the demo build (`cargo build --locked --profile
+demo -p lysarkiv`, or one `cargo xtask control-demo` run), and
+`LYSARKIV_FILM_PACK` set to the film starter pack ZIP. Run it from the
+repository root:
+
+```sh
+# Fresh run: a new archive with samples.json's culling and edits.
+python3 docs/tools/readme-shots/readme_shots.py \
+  docs/tools/readme-shots/samples.json target/readme-shots \
+  --photos PATH/TO/sample-raws
+# Shots only, from an archive already in the work folder.
+python3 docs/tools/readme-shots/readme_shots.py \
+  docs/tools/readme-shots/samples.json target/readme-shots --existing
+```
+
+The app opens a window while it runs. It uses its own control channel,
+preferences, data folder and Trash folder, all inside the work folder,
+`/Users/Shared/lysarkiv-readme` unless `--work` says otherwise. A fresh
+run deletes the work folder first, but only one it made itself (marked
+with a `.readme-shots-work` file) or an empty one; it refuses any other
+folder, and photos or output inside the work folder. The default is a
+shared path because an archive stores each folder's path on its volume:
+an archive edited on another Mac, with the photos at the same path
+there, comes back and opens with every photo found, without **Find
+Missing Folder…**. `--pack TAR`
+writes the archive and photos to a tarball for that, and `--existing
+--culling` applies only samples.json's flags, stars and labels to such an
+archive. `--no-export` skips the 1600 px exports and the contact sheet of
+all 12 edited photos (made by `sheet.py`).
+
+The current shots come from an archive edited by hand on another Mac.
+samples.json's `source` names it (`Samples-edited.tar`) with its sha256,
+and its develop values are copied into samples.json. The shots were
+taken with `--existing --culling`.
+
+The status chip at the top left of the Loupe and Develop viewports shows
+only the edit summary, and nothing for an unedited photo (#314); the
+frame's image, revision and sequence are in the develop trace, the
+diagnostics overlay and `ui.inspect`'s `render.presented_frame`.
 
 ## Diagnostics
 
