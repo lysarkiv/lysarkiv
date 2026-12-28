@@ -58,7 +58,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -394,6 +394,9 @@ struct Background {
     gate: Arc<Gate>,
     stop: Arc<AtomicBool>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// Added folders not yet queued for their walk: the catalog may have
+    /// them already, so the synchroniser is not idle.
+    adding: AtomicUsize,
 }
 
 /// Called (from a background thread) after each event is queued, for
@@ -489,6 +492,7 @@ impl IndexService {
                 gate: Arc::new(Gate::default()),
                 stop: Arc::new(AtomicBool::new(false)),
                 threads: Mutex::new(Vec::new()),
+                adding: AtomicUsize::new(0),
             }),
         }
     }
@@ -665,9 +669,19 @@ impl IndexService {
     pub fn add_folder(&self, path: &Path) {
         let path = path.to_path_buf();
         let handle = self.sync_handle();
+        // Counted from now until its walk is queued, so nothing looks idle
+        // in between.
+        self.background.adding.fetch_add(1, Ordering::AcqRel);
         let thread = thread::Builder::new()
             .name("library-add-folder".to_owned())
             .spawn(move || {
+                struct Added<'a>(&'a AtomicUsize);
+                impl Drop for Added<'_> {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                let _added = Added(&handle.background.adding);
                 let SyncHandle { config, sender, .. } = &handle;
                 let (resolved, reach) = resolve(&path);
                 let filed = Library::open(&config.catalog_path).and_then(|mut library| {
@@ -788,6 +802,12 @@ impl IndexService {
         ImportHandle { stop_feed }
     }
 
+    /// Whether a folder `add_folder` was given is still being filed, before
+    /// its walk is queued.
+    pub fn adding(&self) -> bool {
+        self.background.adding.load(Ordering::Acquire) > 0
+    }
+
     /// Every volume with background work queued or running.
     pub fn syncing(&self) -> Vec<(VolumeId, VolumeSync)> {
         let queues = self.background.queues.lock().expect("sync queues");
@@ -818,13 +838,14 @@ impl IndexService {
     pub fn wait_synced(&self, timeout: Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         while std::time::Instant::now() < deadline {
-            let idle = self
-                .background
-                .queues
-                .lock()
-                .expect("sync queues")
-                .values()
-                .all(|queue| !queue.served);
+            let idle = !self.adding()
+                && self
+                    .background
+                    .queues
+                    .lock()
+                    .expect("sync queues")
+                    .values()
+                    .all(|queue| !queue.served);
             if idle {
                 return true;
             }

@@ -683,9 +683,17 @@ impl LibraryController {
                 return;
             }
         };
-        self.details_read += photos.len();
+        self.details_read += rows.len();
         for photo in photos {
             if let Some(&row) = self.row_of.get(&photo.id) {
+                self.rows[row].set_details(photo);
+            }
+        }
+        // Those the catalog no longer has keep what their rows know, rather
+        // than being asked for again at every update.
+        for &row in rows {
+            if !self.rows[row].has_details() {
+                let photo = self.rows[row].photo(None);
                 self.rows[row].set_details(photo);
             }
         }

@@ -1276,6 +1276,10 @@ impl LibraryController {
             .as_ref()
             .is_some_and(library_index::IndexService::background_paused);
         if let Some(index) = &self.index {
+            // An added folder being filed, its walk not queued yet.
+            if index.adding() {
+                scans.push(json!({ "state": "adding", "foreground": false }));
+            }
             for (volume, sync) in index.syncing() {
                 if let Some(folder) = sync.running {
                     scans.push(json!({
