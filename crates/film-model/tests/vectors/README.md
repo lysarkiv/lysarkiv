@@ -4,7 +4,7 @@
 Derived from spektrafilm by Andrea Volpato
 <https://github.com/andreavolpato/spektrafilm>
 Licensed CC BY-SA 4.0 (`SPEKTRAFILM_LICENSE.txt`, unchanged).
-Modified by the photo-workflow-lab contributors: these files are outputs of
+Modified by the Lysarkiv contributors: these files are outputs of
 Python spektrafilm (commit `28bf883`) run on spektrafilm's profiles,
 presets and Arctic spectral table, written by `tools/oracle.py`. No
 profile, table or photo is stored here.
