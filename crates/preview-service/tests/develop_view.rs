@@ -3453,6 +3453,7 @@ impl viewport_renderer::film::FilmRenderer for CountingFilm {
 /// again.
 #[test]
 fn a_parked_view_shows_its_film_again_without_running_it() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     use viewport_renderer::film::install_film_renderer;
     let _turn = film_turn();
     let Some(compositor) = compositor() else {

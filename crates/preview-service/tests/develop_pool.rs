@@ -152,6 +152,7 @@ fn version(index: usize, id: &str, stops: f32) -> PhotoRequest {
 /// when the two are not next to each other in the filmstrip (#526).
 #[test]
 fn switching_back_to_the_photo_just_left_reads_no_raw_again() {
+    require_raw_fixtures!([PHOTOS[0], PHOTOS[2]]);
     let Some(mut pool) = pool(PoolConfig::default()) else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -183,6 +184,7 @@ fn switching_back_to_the_photo_just_left_reads_no_raw_again() {
 /// from the versions list).
 #[test]
 fn versions_of_one_file_share_one_raw_read() {
+    require_raw_fixtures!([PHOTOS[2]]);
     for neighbours in [true, false] {
         let Some(mut pool) = pool(PoolConfig::default()) else {
             eprintln!("no GPU adapter; skipping");
@@ -235,6 +237,7 @@ fn pump_quiet(pool: &mut DevelopPool) {
 /// shows it at once.
 #[test]
 fn recent_photos_make_room_for_the_next_prefetch() {
+    require_raw_fixtures!([PHOTOS[0]]);
     let Some(compositor) = compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -303,6 +306,8 @@ fn recent_photos_make_room_for_the_next_prefetch() {
 /// just left stays, and going back to it reads no RAW.
 #[test]
 fn a_recent_photo_stays_when_dropping_it_would_not_make_room() {
+    const NEXT: &str = "canon-eos-5d-iso400.cr2";
+    require_raw_fixtures!(PHOTOS.into_iter().chain([NEXT]));
     let Some(compositor) = compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;
@@ -332,10 +337,7 @@ fn a_recent_photo_stays_when_dropping_it_would_not_make_room() {
         },
     );
     pool.set_viewport(VIEWPORT.0, VIEWPORT.1);
-    let next = PhotoRequest::new(
-        fixture("canon-eos-5d-iso400.cr2"),
-        edits(ProcessVersion::LATEST),
-    );
+    let next = PhotoRequest::new(fixture(NEXT), edits(ProcessVersion::LATEST));
     for index in [0, 1] {
         now += Duration::from_secs(5);
         pool.show(request(index), Vec::new(), now);

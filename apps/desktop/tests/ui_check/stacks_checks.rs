@@ -472,6 +472,7 @@ fn stacks_collect_exact_versions_delete_mixed_and_advance_past() {
 /// needs a GPU adapter; the check passes without one.
 #[test]
 fn develop_prefetches_the_other_version_of_an_open_stack() {
+    require_raw_fixtures!(@three);
     let Some(compositor) = headless_compositor() else {
         eprintln!("no GPU adapter; skipping");
         return;
