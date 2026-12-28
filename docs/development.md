@@ -358,71 +358,39 @@ crates/
 fixtures/
   raw/                   CC0 RAW fixtures (CRW, NEF, PEF, RAF) and provenance
 
-spikes/                  Disposable experiments (see below)
-
 xtask/                   `cargo xtask` automation: bundle-mac, bench, control-demo
 
 docs/                    User guide, product, architecture, and spike decisions
 ```
 
-Code under `spikes/` is exploratory and may be rewritten or deleted. Moving
-code into `crates/` is an explicit review decision, not an automatic cleanup
-step. See [Spike strategy](spike-strategy.md) and
-[CONTRIBUTING](../CONTRIBUTING.md).
+Promoting experimental code into `crates/` is an explicit review decision,
+not an automatic cleanup step. See [Spike strategy](spike-strategy.md).
 
 ## Spikes
 
 The technical viability phase ended in a **conditional go**; see the
 [viability checkpoint](viability-checkpoint.md) and the
-[spike strategy](spike-strategy.md) for what each spike proved. The
-earlier evidence remains independently runnable:
+[spike strategy](spike-strategy.md) for what each spike proved. The spike
+code has since been removed from the repository; those documents keep the
+findings as a record. In short:
 
-```sh
-cargo run --manifest-path spikes/slint-ui/Cargo.toml
-cargo run --manifest-path spikes/image-pipeline/Cargo.toml --locked -- \
-  spikes/image-pipeline/fixtures/generated-gradient.jpg
-cargo run --manifest-path spikes/raw-color/Cargo.toml --locked -- \
-  fixtures/raw/pentax-k10d-iso100.pef \
-  target/raw-color-evidence
-cargo run --release --manifest-path spikes/gpu-viewport/Cargo.toml --locked
-cargo run --release --manifest-path \
-  spikes/slint-wgpu-viewport/Cargo.toml --locked -- --self-check
-cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
-  --locked -- --self-check fixtures/raw target/catalog-preview 1000
-cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
-  --locked -- --browse target/catalog-preview
-cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
-  --locked -- --browse target/catalog-preview-live fixtures/raw
-cargo run --release --manifest-path spikes/catalog-preview/Cargo.toml \
-  --locked -- --native-check fixtures/raw target/catalog-preview-native-check
-```
-
-- The **Slint mock** uses generated fixtures and simulates its adjustments.
-- The **pipeline** spike proves deterministic basic transforms, progressive
+- The **Slint mock** used generated fixtures and simulated its adjustments.
+- The **pipeline** spike proved deterministic basic transforms, progressive
   previews and stale-result rejection.
-- The **RAW/color** spike uses one checksum-verified CC0 Pentax PEF to test
+- The **RAW/color** spike used one checksum-verified CC0 Pentax PEF to test
   typed color domains, repeatable white-balance/exposure references, Little
   CMS display/output agreement and a bounded JPEG export comparison.
-- The **GPU viewport** spike compares an offscreen wgpu exposure pass with
-  a CPU reference and separates upload, GPU-work and readback timing.
-- The **Slint/wgpu** spike proves that Slint can sample a project-produced
+- The **GPU viewport** spike compared an offscreen wgpu exposure pass with
+  a CPU reference and separated upload, GPU-work and readback timing.
+- The **Slint/wgpu** spike proved that Slint can sample a project-produced
   wgpu texture through a shared device and queue with no pixel readback,
   upload or CPU conversion in the visible path; the wgpu-major coupling
   remains a risk.
-- The spikes keep their own lockfiles and still pin Slint 1.17.1 and
-  wgpu 29.0.4; the app moved to Slint 1.19.1 and wgpu 30.0.2 (#338). The
-  spikes that use the app's crates (`binned-draft`, `catalog-preview`,
-  `edit-demo`, `tiled-develop`, `zoom-edit`) no longer resolve with
-  `--locked`; they had already drifted from those crates before that.
-- The **archive/browser** spike measures migrated SQLite state, embedded
+- The **archive/browser** spike measured migrated SQLite state, embedded
   preview extraction, sharded thumbnail storage, warm-cache reuse, offline
   originals, visible-first decode, `ListView` virtualization at 1,000
   records, bounded background incremental indexing, and the browse-to-edit
-  seam. Run `--self-check` first to index the fixtures and create the
-  archive, then `--browse`; a second `SOURCE_ROOT` starts a live
-  background scan. `--native-check` opens the browser in a real window,
-  clicks a tile with a synthetic pointer event, asserts that the
-  selection changed, and exits.
+  seam.
 
 `WorkingLinearRgb` contains the full finite range produced by the decode,
 scaling, interpolation, white-balance and calibration stages. It is not

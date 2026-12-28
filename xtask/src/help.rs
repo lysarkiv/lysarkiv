@@ -16,7 +16,7 @@ pub const USER_GUIDE: &str = "user-guide.html";
 pub const SHORTCUTS: &str = "keyboard-shortcuts.html";
 const SHORTCUTS_HEADING: &str = "## Keyboard shortcuts";
 const SHORTCUTS_TOPIC: &str = "guide/keyboard-shortcuts.md";
-const REPOSITORY: &str = "https://github.com/tkjaer/photo-workflow-lab/blob/main/";
+const REPOSITORY: &str = "https://github.com/lysarkiv/lysarkiv/blob/main/";
 
 /// System colours only, light or dark as macOS is.
 const STYLE: &str = "\
@@ -281,11 +281,11 @@ mod tests {
                 Page::Guide,
                 "guide/"
             ),
-            "https://github.com/tkjaer/photo-workflow-lab/blob/main/README.md#supported-cameras-and-files"
+            "https://github.com/lysarkiv/lysarkiv/blob/main/README.md#supported-cameras-and-files"
         );
         assert_eq!(
             link("../development.md", Page::Guide, "guide/"),
-            "https://github.com/tkjaer/photo-workflow-lab/blob/main/docs/development.md"
+            "https://github.com/lysarkiv/lysarkiv/blob/main/docs/development.md"
         );
         assert_eq!(
             link("https://example.com/a", Page::Guide, "guide/"),

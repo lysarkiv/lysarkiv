@@ -1724,7 +1724,7 @@ impl DevelopSettings {
 
     /// Migrates the pre-document catalog representation (schema "0": a
     /// single `exposure_ev REAL` column, as written by the catalog/preview
-    /// spike's `edit_state` table) into typed settings. The value is kept
+    /// experiment's `edit_state` table) into typed settings. The value is kept
     /// exactly, apart from clamping into the registry range, and is
     /// interpreted by [`Self::UNVERSIONED_PROCESS`].
     pub fn from_legacy_exposure_ev(exposure_ev: f64) -> Result<Self, SettingsError> {

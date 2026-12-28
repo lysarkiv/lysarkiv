@@ -39,5 +39,5 @@ develop state (roots, scans, file identity, availability, metadata,
 preview-cache index, culling, settings and history, with backed-up
 per-component migrations), and `library-index` indexes folders in the
 background into it, making thumbnails from embedded previews read through
-`raw-loader`. Neither depends on `spikes/`. See
+`raw-loader`. Neither depends on experiment code. See
 [The durable archive](../library-and-catalog.md#the-durable-archive).

@@ -101,10 +101,10 @@ channels with black 0, white 65535, the DNG's colour matrices and
 `a4ae403e4d378c5f`), and its regions and binned levels are checked against
 it.
 
-The isolated `spikes/raw-region/` experiment also uses the first three sources for
-LibRaw 0.22.2 metadata/full-half discovery, exact cropbox core/seam evidence,
-scene-linear range, decoder/demosaic cancellation, and accounted memory. It
-writes no region, readback, tile, or derived image.
+The isolated `raw-region` experiment (since removed) also used the first
+three sources for LibRaw 0.22.2 metadata/full-half discovery, exact cropbox
+core/seam evidence, scene-linear range, decoder/demosaic cancellation, and
+accounted memory. It wrote no region, readback, tile, or derived image.
 
 Durable as-shot development (process 3: highlight reconstruction and the
 residual X-Trans demosaic) pins the complete finite RGB-f32 output, not only

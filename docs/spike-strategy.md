@@ -7,6 +7,10 @@ eventual application. Experimental and durable work remain visibly separated
 so that useful evidence can accumulate without turning prototypes into
 production architecture by accident.
 
+The experiment code that used to live in this repository has been removed.
+The findings below are kept as a record of what each experiment showed and
+which parts were rewritten as durable crates.
+
 ## Time box
 
 The initial viability phase is time-boxed to four to six weeks of focused work.
@@ -16,8 +20,6 @@ answer one specific unresolved risk rather than add general polish.
 ## Spike tracks
 
 ### Slint UI
-
-Location: `spikes/slint-ui/`
 
 Questions:
 
@@ -32,8 +34,6 @@ automated interaction, sustained visible performance, and custom viewport
 integration remain open.
 
 ### Image pipeline
-
-Location: `spikes/image-pipeline/`
 
 Questions:
 
@@ -53,8 +53,6 @@ admission, and scheduling contracts have been rewritten durably; cache policy
 and durable progressive quality remain open.
 
 ### RAW and color management
-
-Location: `spikes/raw-color/`
 
 Questions:
 
@@ -76,8 +74,6 @@ prototype-only.
 
 ### GPU viewport
 
-Location: `spikes/gpu-viewport/`
-
 Questions:
 
 - Can a typed offscreen texture operation agree with a deterministic CPU
@@ -93,8 +89,6 @@ backends, retained textures, device-loss recovery, and actual Slint texture
 integration remain open.
 
 ### Slint / wgpu viewport integration
-
-Location: `spikes/slint-wgpu-viewport/`
 
 Questions:
 
@@ -115,8 +109,6 @@ cross-platform behavior remain explicit limitations. The spike keeps those
 versions; the app does the same on Slint 1.19.1 and wgpu 30.0.2 (#338).
 
 ### Archive browser and preview cache
-
-Location: `spikes/catalog-preview/`
 
 Questions:
 
@@ -146,8 +138,6 @@ cross-platform interaction review, cache repair/eviction, and private-corpus
 evidence remain open.
 
 ### Tiled full-resolution Develop
-
-Location: `spikes/tiled-develop/`
 
 Questions:
 
@@ -196,8 +186,6 @@ the current whole-frame source.
 
 ### Region-capable RAW development
 
-Location: `spikes/raw-region/`
-
 Questions:
 
 - Can metadata and usable levels be discovered without unpack/development?
@@ -232,8 +220,6 @@ format/backend constraints.
 
 ### Mosaic-domain binned draft source
 
-Location: `spikes/binned-draft/`
-
 Questions:
 
 - Can each k×k CFA block become one scene-linear RGB pixel (Bayer k = 2/4,
@@ -256,8 +242,6 @@ work falls from about 640 ms to 21–154 ms. Feed the #22 pyramid's coarse level
 from binning; keep the full develop for zoom above one half.
 
 ### Interactive edit demo
-
-Location: `spikes/edit-demo/`
 
 This is a hand-testing harness, not a new viability question. It wires the
 binned-draft source and the zoom-edit level pyramid into one non-blocking Slint
@@ -313,7 +297,7 @@ reference transformations. Whole spike applications should not be promoted.
 
 The first durable promotion follows this rule: it rewrites narrow domain,
 RAW-adapter, scheduling, wgpu-rendering, and Slint-import contracts under
-`crates/`, while every spike package remains standalone. The reviewed PEF moved
+`crates/`, while every spike package stayed standalone. The reviewed PEF moved
 to `fixtures/raw/` as shared evidence. The detailed retained, rewritten, and
 discarded inventory is in
 [the RAW exposure vertical slice](raw-exposure-vertical-slice.md).
@@ -322,7 +306,7 @@ A focused follow-up replaces the spike-compatible bounded checksum behavior
 with an explicit finite, unbounded developed-RGB contract and retained RGBA32F
 GPU source. This intentionally updates the durable PEF/RAF references rather
 than preserving obsolete spike checksums through reclamping; the disposable
-spikes remain unchanged historical evidence.
+spikes were left unchanged at the time.
 
 The regional RAW promotion follows the same rule. It **retains** the #36
 contract (region plus a declared per-CFA demosaic margin clipped to the

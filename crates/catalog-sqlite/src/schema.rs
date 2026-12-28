@@ -2,11 +2,12 @@
 //! pre-migration backup.
 //!
 //! Each component records its own version in `catalog_components`; SQLite's
-//! `user_version` is left alone so a catalog/preview spike database keeps its
-//! own number. Components migrate in order:
+//! `user_version` is left alone so the database of an earlier
+//! catalog/preview experiment keeps its own number. Components migrate in
+//! order:
 //!
 //! - `develop` v1: `photos` (stable id per source path), `develop_state`, and
-//!   `develop_history`, plus the one-time import of the spike's exposure.
+//!   `develop_history`, plus the one-time import of that experiment's exposure.
 //! - `library` v1: library roots, folders, scans, the full `photos` asset row
 //!   (file identity, availability, index state, culling), normalized capture
 //!   metadata, and the preview-cache index. It rebuilds `photos` in place so
@@ -520,9 +521,9 @@ fn develop_v1(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
     import_legacy_exposure(transaction)
 }
 
-/// Forward-only import of the catalog/preview spike's schema-4 exposure
-/// column (`edit_state.exposure_ev`, keyed by `assets.id`). Each real asset
-/// with a stored exposure becomes a photo with the same id and path, and its
+/// Forward-only import of the earlier catalog/preview experiment's
+/// schema-4 exposure column (`edit_state.exposure_ev`, keyed by
+/// `assets.id`). Each real asset with a stored exposure becomes a photo with the same id and path, and its
 /// value becomes a current-schema settings document under the process that
 /// rendered it. The legacy tables are read, never modified, and the import
 /// runs once, as part of creating the `develop` component.

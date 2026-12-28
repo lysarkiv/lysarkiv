@@ -22,19 +22,6 @@ members = [
     "crates/viewport-renderer",
     "xtask",
 ]
-exclude = [
-    "spikes/gpu-viewport",
-    "spikes/catalog-preview",
-    "spikes/image-pipeline",
-    "spikes/raw-color",
-    "spikes/slint-ui",
-    "spikes/slint-wgpu-viewport",
-    "spikes/tiled-develop",
-    "spikes/raw-region",
-    "spikes/binned-draft",
-    "spikes/zoom-edit",
-    "spikes/edit-demo",
-]
 resolver = "3"
 
 # The generated UI's debug info costs about 1.5 GB at its single rustc's

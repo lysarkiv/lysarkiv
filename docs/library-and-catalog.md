@@ -222,10 +222,10 @@ Portable descriptive metadata such as ratings, captions, copyright, and keywords
 
 `crates/catalog-sqlite` is the one durable archive: a single SQLite file holds
 the photo library and every photo's nondestructive edits, keyed by the same
-stable photo ids. It rewrites the schema proven by `spikes/catalog-preview`
-(roots, scans, file identity, availability, previews, culling) and the #38
-develop component into one forward-migrated database. Production code does not
-depend on the spike. It is one library per archive for now; multiple open
+stable photo ids. It rewrites the schema proven by the `catalog-preview`
+experiment (roots, scans, file identity, availability, previews, culling) and
+the #38 develop component into one forward-migrated database. The experiment
+code has since been removed. It is one library per archive for now; multiple open
 libraries and `(library_id, asset_id)` addressing remain the policy above.
 
 **Components and migrations.** Each component records its own schema version

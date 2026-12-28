@@ -124,8 +124,8 @@ aggregate results. The milestone must not claim broad RAW or TIFF performance
 from the small committed fixture set.
 
 The standalone storage/extraction/browser increment and its isolated durable
-viewport adapter are now implemented in
-`spikes/catalog-preview/`. On one 2026-08-19 optimized macOS run over the three
+viewport adapter were implemented in the
+`catalog-preview` experiment (since removed). On one 2026-08-19 optimized macOS run over the three
 reviewed RAW fixtures, the check populated 1,003 archive/preview records and
 completed an unchanged restart scan in 20 ms with zero source hashing or image
 decode. Archive reopen to usable took 1.859 ms and cached selected JPEG delivery
@@ -169,7 +169,7 @@ performance claim.
 
 ## Scalable full-resolution editing spike status
 
-The isolated `spikes/tiled-develop/` experiment now establishes:
+The isolated `tiled-develop` experiment (since removed) established:
 
 - physical-pixel Fit, 100%, anchored zoom, pan, and letterbox geometry;
 - screen-density resolution selection where 100% selects level 0;
@@ -220,12 +220,12 @@ buffers. The next backend experiment must provide metadata/level discovery
 without full development, deterministic scene-linear requested regions,
 stage-specific neighbor expansion with exact core geometry, mid-decode
 cancellation, and concurrent memory bounds that scale with regions/workers
-rather than full image dimensions. See the spike README for exact contracts and
-evidence.
+rather than full image dimensions. The exact contracts and evidence were in
+the spike's README, which was removed with its code.
 
 ## Region-capable RAW development spike status
 
-The focused `spikes/raw-region/` experiment tested only LibRaw 0.22.2 at the
+The focused `raw-region` experiment (since removed) tested only LibRaw 0.22.2 at the
 replaceable RAW-development layer. RawSpeed was excluded because it supplies
 whole-mosaic unpack without demosaic/regions; OpenImageIO was excluded because
 its RAW plugin delegates to LibRaw and would mix this question with already
@@ -281,7 +281,7 @@ budgets.
 | 3 | 1:2 and 1:1 tiles (and the exact fit proxy) are developed per region from the retained `u16` mosaic: rawler's own PPG per region for Bayer (8-sample margin) and the project nearest-shell X-Trans interpolation per region (6-sample margin), with the whole-frame calibration | #36: bit-identical with the whole-frame develop for every tile, seam and proxy on GFX 50R, X-Pro2 and K10D (max/mean/p99 difference 0). GFX window peak RSS 2.28 GiB → about 0.74 GiB (headless 2201 → 451 MiB; X-Pro2 723 → 337; K10D 548 → 306); largest allocation = the mosaic. Cold tiles cost 1.3–1.7× more (Bayer 3.1 ms, X-Trans 7.9 ms per 1:1 tile) | **Adopted**; durable as `raw-loader` `MosaicSource::develop_region` with fixture tests at 0 differing values. Wired into `apps/desktop` by #51 (1:2 tiles box-reduced from 1:1 regions). Process 3 (#60) replaces nearest-shell with the project residual X-Trans demosaic per region (24-sample margin, still 0 differing values; about 20 ms per 544² X-Pro2 tile against 6 ms) |
 | 4 | Every spatial operator resamples its kernel to the level (level response), not just its pixel radius, and each level carries a halo at least the largest kernel radius | #34: scaling the radius alone is insufficient; level-resampled unsharp-mask kernels keep fit within p99 ≤ 2 codes of a reduced 1:1 render | **Adopted** as a rule for every spatial operator; process 6's sharpening and chroma noise reduction (#55) are the first, with variance-matched Gaussian taps per level and a 12-pixel reach inside the 16-pixel tile halo. Measured on fixture regions against a 4×4 scene-linear reduction of the 1:1-filtered region (`render_core.rs`): p99 3–4 codes on the K10D and X-Pro2 (an unfiltered level: 3–16) and 8 on the GFX 50R (unfiltered 9). The p99 ≤ 2 target is not reached by sharpening thin dark lines on a bright ground: at 1:1 they cannot darken below black while their flanks brighten, so the reduced 1:1 gains mean brightness that no level kernel sees; chroma noise reduction is matched |
 | 5 | Store GPU stage planes as RGBA16F, fuse or drop the identity linear plane, and evict before allocation | #35/#36: on Apple unified memory the 512 MiB RGBA32F stage cache is now the largest RSS item (RSS 346 → 668 MiB as GPU bytes go 97 → 683 MiB). f16 or fused stages should roughly halve it. f16 precision against the f32 reference, especially above 1.0 before exposure, is unmeasured | **Adopted** in #51: every plane and tile is RGBA16F behind byte-bounded CPU/GPU LRUs (GPU 256 MiB by default); K10D 100 % frames match the f32 `develop_region` reference within 1 display code. GFX fixture peak RSS about 0.55 GB at 2560x1600 |
-| 6 | RAW decode stays whole-mosaic and non-cancellable for now | rawler 0.7.2 decodes the whole compressed GFX RAF (about 0.3 s, 199 MiB RSS after decode for a 109 MiB mosaic) before any region exists, and cannot be interrupted; LibRaw (`spikes/raw-region`) also ignores cancellation in compressed RAF unpack. The mosaic is the memory floor of every path | **Continue (open risk)**: region-capable or strip decode and mid-decode cancellation remain #21 work; stale results are rejected by admission after decode |
+| 6 | RAW decode stays whole-mosaic and non-cancellable for now | rawler 0.7.2 decodes the whole compressed GFX RAF (about 0.3 s, 199 MiB RSS after decode for a 109 MiB mosaic) before any region exists, and cannot be interrupted; LibRaw (the `raw-region` experiment) also ignores cancellation in compressed RAF unpack. The mosaic is the memory floor of every path | **Continue (open risk)**: region-capable or strip decode and mid-decode cancellation remain #21 work; stale results are rejected by admission after decode |
 | 7 | Click-to-zoom is the main zoom gesture: a click toggles Fit ↔ 100 % anchored on the clicked pixel; dragging pans and never zooms (small movement threshold); Z, buttons and wheel zoom stay secondary | Hand-testing the #35 demo (#22 comment, 2026-11-11). The demo itself does not implement it | **Adopted** and implemented in #51 (4 logical px click slop), with a headless Slint test of click, drag, wheel, buttons and keys |
 
 Consequences:

@@ -496,9 +496,9 @@ fn committed_settings_read_edited_photos_only() {
     assert_eq!((geometry.quarter_turns, geometry.crop), (1, None));
 }
 
-/// The catalog/preview spike's persisted shape at its schema version 4:
-/// `assets` plus the single `edit_state.exposure_ev` column.
-fn create_spike_v4_catalog(path: &Path, source: &Path) {
+/// The earlier catalog/preview experiment's persisted shape at its schema
+/// version 4: `assets` plus the single `edit_state.exposure_ev` column.
+fn create_legacy_v4_catalog(path: &Path, source: &Path) {
     let connection = Connection::open(path).expect("legacy");
     connection
         .execute_batch(
@@ -574,7 +574,7 @@ fn create_spike_v4_catalog(path: &Path, source: &Path) {
 fn legacy_spike_exposure_migrates_forward_once_and_loads() {
     let workspace = Workspace::new("legacy");
     let source = workspace.source("legacy.pef");
-    create_spike_v4_catalog(&workspace.catalog(), &source);
+    create_legacy_v4_catalog(&workspace.catalog(), &source);
 
     let mut catalog = EditCatalog::open(&workspace.catalog()).expect("migrate");
     assert_eq!(
@@ -582,7 +582,11 @@ fn legacy_spike_exposure_migrates_forward_once_and_loads() {
         DEVELOP_COMPONENT_VERSION
     );
     let photo = catalog.photo_for_source(&source).expect("photo");
-    assert_eq!(photo.as_str(), "legacy-asset", "the spike asset id is kept");
+    assert_eq!(
+        photo.as_str(),
+        "legacy-asset",
+        "the legacy asset id is kept"
+    );
     let document = catalog.load(&photo).expect("load");
     assert_eq!(
         document.committed().adjustments.light.exposure_ev,
@@ -628,7 +632,7 @@ fn legacy_spike_exposure_migrates_forward_once_and_loads() {
             "UPDATE edit_state SET exposure_ev = -4.0 WHERE asset_id = 'legacy-asset'",
             [],
         )
-        .expect("later spike write");
+        .expect("later legacy write");
     drop(connection);
 
     let catalog = EditCatalog::open(&workspace.catalog()).expect("reopen");
