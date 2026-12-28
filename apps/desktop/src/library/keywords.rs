@@ -253,6 +253,9 @@ impl LibraryController {
         if unknown {
             self.load_keywords(true);
         }
+        // Annotating copies a shared descriptive value: rows with the same
+        // share one again (#520).
+        let mut shared = super::rows::Shared::default();
         for photo in photos.iter_mut() {
             if let Some((origin, ids)) = self.keywords.written.get(&photo.id) {
                 photo.keywords.origin = *origin;
@@ -260,6 +263,7 @@ impl LibraryController {
                 self.keywords
                     .tree
                     .annotate_parts(&mut photo.keywords, &mut photo.descriptive);
+                shared.share(&mut photo.descriptive);
                 photo.sync();
             }
         }
@@ -356,6 +360,7 @@ impl LibraryController {
             }),
             Err(_) => Vec::new(),
         };
+        let mut shared = super::rows::Shared::default();
         for (id, origin, ids) in read {
             if let Some(&row) = self.row_of.get(&id) {
                 let photo = &mut self.rows[row];
@@ -365,6 +370,7 @@ impl LibraryController {
                     self.keywords
                         .tree
                         .annotate_parts(&mut photo.keywords, &mut photo.descriptive);
+                    shared.share(&mut photo.descriptive);
                 }
                 photo.sync();
             }
@@ -376,6 +382,7 @@ impl LibraryController {
                 self.keywords
                     .tree
                     .annotate_parts(&mut photo.keywords, &mut photo.descriptive);
+                shared.share(&mut photo.descriptive);
                 photo.sync();
             }
             eprintln!(

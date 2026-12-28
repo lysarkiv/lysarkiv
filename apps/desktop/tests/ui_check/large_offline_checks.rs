@@ -987,6 +987,16 @@ fn a_big_folder_keeps_whole_rows_only_near_the_screen() {
         .map(|photo| photo.id.clone())
         .collect();
     assert_eq!(ids.len(), 3_000);
+    // The fixture's photos have a few different keywords: rows with the
+    // same descriptive values share one copy, also after the keywords the
+    // import placed are put on them.
+    let copies: std::collections::HashSet<*const photo_metadata::Descriptive> = library
+        .borrow()
+        .photos()
+        .iter()
+        .filter_map(|photo| photo.descriptive.as_ref().map(std::sync::Arc::as_ptr))
+        .collect();
+    assert!((1..100).contains(&copies.len()), "{} copies", copies.len());
     // Not the current photo, which the window shows apart from the grid.
     let (first, last) = (ids[1].clone(), ids[2_999].clone());
     assert_ne!(library.borrow().selected_id(), Some(&first));
