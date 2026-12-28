@@ -243,7 +243,7 @@ fn recent_photos_make_room_for_the_next_prefetch() {
         return;
     };
     // Five files with the same mosaic: copies of one RAW.
-    let dir = std::env::temp_dir().join(format!("pwl526-pool-steps-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv526-pool-steps-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).expect("folder");
     let photos: Vec<PathBuf> = (0..5)
