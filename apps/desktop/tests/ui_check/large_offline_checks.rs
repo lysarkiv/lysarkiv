@@ -31,9 +31,9 @@ fn cpu_time() -> Duration {
     Duration::from_secs_f64(seconds)
 }
 
-/// This process's memory: the heap in use (what is allocated now, not
-/// what the allocator keeps for later) and the resident size, in MB.
-fn memory() -> String {
+/// The heap in use, in bytes: what is allocated now, not what the
+/// allocator keeps for later.
+fn heap_in_use() -> f64 {
     let mut stats = libc::malloc_statistics_t {
         blocks_in_use: 0,
         size_in_use: 0,
@@ -42,6 +42,11 @@ fn memory() -> String {
     };
     // SAFETY: a null zone asks for every zone's totals, written to `stats`.
     unsafe { libc::malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+    stats.size_in_use as f64
+}
+
+/// This process's memory: the heap in use and the resident size, in MB.
+fn memory() -> String {
     let output = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
         .output()
@@ -52,7 +57,7 @@ fn memory() -> String {
         .unwrap_or(0.0);
     format!(
         "heap in use {:.0} MB, resident {:.0} MB",
-        stats.size_in_use as f64 / 1e6,
+        heap_in_use() / 1e6,
         rss / 1e3
     )
 }
@@ -194,6 +199,22 @@ fn large_offline_bench() {
         std::thread::sleep(Duration::from_millis(500));
         child
     });
+    // What the Lightroom thumbnail task holds before any folder opens: its
+    // work list and the preview index it looks the photos up in (#520).
+    {
+        let db = catalog_sqlite::Library::open(&catalog).expect("catalog");
+        let before = heap_in_use();
+        let work = db.lightroom_thumbnail_work().expect("work");
+        let listed = heap_in_use();
+        let index = lightroom_import::previews::PreviewIndex::read(&fixture.catalog);
+        eprintln!(
+            "bench518: Lightroom thumbnail work list of {} photos {:.1} MB, preview index of {} {:.1} MB",
+            work.len(),
+            (listed - before) / 1e6,
+            index.len(),
+            (heap_in_use() - listed) / 1e6,
+        );
+    }
     eprintln!("bench518: before opening Archive: {}", memory());
     let opened = Instant::now();
     super::click_id(&mut ui, &format!("sidebar.{key}"));

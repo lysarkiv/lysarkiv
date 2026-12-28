@@ -4,6 +4,7 @@
 //! photos imported while their volume is not connected.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rusqlite::{Connection, params};
 
@@ -121,14 +122,16 @@ pub(crate) fn pinned_location(roots: &[PlacedRoot], parent: &str) -> Option<Loca
 
 /// A photo imported from Lightroom with no thumbnail of its own, on a
 /// volume that is not connected: one to take from Lightroom's previews.
+///
+/// An archive can list 100,000 of these, so they are kept small: the
+/// photos of one Lightroom catalog share its path (#520).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LightroomThumbnailWork {
     pub photo: PhotoId,
     /// The `.lrcat` of its latest link.
-    pub catalog_path: PathBuf,
+    pub catalog_path: Arc<Path>,
     /// `Adobe_images.id_local` in that catalog.
     pub image_id: i64,
-    pub volume: VolumeId,
     /// Whether its volume is a network or external one (whose thumbnails
     /// the durable store keeps).
     pub offline_capable: bool,
@@ -141,7 +144,7 @@ impl Library {
     /// folder and file name.
     pub fn lightroom_thumbnail_work(&self) -> Result<Vec<LightroomThumbnailWork>, CatalogError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT p.id, l.catalog_path, l.image_id, f.volume_id, v.kind
+            "SELECT p.id, l.catalog_path, l.image_id, v.kind
              FROM photos p
              JOIN folders f ON f.id = p.folder_id
              JOIN volumes v ON v.id = f.volume_id
@@ -158,15 +161,26 @@ impl Library {
         )?;
         let mut rows = statement.query([])?;
         let mut work = Vec::new();
+        // Few catalogs, so a list is enough to find each one's shared path.
+        let mut catalogs: Vec<Arc<Path>> = Vec::new();
         while let Some(row) = rows.next()? {
+            let path = row.get::<_, String>(1)?;
+            let catalog_path = match catalogs.iter().find(|known| known.as_os_str() == &*path) {
+                Some(known) => Arc::clone(known),
+                None => {
+                    let shared: Arc<Path> = Arc::from(Path::new(&path));
+                    catalogs.push(Arc::clone(&shared));
+                    shared
+                }
+            };
             work.push(LightroomThumbnailWork {
                 photo: PhotoId::from_catalog(row.get::<_, String>(0)?),
-                catalog_path: PathBuf::from(row.get::<_, String>(1)?),
+                catalog_path,
                 image_id: row.get(2)?,
-                volume: VolumeId::from_catalog(row.get(3)?),
-                offline_capable: VolumeKind::from_sql(&row.get::<_, String>(4)?)?.offline_capable(),
+                offline_capable: VolumeKind::from_sql(&row.get::<_, String>(3)?)?.offline_capable(),
             });
         }
+        work.shrink_to_fit();
         Ok(work)
     }
 

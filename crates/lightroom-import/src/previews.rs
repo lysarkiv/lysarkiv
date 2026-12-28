@@ -334,15 +334,21 @@ impl Previews {
 
     /// Every recorded preview by image id.
     pub fn entries(&self) -> Result<HashMap<i64, PreviewEntry>, PreviewsError> {
-        self.entries_observed(None)
+        Ok(self
+            .entries_observed(None)?
+            .into_iter()
+            .map(|entry| (entry.image_id, entry))
+            .collect())
     }
 
+    /// Every recorded preview, by image id, one per image (the last
+    /// listed, as with a map).
     fn entries_observed(
         &self,
         progress: Option<&crate::ReadObserver<'_>>,
-    ) -> Result<HashMap<i64, PreviewEntry>, PreviewsError> {
+    ) -> Result<Vec<PreviewEntry>, PreviewsError> {
         let mut statement = self.connection.prepare(ENTRY_QUERY)?;
-        let mut entries = HashMap::new();
+        let mut entries = Vec::new();
         for entry in statement.query_map([], entry_from_row)? {
             if let Some(progress) = progress {
                 progress
@@ -350,11 +356,27 @@ impl Previews {
                     .map_err(|_| PreviewsError::Cancelled)?;
             }
             if let Some(entry) = entry? {
-                entries.insert(entry.image_id, entry);
+                entries.push(entry);
             }
         }
-        Ok(entries)
+        Ok(by_image_id(entries))
     }
+}
+
+/// `entries` sorted by image id, one per image: the last listed, as a map
+/// would keep.
+fn by_image_id(mut entries: Vec<PreviewEntry>) -> Vec<PreviewEntry> {
+    // A stable sort keeps each image's entries in the order listed.
+    entries.sort_by_key(|entry| entry.image_id);
+    entries.dedup_by(|later, kept| {
+        let same = later.image_id == kept.image_id;
+        if same {
+            std::mem::swap(later, kept);
+        }
+        same
+    });
+    entries.shrink_to_fit();
+    entries
 }
 
 fn entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<PreviewEntry>> {
@@ -414,7 +436,9 @@ pub struct PreviewIndex {
     /// Why it could not be read, when it exists.
     pub problem: Option<String>,
     pub version: Option<String>,
-    entries: HashMap<i64, PreviewEntry>,
+    /// Sorted by image id: an archive's previews are many, and a map would
+    /// keep a quarter or more of its room empty.
+    entries: Vec<PreviewEntry>,
 }
 
 impl PreviewIndex {
@@ -470,7 +494,10 @@ impl PreviewIndex {
     }
 
     pub fn entry(&self, image_id: i64) -> Option<&PreviewEntry> {
-        self.entries.get(&image_id)
+        self.entries
+            .binary_search_by_key(&image_id, |entry| entry.image_id)
+            .ok()
+            .map(|at| &self.entries[at])
     }
 
     /// Image `image_id`'s preview state; checks that its files exist.
@@ -888,6 +915,35 @@ mod tests {
         );
         assert_eq!(orientation_from_code(Some("??")), ExifOrientation::Normal);
         assert_eq!(orientation_from_code(None), ExifOrientation::Normal);
+    }
+
+    #[test]
+    fn the_index_finds_each_image_and_keeps_the_last_entry_listed() {
+        let entry = |image_id, digest: &str| PreviewEntry {
+            image_id,
+            uuid: format!("U{image_id}"),
+            digest: digest.to_owned(),
+            orientation: None,
+            quality: None,
+            color_profile: None,
+            long_edge: None,
+        };
+        let index = PreviewIndex {
+            entries: by_image_id(vec![
+                entry(9, "a"),
+                entry(2, "a"),
+                entry(9, "b"),
+                entry(5, "a"),
+                entry(9, "c"),
+            ]),
+            ..PreviewIndex::default()
+        };
+        assert_eq!(index.len(), 3);
+        let digest = |image_id| index.entry(image_id).map(|entry| entry.digest.as_str());
+        assert_eq!(digest(2), Some("a"));
+        assert_eq!(digest(5), Some("a"));
+        assert_eq!(digest(9), Some("c"));
+        assert_eq!(digest(3), None);
     }
 
     #[test]

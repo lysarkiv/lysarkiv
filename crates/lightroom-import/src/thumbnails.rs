@@ -73,7 +73,7 @@ impl Made {
 /// `previews.db` once.
 pub struct Extractor {
     workers: usize,
-    indexes: HashMap<PathBuf, Arc<PreviewIndex>>,
+    indexes: HashMap<Arc<Path>, Arc<PreviewIndex>>,
 }
 
 impl Extractor {
@@ -89,9 +89,9 @@ impl Extractor {
         self.indexes.clear();
     }
 
-    fn index(&mut self, catalog: &Path) -> Arc<PreviewIndex> {
+    fn index(&mut self, catalog: &Arc<Path>) -> Arc<PreviewIndex> {
         self.indexes
-            .entry(catalog.to_path_buf())
+            .entry(Arc::clone(catalog))
             .or_insert_with(|| Arc::new(PreviewIndex::read(catalog)))
             .clone()
     }
@@ -534,6 +534,7 @@ impl Task {
                     .into_iter()
                     .filter(|item| !self.failed.contains(&item.photo))
                     .collect();
+                self.queue.shrink_to_fit();
             }
             Err(error) => self.note_error(error.to_string()),
         }
@@ -651,17 +652,14 @@ impl Task {
 
 #[cfg(test)]
 mod tests {
-    use catalog_sqlite::VolumeId;
-
     use super::*;
 
     #[test]
     fn visible_photos_go_first_in_their_order() {
         let item = |id: &str| LightroomThumbnailWork {
             photo: PhotoId::from_catalog(id.to_owned()),
-            catalog_path: PathBuf::from("/x.lrcat"),
+            catalog_path: Arc::from(Path::new("/x.lrcat")),
             image_id: 1,
-            volume: VolumeId::from_catalog(2),
             offline_capable: true,
         };
         let mut queue: VecDeque<_> = ["a", "b", "c", "d", "e"].map(item).into();

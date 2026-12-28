@@ -48,7 +48,9 @@ with volumes. No schema change: library v11 already has what it needs.
 - **Thumbnails from Lightroom's previews
   (`lightroom_import::thumbnails`).** `Library::lightroom_thumbnail_work()`
   lists the offline photos linked to a Lightroom image that have no
-  thumbnail. `Extractor` reads each catalog's `PreviewIndex` once and
+  thumbnail. The list can hold 100,000 photos, so it is kept small: the
+  photos of one catalog share its path. `Extractor` reads each catalog's
+  `PreviewIndex` once (a list sorted by image id, not a map) and
   extracts each preview at 512 px. It writes a JPEG
   under `ThumbnailStore::lightroom_key`, with origin `lightroom` and the
   preview's stem as the fingerprint. The JPEG goes in the durable store
