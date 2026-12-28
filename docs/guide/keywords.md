@@ -191,10 +191,10 @@ so: *2 photos skipped: their originals are offline on “photo on nas”*.
 
 A share mounted under another name (`/Volumes/photo-1` when
 `/Volumes/photo` was taken) or a disk mounted elsewhere is recognised
-without asking. A share reached by another host name (`192.168.1.20`
+without asking. A share reached by another host name (`192.0.2.20`
 instead of `nas`), or a disk that was reformatted, is recognised by its
 photos: a handful of them must be there with the same size and content.
-Then the app asks once, e.g. **Is "photo on 192.168.1.20" the same as
+Then the app asks once, e.g. **Is "photo on 192.0.2.20" the same as
 "photo on nas"?**, and remembers the answer: **Use It** makes it the same
 volume, **Keep Separate** keeps them apart. **Esc** puts the question
 away until the app starts again. A different disk that happens to have

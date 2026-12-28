@@ -12,7 +12,7 @@ with volumes. No schema change: library v11 already has what it needs.
   leaves them out: they were imported, not opened. `ImportOutcome.roots_added`
   counts them, and a re-import adds only what is missing, so a Lightroom catalog
   imported before this step gains its roots.
-- **No volume identifier in Lightroom.** Thomas's catalog (a clone, read
+- **No volume identifier in Lightroom.** A real catalog (a clone, read
   by SQLite introspection) has none. `AgLibraryRootFolder` has
   `id_local`, `id_global`, `absolutePath`, `name` and
   `relativePathFromCatalog`. The `AgLibrary_volumeInfo` entry of
@@ -83,7 +83,7 @@ with volumes. No schema change: library v11 already has what it needs.
   queued, made, without_preview, failed, references, elapsed_ms,
   last_error). `cargo xtask control-demo --only lightroom-offline` runs
   the step in a launch of its own, with its own archive and volume name.
-- **Cost.** Measured on a clone of Thomas's 1.3 GB catalog, with
+- **Cost.** Measured on a clone of a real 1.3 GB catalog, with
   `/Volumes/Photos` not mounted, release build, on a heavily loaded M
   laptop, with a local measurement example (kept out of the repository
   like the other benches) that runs `Plan`, `import` and
@@ -93,7 +93,7 @@ with volumes. No schema change: library v11 already has what it needs.
   | --- | --- |
   | Dry run | read 7.6–7.8 s, match 1.9–4.2 s |
   | Importable (RAF) | 24,995: 91 on disk, 24,904 offline, 0 missing |
-  | Roots | 12 with RAFs: `/Users/someone/Pictures/2026/` (91 found) and `/Volumes/Photos/2016/` … `2026/` (5,075, 3,522, 3,848, 2,184, 422, 1,464, 1,369, 1,636, 2,397, 1,452, 1,535 offline) |
+  | Roots | 12 with RAFs: `/Users/someone/Pictures/2026/` (91 found) and `/Volumes/Photos/2016/` … `2026/` (4,800, 3,600, 3,700, 2,200, 400, 1,500, 1,400, 1,600, 2,400, 1,500, 1,804 offline) |
   | Import | 4.7–5.1 s; 24,995 photos, 12 roots, volume *Photos* (unknown, offline) |
   | Thumbnails | 24,903 in 136.8 s with 2 workers: 182 per second, 47.5 KB each (1.1 GB durable); 1 without a preview |
   | References pinned (picked) | 6,711; 237–247 ms and 741 KB each, so about 27 min and 5.0 GB on one thread |

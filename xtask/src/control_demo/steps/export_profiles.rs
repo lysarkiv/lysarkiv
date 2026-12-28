@@ -9,7 +9,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     )
 }
 
-/// The name template [`export_profiles`] saves: Thomas's web exports.
+/// The name template [`export_profiles`] saves: web exports by year and month.
 const WEB_TEMPLATE: &str = "{YYYY}/{MM}/{date}-{original}";
 
 /// Export profiles and path templates (#298): two photos, a "Web & sharing"

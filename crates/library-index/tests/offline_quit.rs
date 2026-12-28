@@ -112,7 +112,7 @@ fn quitting_during_thumbnail_moves_leaves_every_row_naming_its_file() {
     let mounts = Arc::new(FakeMounts::default());
     mounts.table.lock().unwrap().push(Mount {
         path: share.clone(),
-        source: "//tk@NAS/photo".to_owned(),
+        source: "//user@NAS/photo".to_owned(),
         fs_type: "smbfs".to_owned(),
         read_only: false,
         local: false,

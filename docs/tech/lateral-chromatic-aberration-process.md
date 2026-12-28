@@ -24,7 +24,7 @@ same Develop ▸ Lens ▸ Profile corrections as process 7's distortion.
   relative to green, as a fraction (the lens images a point green records
   at radius `ρ` at `ρ · (1 + v)` in that channel). Reviewed values are below
   0.1 % (about 3 px at a 24 MP corner); manual lenses record zeros.
-- **The X-Trans share.** On Thomas's X-Pro2 + XF18 files the edges sit at
+- **The X-Trans share.** On own X-Pro2 + XF18 files the edges sit at
   about 0.65 of what the profile records (0.6–0.8 by edge position and by a
   least-squares fit of the profile's shape), and the camera's own JPEG of
   those shots matches a correction by 0.65, not by all of it: the full

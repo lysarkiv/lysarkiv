@@ -1387,12 +1387,12 @@ mod tests {
             volume(3, VolumeKind::External, "Empty", "/Volumes/Empty"),
         ];
         let roots = [
-            root(1, 1, "/", "Users/tk/Pictures"),
+            root(1, 1, "/", "Users/someone/Pictures"),
             root(2, 2, "/Volumes/photo", ""),
             root(3, 2, "/Volumes/photo", "2024/Rome"),
         ];
         let counts = [
-            count(10, 1, "/", "Users/tk/Pictures", 2),
+            count(10, 1, "/", "Users/someone/Pictures", 2),
             count(11, 2, "/Volumes/photo", "", 1),
             count(12, 2, "/Volumes/photo", "2024/Rome", 3),
             count(13, 2, "/Volumes/photo", "2024/Rome/day 2", 4),

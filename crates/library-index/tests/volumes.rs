@@ -147,7 +147,7 @@ impl Setup {
             fs::copy(fixtures.join(name), share.join("2024").join(name)).unwrap();
         }
         let mounts = Arc::new(FakeMounts::default());
-        mounts.mount(&share, "//tk@NAS/photo", "smbfs");
+        mounts.mount(&share, "//user@NAS/photo", "smbfs");
         let catalog = base.join("catalog.sqlite3");
         let source: Arc<dyn MountSource> = mounts.clone();
         let monitor = VolumeMonitor::start_with(
@@ -422,14 +422,14 @@ fn a_share_under_another_host_name_is_asked_about_once() {
     // asks, and leaves the volume offline until answered.
     setup
         .mounts
-        .mount(&share, "//tk@192.168.1.20/photo", "smbfs");
+        .mount(&share, "//user@192.0.2.20/photo", "smbfs");
     fs::rename(&away, &share).unwrap();
     setup.monitor.refresh(RefreshReason::Mounted);
     let question = setup.question();
     assert_eq!(question.volume, volume_id);
     assert_eq!(question.known, "photo on nas");
-    assert_eq!(question.found, "photo on 192.168.1.20");
-    assert_eq!(question.identity, "smb://192.168.1.20/photo");
+    assert_eq!(question.found, "photo on 192.0.2.20");
+    assert_eq!(question.identity, "smb://192.0.2.20/photo");
     assert_eq!(
         (question.sampled, question.matched, question.photos),
         (3, 3, 3)
@@ -455,7 +455,7 @@ fn a_share_under_another_host_name_is_asked_about_once() {
     setup.monitor.identify(volume_id, true);
     setup.wait_online(volume_id);
     let volume = setup.library().volume(volume_id).unwrap().unwrap();
-    assert_eq!(volume.aliases, vec!["smb://192.168.1.20/photo".to_owned()]);
+    assert_eq!(volume.aliases, vec!["smb://192.0.2.20/photo".to_owned()]);
     assert_eq!(volume.share_url.as_deref(), Some("smb://nas/photo"));
     let scan = setup.scan(&share.join("2024"));
     assert_eq!(scan.outcome, ScanOutcome::Completed, "{:?}", scan.message);
@@ -466,7 +466,7 @@ fn a_share_under_another_host_name_is_asked_about_once() {
     fs::rename(&away, &share).unwrap();
     setup
         .mounts
-        .mount(&share, "//tk@192.168.1.20/photo", "smbfs");
+        .mount(&share, "//user@192.0.2.20/photo", "smbfs");
     setup.monitor.refresh(RefreshReason::Mounted);
     setup.wait_online(volume_id);
 }
@@ -479,7 +479,7 @@ fn keeping_a_look_alike_separate_is_remembered() {
     let volume_id = photos[0].volume;
     let away = setup.unplug(&share, volume_id);
     fs::rename(&away, &share).unwrap();
-    setup.mounts.mount(&share, "//tk@backup/photo", "smbfs");
+    setup.mounts.mount(&share, "//user@backup/photo", "smbfs");
     setup.monitor.refresh(RefreshReason::Mounted);
     let question = setup.question();
     setup.monitor.identify(question.volume, false);

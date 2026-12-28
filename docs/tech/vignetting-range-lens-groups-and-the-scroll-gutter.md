@@ -2,7 +2,7 @@
 
 > Historical note: this page refers to the former `pwl` tool, removed in #503.
 
-Thomas, after #197: the vignetting amounts should go beyond 100, the Lens
+Feedback after #197: the vignetting amounts should go beyond 100, the Lens
 section should read more clearly, the lens correction and the post-crop
 vignette should be told apart, and the scroll bar covered controls in the
 side panels.

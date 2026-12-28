@@ -649,12 +649,15 @@ mod tests {
     #[test]
     fn share_urls_are_normalised() {
         let cases = [
-            ("smb://tk@NAS.local/Photo", "smb://nas.local/photo"),
-            ("smb://tk@nas.local:445/photo/", "smb://nas.local/photo"),
+            ("smb://user@NAS.example/Photo", "smb://nas.example/photo"),
+            (
+                "smb://user@nas.example:445/photo/",
+                "smb://nas.example/photo",
+            ),
             ("smb://nas:1445/photo", "smb://nas:1445/photo"),
             (
-                "SMB://;WORKGROUP;tk@192.168.1.20/My%20Photos",
-                "smb://192.168.1.20/my photos",
+                "SMB://;WORKGROUP;user@192.0.2.20/My%20Photos",
+                "smb://192.0.2.20/my photos",
             ),
             ("afp://nas.local/Photo", "afp://nas.local/Photo"),
             ("cifs://nas/photo", "smb://nas/photo"),
@@ -675,7 +678,7 @@ mod tests {
     fn mount_table_entries_give_share_identities() {
         let share = mount(
             "/Volumes/photo-1",
-            "//tk@NAS._smb._tcp.local/photo",
+            "//user@NAS._smb._tcp.local/photo",
             "smbfs",
         );
         assert_eq!(

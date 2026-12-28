@@ -163,7 +163,7 @@ pub(crate) mod tests {
             dataset(2, CAPTION, "Både både og".as_bytes()),
             dataset(2, KEYWORDS, b"harbour"),
             dataset(2, KEYWORDS, "København".as_bytes()),
-            dataset(2, BY_LINE, b"Thomas"),
+            dataset(2, BY_LINE, b"Ada"),
             dataset(2, COPYRIGHT_NOTICE, "© 2026".as_bytes()),
             dataset(2, CITY, "København".as_bytes()),
             dataset(2, SUBLOCATION, b"Nyhavn"),
@@ -198,7 +198,7 @@ pub(crate) mod tests {
         assert_eq!(descriptive.title.as_deref(), Some("Nyhavn i regn"));
         assert_eq!(descriptive.caption.as_deref(), Some("Både både og"));
         assert_eq!(descriptive.keywords, ["harbour", "København"]);
-        assert_eq!(descriptive.creators, ["Thomas"]);
+        assert_eq!(descriptive.creators, ["Ada"]);
         assert_eq!(descriptive.copyright.as_deref(), Some("© 2026"));
         assert_eq!(
             descriptive.location.summary().as_deref(),

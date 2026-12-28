@@ -16,7 +16,7 @@ for the session. O, not L: L is the Presets panel's in Develop (#188).
   the header naming the colour space) or, as recent Lightroom versions
   write it, one plain JPEG per level named `<uuid>-<digest>_<long edge>`
   (colour space from `previews.db`); both are in the stored (sensor)
-  orientation. On Thomas's catalog a sample of 3,000 previews was 41 %
+  orientation. On a real catalog a sample of 3,000 previews was 41 %
   `.lrprev` and 58 % per-level files, and all 91 photos on disk had
   per-level files. The layout was learnt clean-room from the files
   (`crates/lightroom-import/src/previews.rs`; see the technology register).

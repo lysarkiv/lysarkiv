@@ -5,7 +5,7 @@
 #279 left two kinds of LinearRaw DNG unsupported: float samples (HDR
 merges) and frames over rawler 0.7's allocation limits (500 million
 samples, 50,000 a side). The second is the case that matters: about 200 of
-Thomas's Epson V700 and LS-50 film scans are LinearRaw DNGs, and the
+a set of local Epson V700 and LS-50 film scans are LinearRaw DNGs, and the
 largest V700 ones, 13920×14095 RGB 16-bit, are 588 million samples
 (1.2 GB uncompressed, no embedded preview).
 
@@ -40,7 +40,7 @@ largest V700 ones, 13920×14095 RGB 16-bit, are 588 million samples
   in a file under 500 MB. Any other frame over the limits stays
   unsupported, with the reason in the message. The probe and the reduced
   read run inside the decoder's panic containment, like rawler.
-- **Measured** (release, M-series laptop, a copy of Thomas's largest V700
+- **Measured** (release, M-series laptop, a copy of the largest local V700
   scan): inspect 0.28 s and 40 MB peak (it decoded the whole frame
   before, and panicked); `pwl render` at full size 3.7 s and 0.94 GB peak,
   at 2048 px 1.4 s and 0.54 GB. His smaller V700 and LS-50 DNGs, under the

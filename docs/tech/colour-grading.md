@@ -67,7 +67,7 @@ lightness step, the pivot and widths). All saturations and luminances at
   midtones, highlights or global; repeatable); Blending and Balance with
   `--set color_grading.blending=…`.
 
-**Measured against Lightroom.** On two virtual copies in Thomas's catalog
+**Measured against Lightroom.** On two virtual copies in a real catalog
 that differ from their masters by a grade (and white balance), the
 predicted Lightroom render (its master plus our grade's change) falls
 from a mean CIEDE2000 of 3.35 and 2.61 without the grade to 2.21 and 1.57

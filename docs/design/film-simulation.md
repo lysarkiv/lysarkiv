@@ -1,6 +1,6 @@
 # Exploration: spectral film simulation (#336)
 
-**Status:** exploration report, for Thomas's review. Nothing here is built
+**Status:** exploration report, for review. Nothing here is built
 in the app. The prototype that produced the numbers is throwaway and is not
 in the repository (see [The prototype](#the-prototype)). Follow-up issues
 for the real feature are drafted, not filed.
@@ -28,7 +28,7 @@ be, where it sits in our pipeline, and how to keep the licences right.
 - [10. How stocks and tables reach the app](#10-how-stocks-and-tables-reach-the-app)
 - [11. The crate and where it lives](#11-the-crate-and-where-it-lives)
 - [Step plan](#step-plan)
-- [Decisions for Thomas](#decisions-for-thomas)
+- [Open decisions](#open-decisions)
 
 ## Summary
 
@@ -53,7 +53,7 @@ be, where it sits in our pipeline, and how to keep the licences right.
   headers, behind a `film` cargo feature, as #336 decided. One new finding:
   spektrafilm's data licence asks that its name is not used in product
   branding without asking, so the crate needs another name or Andrea
-  Volpato's OK (see [Decisions](#decisions-for-thomas)).
+  Volpato's OK (see [Decisions](#open-decisions)).
 - **Spectral table: Arctic 2026 (beta04)**, licence not confirmed yet (see
   [section 6](#6-data-and-licences)), from spektrafilm itself, with the
   neutral print filters solved again for it. spektrafilm's filter values
@@ -790,7 +790,7 @@ Each step is a follow-up issue, split so lanes don't overlap:
 6. **Add from file** (can follow 5): the import, the copy into the data
    folder, format checks and fuzzing, per-file credits.
 
-## Decisions for Thomas
+## Open decisions
 
 1. **Engine B?** (Recommended above.)
 2. **The crate's name.** spektrafilm's data licence asks that its name is

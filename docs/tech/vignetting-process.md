@@ -2,7 +2,7 @@
 
 > Historical note: this page refers to the former `pwl` tool, removed in #503.
 
-Thomas: "Vignetting probably needs more than one slider: some vignettes are
+From #189: "Vignetting probably needs more than one slider: some vignettes are
 small but hard, and depending on the image shape they might have different
 shapes." Two controls answer it: a manual lens correction for lenses the
 embedded profile does not cover (the K10D, manual lenses, an over- or

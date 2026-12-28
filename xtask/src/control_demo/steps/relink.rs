@@ -5,7 +5,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
     relink(client, demo.photos, demo.folder, demo.dir)
 }
 
-/// A disk image mounted under /Volumes standing in for Thomas's NAS share,
+/// A disk image mounted under /Volumes standing in for a NAS share,
 /// detached when dropped; a plain folder where `hdiutil` is not there.
 struct Share {
     root: PathBuf,
@@ -64,7 +64,7 @@ impl Drop for Share {
     }
 }
 
-/// Missing photos and relinking (#227 step 4), as Thomas works: a folder
+/// Missing photos and relinking (#227 step 4), in a typical workflow: a folder
 /// is copied to the share (a disk image under /Volumes), the local copy
 /// goes to the Trash, the next scans propose the move, and Review… and
 /// Relink point the catalog at the share's copy with each photo's id and

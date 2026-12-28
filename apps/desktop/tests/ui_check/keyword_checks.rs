@@ -116,10 +116,10 @@ pub(super) fn keyword_tree_sidebar_dialogs_and_undo() {
     commands
         .execute(
             "library.keyword.assign",
-            &json!({ "keywords": "People|Thomas, to print" }),
+            &json!({ "keywords": "People|Ada, to print" }),
         )
         .expect("assign");
-    assert_eq!(paths_of(2), ["People › Thomas", "to print"]);
+    assert_eq!(paths_of(2), ["People › Ada", "to print"]);
     assert_eq!(steps(&ui), "Undo Add Keywords");
 
     // Counts include the levels below, each photo once.

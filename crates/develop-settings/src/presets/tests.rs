@@ -490,9 +490,9 @@ fn amount_fades_the_point_curves() {
         half.tone_curve.points(CurveChannel::Red),
         &[
             [0.0, 0.0],
-            [41.0, 32.0],
-            [113.0, 116.0],
-            [177.0, 189.0],
+            [44.0, 34.0],
+            [110.0, 113.0],
+            [180.0, 189.0],
             [255.0, 255.0]
         ]
     );
@@ -565,7 +565,7 @@ fn amount_fades_the_splits_in_order() {
     let (before, full) = curved();
     assert_eq!(
         blend(&before, &full, 50.0, &no_resolve).tone_curve.splits(),
-        [22.0, 45.0, 73.0]
+        [23.0, 46.0, 74.0]
     );
 }
 

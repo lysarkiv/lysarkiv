@@ -712,7 +712,7 @@ fn folder_choices_include_empty_roots_and_intermediate_folders_after_remount() {
 fn folder_rules_reject_ancestors_of_a_catalogued_root() {
     let workspace = Workspace::new("folder-ancestors");
     let (mut library, _) = catalog(&workspace);
-    let pictures = workspace.0.join("Users/tk/Pictures");
+    let pictures = workspace.0.join("Users/someone/Pictures");
     let root = library.open_root(&pictures).unwrap();
     let scan = library.begin_scan(root.id).unwrap();
     let file = SourceFile {
@@ -747,8 +747,8 @@ fn folder_rules_reject_ancestors_of_a_catalogued_root() {
     assert!(error.to_string().contains("there is no folder"), "{error}");
     let users_bare = users.rsplit('/').next().unwrap();
     assert!(library.check_rules(&rule(users_bare), None).is_err());
-    let tk = relative(&workspace.0.join("Users/tk"));
-    assert!(library.check_rules(&rule(&tk), None).is_err());
+    let home = relative(&workspace.0.join("Users/someone"));
+    assert!(library.check_rules(&rule(&home), None).is_err());
 
     // Legacy raw absolute paths, as `rule_folder` resolves them: every real
     // ancestor of the catalogued root (like `/Users` on a Mac home). A volume

@@ -13,7 +13,7 @@ pub const PAGES: [&str; 8] = [
     "font", "sliders", "buttons", "focus", "icons", "sections", "std", "motion",
 ];
 
-/// The window sizes Thomas works at, in logical pixels.
+/// The window sizes the lab is checked at, in logical pixels.
 pub const SIZES: [(&str, (u32, u32), &str); 2] = [
     ("13in", (1440, 891), "13\" · 1440×891 @2x"),
     ("27in", (2560, 1440), "27\" · 2560×1440 @2x"),

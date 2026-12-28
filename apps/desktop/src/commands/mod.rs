@@ -439,8 +439,8 @@ const DEVELOP_KEYS: &[KeyBinding] = &[
     key("develop", "Q", "develop.spot.toggle", ""),
     key("develop", "M", "develop.mask.toggle", ""),
     // L (for looks; P is Pick) jumps to the Presets section (#188).
-    // Provisional until Thomas confirms it: change it here and in the
-    // section's hint (ui/presets.slint).
+    // To change it, change it here and in the section's hint
+    // (ui/presets.slint).
     key("develop", "L", "develop.preset.focus", ""),
     key("develop", "Escape", "develop.color_mixer.target_cancel", ""),
     key("develop", "Escape", "develop.cancel_white_balance_pick", ""),

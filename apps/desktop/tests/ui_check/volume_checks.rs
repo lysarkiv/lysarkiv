@@ -272,8 +272,8 @@ fn offline_greys_without_a_write_missing_is_missing_and_the_question_is_asked() 
         .inject_volume_events(vec![VolumeEvent::Question(VolumeQuestion {
             volume,
             known: "photo on nas".to_owned(),
-            found: "photo on 192.168.1.20".to_owned(),
-            identity: "smb://192.168.1.20/photo".to_owned(),
+            found: "photo on 192.0.2.20".to_owned(),
+            identity: "smb://192.0.2.20/photo".to_owned(),
             mount_path: PathBuf::from("/Volumes/photo-1"),
             sampled: 8,
             matched: 8,
@@ -283,7 +283,7 @@ fn offline_greys_without_a_write_missing_is_missing_and_the_question_is_asked() 
     assert!(question.get_open());
     assert_eq!(
         question.get_title(),
-        r#"Is "photo on 192.168.1.20" the same as "photo on nas"?"#
+        r#"Is "photo on 192.0.2.20" the same as "photo on nas"?"#
     );
     let detail = question.get_detail().to_string();
     assert!(detail.contains("8 of 8 sampled photos"), "{detail}");
@@ -314,7 +314,7 @@ fn offline_greys_without_a_write_missing_is_missing_and_the_question_is_asked() 
     assert!(!question.get_open());
     assert_eq!(
         library.borrow().volumes_report()["question"]["found"],
-        "photo on 192.168.1.20"
+        "photo on 192.0.2.20"
     );
     // The answer goes to the monitor, which had not asked (injected).
     run(

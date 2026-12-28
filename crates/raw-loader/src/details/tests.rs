@@ -163,7 +163,7 @@ fn reads_exif_gps_and_the_recipe_in_either_byte_order() {
         let embedded = &details.embedded;
         assert_eq!(embedded.title.as_deref(), Some("The bridge"));
         assert_eq!(embedded.caption.as_deref(), Some("Morning <light>"));
-        assert_eq!(embedded.creators, ["Thomas Kjær"]);
+        assert_eq!(embedded.creators, ["Ada Bjørn"]);
         assert_eq!(
             embedded.location.sublocation.as_deref(),
             Some("Brooklyn Bridge")

@@ -81,7 +81,7 @@ Commands:
       them, longest first, at the end. --keep-open leaves the app running afterwards.
       --only offline runs only the offline previews step (#227), on a disk
       image standing in for a share; --only relink runs only the relinking
-      step (#227), Thomas's rsync-to-the-NAS-then-Trash workflow;
+      step (#227), the rsync-to-the-NAS-then-Trash workflow;
       --only lightroom-offline runs only the Lightroom import of a root on a
       volume that is not connected (#227 step 5), adopted when a disk image
       of that name mounts; --only presets-help runs only the preset imports

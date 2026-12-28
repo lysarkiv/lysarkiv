@@ -692,10 +692,10 @@ pub(super) fn info_panel_edits_metadata_in_the_catalog_and_the_filter_bar_search
     commands
         .execute(
             "info.set",
-            &serde_json::json!({ "field": "creator", "value": "Thomas Kjær" }),
+            &serde_json::json!({ "field": "creator", "value": "Ada Bjørn" }),
         )
         .expect("creator");
-    assert_eq!(field("creator").value, "Thomas Kjær");
+    assert_eq!(field("creator").value, "Ada Bjørn");
     assert!(!field("creator").mixed);
 
     // Undo and redo, as Edit ▸ Undo does.

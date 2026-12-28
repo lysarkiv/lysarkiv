@@ -84,7 +84,7 @@ pub(crate) mod tests {
         out
     }
 
-    /// The tags exiftool reports in Thomas's GFX 50R RAFs, written as the
+    /// The tags exiftool reports in local GFX 50R RAFs, written as the
     /// camera writes them (values only, no pixels).
     pub(crate) fn gfx_50r_recipe(writer: &Writer) -> Vec<Field> {
         vec![
@@ -103,7 +103,7 @@ pub(crate) mod tests {
         ]
     }
 
-    /// The tags exiftool reports in Thomas's XF10 RAFs: no grain or Color
+    /// The tags exiftool reports in local XF10 RAFs: no grain or Color
     /// Chrome tags, and a white balance shift not in steps of 20.
     pub(crate) fn xf10_recipe(writer: &Writer) -> Vec<Field> {
         vec![

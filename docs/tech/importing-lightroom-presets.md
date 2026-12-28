@@ -54,7 +54,7 @@ Lightroom-field → Lysarkiv table. Highlights of the mapping:
   toning tint (a saturation above 0) but no `ColorGrade*` field (made
   before Lightroom 10) gets Blending 100: Lightroom writes 100 when it
   upgrades split toning in use, as 510 of the 856 graded photos in
-  Thomas's catalog show, and keeps 50 for split toning left at 0 (all 627
+  a real catalog show, and keeps 50 for split toning left at 0 (all 627
   such photos).
 - Noise reduction (#321): `LuminanceSmoothing`,
   `LuminanceNoiseReductionDetail`, `…Contrast`, `ColorNoiseReduction`,

@@ -2,7 +2,7 @@
 
 > Historical note: this page refers to the former `pwl` tool, removed in #503.
 
-**Status:** reviewed. Thomas agreed with every recommended answer on
+**Status:** reviewed. Every recommended answer was agreed on
 2026-11-21; they are recorded under [Decisions](#decisions). **Step 1 (engine
 and schema) is implemented**; see [Masked local adjustments
 (#198)](../tech/masked-local-adjustments.md#masked-local-adjustments-198) in the
@@ -42,7 +42,7 @@ under the same lens gain and exposure; luminance is L\* with no pick, colour is 
 from the full-resolution source. Ranges are never culled on their own, and
 no smoothing pass was needed. With no ranges, renders are byte-identical.
 
-Thomas, on #198: "maybe we also at some point need the masked edit-type
+From #198: "maybe we also at some point need the masked edit-type
 overlay (that also could be a pulled gradient) … and this could possibly use
 the same underlying engine?" It can. A local adjustment is a **mask** (a
 weight from 0 to 1 at every point of the photo) plus a small set of **edits**
@@ -158,7 +158,7 @@ The panel, top to bottom:
 - **Footer.** Cancel (Esc) and Done (Enter), pinned below the scrolling
   content, as in the crop panel.
 
-**13" fit.** Thomas's direction for panels (from the review of these
+**13" fit.** The direction for panels (from the review of these
 proposals) is room over cramming: a panel may scroll, and its sections
 collapse, rather than rows being squeezed to fit. The masks panel fits the
 side panel at 1440 × 891 without scrolling anyway, as the crop panel (#177)
@@ -647,7 +647,7 @@ flowchart LR
 | Step | Scope | Visible result |
 |---|---|---|
 | 1. Engine and schema | Schema 17 and migration; `MaskShape` generalisation (vignette bytes pinned); linear and radial weights on CPU and GPU with support culling; local Exposure, Contrast, Highlights, Shadows and Saturation; `EditParameters`, render key and render-core; `Section::Masks` in copy and sync; `develop.mask.add/set/shape/remove` commands; benches | Masks made by command and pasted onto photos render everywhere, including export |
-| 2. Masks tool | M, the panel and its 13" fit test; on-canvas drawing and handles for both kinds; the Option overlay and O; undo labels; `ui.inspect`; control demo; title-bar button; user guide | Thomas draws gradients by hand |
+| 2. Masks tool | M, the panel and its 13" fit test; on-canvas drawing and handles for both kinds; the Option overlay and O; undo labels; `ui.inspect`; control demo; title-bar button; user guide | You draw gradients by hand |
 | 3. Local Temp/Tint | The cone-space adaptation, its constants recorded, CPU and GPU, tests | Warm a sunset sky, cool a shadow |
 | 4. Local Texture and Clarity | Per-pixel amounts in the spatial stage, its key extended, the drag bench, process gating | Smooth skin in a radial, add clarity to a foreground |
 | 5. Brush | Strokes, raster cache, K, size, feather, flow and erase, cost measured | Free-form masks |
@@ -657,7 +657,7 @@ Steps 3 and 4 are independent and can be done in either order.
 
 ## Decisions
 
-Thomas agreed with every recommended answer on 2026-11-21. Each is recorded
+Every recommended answer was agreed on 2026-11-21. Each is recorded
 here with its reasoning.
 
 1. **Tool or section?** Is the masks UI a modal tool that swaps the side
@@ -678,7 +678,7 @@ here with its reasoning.
 5. **Stacking.** Sum the parameters and clamp to the control's range (one
    evaluation per pixel), or apply masks one after another (unbounded, one
    evaluation per mask)? *Decided:* sum and clamp. Revisit only if
-   Thomas hits the limit in practice.
+   the limit is hit in practice.
 6. **Overlay look.** *Decided:* a translucent colour tint over the photo
    (Option held, O to keep it), rather than the vignette's grey matte, so the
    content stays visible while placing a mask.

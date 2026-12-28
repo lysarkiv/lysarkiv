@@ -724,8 +724,8 @@ pub(crate) mod tests {
    </rdf:Alt></d:title>
    <d:description><rdf:Alt><rdf:li xml:lang="x-default"><![CDATA[Morning <light>]]></rdf:li></rdf:Alt></d:description>
    <d:subject><rdf:Bag><rdf:li>New York</rdf:li><rdf:li>Places</rdf:li><rdf:li>&#x55;SA</rdf:li></rdf:Bag></d:subject>
-   <d:creator><rdf:Seq><rdf:li>Thomas Kjær</rdf:li></rdf:Seq></d:creator>
-   <d:rights><rdf:Alt><rdf:li xml:lang="x-default">© Thomas</rdf:li></rdf:Alt></d:rights>
+   <d:creator><rdf:Seq><rdf:li>Ada Bjørn</rdf:li></rdf:Seq></d:creator>
+   <d:rights><rdf:Alt><rdf:li xml:lang="x-default">© Ada</rdf:li></rdf:Alt></d:rights>
    <lr:hierarchicalSubject><rdf:Bag><rdf:li>Places|USA|New York</rdf:li></rdf:Bag></lr:hierarchicalSubject>
    <!-- a comment -->
   </rdf:Description>
@@ -778,8 +778,8 @@ pub(crate) mod tests {
         assert_eq!(descriptive.headline.as_deref(), Some("Bridge & river"));
         assert_eq!(descriptive.keywords, ["New York", "Places", "USA"]);
         assert_eq!(descriptive.hierarchical_keywords, ["Places|USA|New York"]);
-        assert_eq!(descriptive.creators, ["Thomas Kjær"]);
-        assert_eq!(descriptive.copyright.as_deref(), Some("© Thomas"));
+        assert_eq!(descriptive.creators, ["Ada Bjørn"]);
+        assert_eq!(descriptive.copyright.as_deref(), Some("© Ada"));
         assert_eq!(descriptive.rating, Some(3));
         assert_eq!(descriptive.label.as_deref(), Some("Red"));
         assert_eq!(

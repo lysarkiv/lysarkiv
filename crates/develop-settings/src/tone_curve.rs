@@ -376,8 +376,8 @@ pub(crate) mod tests {
     #[test]
     fn points_are_rounded_ordered_and_bounded() {
         assert_eq!(
-            sanitized_points(&[[255.0, 250.2], [36.4, 41.6], [-3.0, 300.0], [36.0, 9.0]]).unwrap(),
-            vec![[0.0, 255.0], [36.0, 42.0], [255.0, 250.0]]
+            sanitized_points(&[[255.0, 250.2], [34.4, 39.6], [-3.0, 300.0], [34.0, 9.0]]).unwrap(),
+            vec![[0.0, 255.0], [34.0, 40.0], [255.0, 250.0]]
         );
         assert!(sanitized_points(&[[0.0, 0.0]]).unwrap().is_empty());
         assert!(sanitized_points(&IDENTITY_POINTS).unwrap().is_empty());
@@ -396,7 +396,7 @@ pub(crate) mod tests {
     #[test]
     fn points_read_and_write_as_x_colon_y_pairs() {
         let points = parse_curve_points(" 0:0, 34:40 ,255:255").unwrap();
-        assert_eq!(points, vec![[0.0, 0.0], [36.0, 42.0], [255.0, 255.0]]);
+        assert_eq!(points, vec![[0.0, 0.0], [34.0, 40.0], [255.0, 255.0]]);
         assert_eq!(format_curve_points(&points), "0:0,34:40,255:255");
         assert_eq!(parse_curve_points("off"), Some(Vec::new()));
         assert_eq!(format_curve_points(&[]), "off");

@@ -56,7 +56,7 @@ editor's tab, and `develop.tone_curve.target {armed?}` /
 reports `tone_curve: {channel, targeting, edited, summary, splits,
 points, shown_points, active, marker}`. `pwl render --curve
 rgb=0:0,34:40,255:255 --curve red=… --curve-splits 20,42,72 --set
-tone_curve.shadows=-20` renders one.
+tone_curve.shadows=-16` renders one.
 
 **Editor.** A channel row (Parametric, RGB, R, G, B and the target
 button), the plot (150 px) over the dimmed histogram and, under the
@@ -84,9 +84,9 @@ the tool's). Lightroom's shortcut for it needs Alt, so it has none here
 (Danish keyboard); Esc ends it and it and the white balance eyedropper end
 each other.
 
-**Measured against Lightroom.** Two test RAFs with a made-up preset's
+**Measured against Lightroom.** Two local RAFs with a third-party preset's
 curves, rendered by `pwl render` and compared with Lightroom's own
-previews: the curve takes most of the way. With matching Basic values too,
+previews: the curve takes most of the way. With the local Basic values too,
 DSCF1659's mean CIEDE2000 falls from 10.5 without the curve to 8.2 with
 it (6.5 with exposure matched), and DSCF1577's histogram intersection
 rises from 0.80 to 0.90 at matched exposure. The gap left is the HSL and

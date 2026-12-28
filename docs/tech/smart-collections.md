@@ -95,7 +95,7 @@ schema change: v8's `collections.rules_json` holds the rules and
   lists it with that rule and why. Imported smart collections are placed
   like collections (`lightroom_items`, merge by name); a re-import keeps an
   existing one, and the import's undo keeps one whose rules were edited
-  since. On a copy of Thomas's Lightroom catalog 11 of 15 smart collections import;
+  since. On a copy of a real Lightroom catalog 11 of 15 smart collections import;
   the rest use *File type is Video*, *Has GPS data* and *Edit date*.
 - **Cost.** `smart_collections_at_scale` (ignored test in
   `crates/catalog-sqlite/tests/smart.rs`) on 100,000 synthetic photos,

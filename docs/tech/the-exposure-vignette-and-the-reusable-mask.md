@@ -2,7 +2,7 @@
 
 > Historical note: this page refers to the former `pwl` tool, removed in #503.
 
-Thomas, on #189's vignette: "It looks to just be a dark/white overlaid
+From #189's vignette: "It looks to just be a dark/white overlaid
 mask? That might work for darkening an image, but for brightening it I'd
 like vignetting to actually raise the exposure level (preferably in a
 clever way) of the parts exposed by the mask." The Effects vignette's
@@ -58,12 +58,12 @@ default style is now an exposure change under its mask.
   tiled shader, and takes the pieces' `uniform()` values directly.
 - **Measured** (`pwl render --size 1200`, corner patches against the
   centre in linear light, and the share of pixels with a channel at 255 in
-  the outer ring, d > 0.75; private before/after in
-  `~/Desktop/pwl-quality-check/p197`): at +50, #189's vignette moved the
-  corners +2.3…+5.4 EV (it blends towards white, so it reads as fog), the
-  exposure vignette +0.9…+1.05 EV; at +100, 4.8–6.0 % of the outer ring
-  clipped with Paint and 0.00 % with Exposure (the GFX 50R DSCF1753, with a
-  bright sky, kept its 0.05 % unchanged). At −50 both darken about 1 EV
+  the outer ring, d > 0.75; private before/after measured locally): at
+  +50, #189's vignette moved the corners +2.3…+5.4 EV (it blends towards
+  white, so it reads as fog), the exposure vignette +0.9…+1.05 EV; at
+  +100, 4.8–6.0 % of the outer ring clipped with Paint and 0.00 % with
+  Exposure (the GFX 50R DSCF1753, with a bright sky, kept its 0.05 %
+  unchanged). At −50 both darken about 1 EV
   (Exposure −1.0…−1.1, Paint −0.98); at −100 Paint crushes the corners
   (−6 to −7 EV, near black) and Exposure is the stated −2 EV (−2.0…−2.2).
   Paint renders byte for byte as main's vignette on all five test photos

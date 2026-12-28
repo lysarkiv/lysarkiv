@@ -1,6 +1,6 @@
 //! Missing photos and relinking (#227 step 4) on the real window, catalog
-//! and Library, as Thomas works: he rsyncs a folder from the local disk to
-//! his NAS (a temporary folder stands in for the share), moves the local
+//! and Library, in a typical workflow: a folder is rsynced from the local
+//! disk to a NAS (a temporary folder stands in for the share), moves the local
 //! copy to the Trash, and one click on the banner's Review… and one on
 //! Relink point the catalog at the NAS copy, keeping every photo's id and
 //! work. A copy of one photo kept elsewhere on the share all along is

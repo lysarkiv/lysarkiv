@@ -474,7 +474,8 @@ impl CurveTable {
 mod tests {
     use super::*;
 
-    /// A made-up preset (#248), as Lightroom stores it.
+    /// A made-up preset (#248) using every kind of curve, as Lightroom
+    /// stores it.
     fn preset() -> ToneCurves {
         ToneCurves {
             parametric: ParametricCurve {

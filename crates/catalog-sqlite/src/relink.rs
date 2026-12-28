@@ -1947,8 +1947,8 @@ mod tests {
             ("Pictures".to_owned(), String::new())
         );
         assert_eq!(
-            move_prefixes("Users/tk/Trip/Day 2", "photos/Trip/Day 2"),
-            ("Users/tk".to_owned(), "photos".to_owned())
+            move_prefixes("Users/someone/Trip/Day 2", "photos/Trip/Day 2"),
+            ("Users/someone".to_owned(), "photos".to_owned())
         );
         assert_eq!(
             move_prefixes("Trip/Day 2", "Flat"),
