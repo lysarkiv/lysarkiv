@@ -210,7 +210,7 @@ fn the_loupe_reads_no_raw_until_a_zoom() {
     wait(&ui, &library, "its developed thumbnail", &|| {
         let library = library.borrow();
         library
-            .photos()
+            .whole_photos()
             .iter()
             .find(|photo| photo.id == ids[2])
             .is_some_and(|photo| library.tile_look(photo) == (Some("developed"), true))
@@ -279,7 +279,7 @@ fn edit_behind_the_library(catalog: &Path, version: &catalog_sqlite::VersionId) 
 fn tile_look(library: &RefCell<LibraryController>, photo: &PhotoId) -> Option<&'static str> {
     let library = library.borrow();
     library
-        .photos()
+        .whole_photos()
         .iter()
         .find(|row| &row.id == photo)
         .and_then(|row| library.tile_look(row).0)

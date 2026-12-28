@@ -260,8 +260,6 @@ impl LibraryStep {
     }
 }
 
-/// A preset import's undo or redo label, with the presets changed since
-/// that it left alone.
 /// The drives that are network shares (#526). An external disk counts as
 /// local: it reads about as fast as an internal one. A drive of unknown
 /// kind (known only from a path) does too, as it did before.
@@ -272,6 +270,8 @@ fn network_volumes(list: &[VolumeStatus]) -> HashSet<VolumeId> {
         .collect()
 }
 
+/// A preset import's undo or redo label, with the presets changed since
+/// that it left alone.
 fn presets_kept_label(label: String, kept: Option<usize>, how: &str) -> String {
     match kept {
         None | Some(0) => label,
