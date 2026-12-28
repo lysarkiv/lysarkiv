@@ -637,16 +637,101 @@ fn a_library_v9_catalog_gains_offline_previews() {
         library.library_component_version().unwrap(),
         LIBRARY_COMPONENT_VERSION
     );
+    // v10 gives it the trial default, *Selected*, which v21 moves to *As
+    // viewed*; the rules stay.
     let settings = settings_of(&library, volume);
-    assert_eq!(settings.policy, PreviewPolicy::Selected);
+    assert_eq!(settings.policy, PreviewPolicy::Viewed);
     assert_eq!(settings.rules, PreviewRules::default());
     // Thumbnails made before stay where they were: in the cache.
     let usage = library.preview_usage().unwrap();
     assert_eq!(usage[&volume].cached_thumbnails, 5);
     assert_eq!(usage[&volume].durable_thumbnails, 0);
-    assert_eq!(
-        needs(&library, volume, &ids),
-        [Pinned, Viewed, Viewed, Viewed, Viewed]
-    );
+    assert_eq!(needs(&library, volume, &ids), [Viewed; 5]);
     assert!(library.folder_marks().unwrap().is_empty());
+}
+
+/// Library v21 (#526): drives on *Selected* move to *As viewed*, keeping
+/// their rules; *None*, *As viewed* and *All* stay. A catalog already at
+/// v21 is left alone, so *Selected* picked again stays.
+#[test]
+fn a_library_v20_catalog_moves_selected_drives_to_as_viewed() {
+    let workspace = Workspace::new("v20");
+    let (mut library, first, _) = catalog(&workspace);
+    let rules = PreviewRules {
+        min_rating: Some(4),
+        ..PreviewRules::default()
+    };
+    let mut volumes = vec![(first, PreviewPolicy::Selected)];
+    for (index, policy) in [
+        PreviewPolicy::None,
+        PreviewPolicy::Viewed,
+        PreviewPolicy::All,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mount = workspace.0.join(format!("drive-{index}"));
+        fs::create_dir_all(&mount).unwrap();
+        let volume = library
+            .add_volume(
+                &VolumeIdentity {
+                    kind: Some(VolumeKind::External),
+                    name: Some(format!("drive-{index}")),
+                    ..VolumeIdentity::default()
+                },
+                &mount,
+                VolumeState::Online,
+            )
+            .expect("volume");
+        volumes.push((volume, policy));
+    }
+    for (volume, policy) in &volumes {
+        library
+            .set_preview_policy(*volume, *policy, Some(&rules))
+            .unwrap();
+    }
+    drop(library);
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    raw.execute(
+        "UPDATE catalog_components SET version = 20 WHERE component = 'library'",
+        [],
+    )
+    .expect("downgrade");
+    drop(raw);
+
+    let mut library = Library::open(&workspace.catalog()).expect("migrate");
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 21);
+    assert_eq!(library.library_component_version().unwrap(), 21);
+    assert!(
+        catalog_sqlite::catalog_backups(&workspace.catalog())
+            .unwrap()
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with("-before-library-v21"))
+    );
+    let policies = |library: &Library| -> Vec<(PreviewPolicy, PreviewRules)> {
+        volumes
+            .iter()
+            .map(|(volume, _)| {
+                let settings = settings_of(library, *volume);
+                (settings.policy, settings.rules)
+            })
+            .collect()
+    };
+    assert_eq!(
+        policies(&library),
+        [
+            (PreviewPolicy::Viewed, rules),
+            (PreviewPolicy::None, rules),
+            (PreviewPolicy::Viewed, rules),
+            (PreviewPolicy::All, rules),
+        ]
+    );
+
+    // Already at v21: picked again, *Selected* stays.
+    library
+        .set_preview_policy(first, PreviewPolicy::Selected, None)
+        .unwrap();
+    drop(library);
+    let library = Library::open(&workspace.catalog()).expect("reopen");
+    assert_eq!(settings_of(&library, first).policy, PreviewPolicy::Selected);
 }

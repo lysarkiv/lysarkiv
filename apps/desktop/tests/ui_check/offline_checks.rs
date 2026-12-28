@@ -179,7 +179,9 @@ fn offline_previews_sheet_marks_filter_loupe_develop_and_export() {
     });
     let row = sheet.get_volumes().row_data(0).expect("the share");
     assert_eq!(row.name, "Studio NAS");
-    assert_eq!(row.policy, "selected", "the trial default");
+    // v10 gave the startup disk the trial default, Selected; v21 moves
+    // drives on it to As viewed (#526).
+    assert_eq!(row.policy, "viewed", "the default");
     let choices: Vec<String> = row
         .choices
         .iter()

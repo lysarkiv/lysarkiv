@@ -122,6 +122,9 @@
 //!   every change to a table smart collection rules read, so the smart
 //!   counts follow those changes and not every commit (#518). See
 //!   [`crate::rule_inputs`]. Schema only.
+//! - `library` v21: drives on the old trial default, *Selected*, move to
+//!   *As viewed*, the default for new drives since #526. *None* and *All*
+//!   stay. Data only.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -136,7 +139,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 20;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 21;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -277,6 +280,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 20,
         apply: crate::rule_inputs::migrate,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 21,
+        apply: library_v21_viewed_previews,
         rebuilds_tables: false,
     },
 ];
@@ -1540,6 +1549,18 @@ fn library_v10_previews(transaction: &Transaction<'_>) -> Result<(), CatalogErro
              key TEXT PRIMARY KEY,
              value TEXT NOT NULL
          ) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
+/// The `library` v21 migration (#526): drives still on *Selected*, the
+/// trial default every drive got in v10, move to *As viewed*, which new
+/// drives start on. Their rules stay, so picking *Selected* again brings
+/// them back. *None* and *All* were chosen by hand and stay.
+fn library_v21_viewed_previews(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    transaction.execute(
+        "UPDATE volumes SET preview_policy = 'viewed' WHERE preview_policy = 'selected'",
+        [],
     )?;
     Ok(())
 }
