@@ -199,38 +199,6 @@ fn large_offline_bench() {
         std::thread::sleep(Duration::from_millis(500));
         child
     });
-    // What the Lightroom thumbnail task holds before any folder opens: its
-    // work list and the preview index it looks the photos up in (#520).
-    {
-        let db = catalog_sqlite::Library::open(&catalog).expect("catalog");
-        let before = heap_in_use();
-        let work = db.lightroom_thumbnail_work().expect("work");
-        let listed = heap_in_use();
-        let index = lightroom_import::previews::PreviewIndex::read(&fixture.catalog);
-        let (work_bytes, index_bytes) = (listed - before, heap_in_use() - listed);
-        eprintln!(
-            "bench518: Lightroom thumbnail work list of {} photos {:.1} MB, preview index of {} {:.1} MB",
-            work.len(),
-            work_bytes / 1e6,
-            index.len(),
-            index_bytes / 1e6,
-        );
-        // Each photo had its own copy of the catalog path (about 230 bytes
-        // a photo), and the index was a map (about 230 bytes an image).
-        // Small runs are left out: fixed costs count too much there.
-        if work.len() >= 50_000 {
-            let per_photo = work_bytes / work.len() as f64;
-            assert!(
-                per_photo < 185.0,
-                "the Lightroom thumbnail work list holds {per_photo:.0} bytes a photo"
-            );
-            let per_image = index_bytes / index.len() as f64;
-            assert!(
-                per_image < 205.0,
-                "the Lightroom preview index holds {per_image:.0} bytes an image"
-            );
-        }
-    }
     eprintln!("bench518: before opening Archive: {}", memory());
     let opened = Instant::now();
     super::click_id(&mut ui, &format!("sidebar.{key}"));
@@ -350,6 +318,41 @@ fn large_offline_bench() {
 
     installed.shutdown();
     library.borrow_mut().shutdown();
+
+    // The Lightroom thumbnail task's work list and the preview index it
+    // looks the photos up in (#520), read once every thread has stopped so
+    // nothing else changes the heap. The smallest of three reads is kept.
+    let db = catalog_sqlite::Library::open(&catalog).expect("catalog");
+    let (mut work_bytes, mut index_bytes) = (f64::MAX, f64::MAX);
+    let (mut photos, mut images) = (0, 0);
+    for _ in 0..3 {
+        let before = heap_in_use();
+        let work = db.lightroom_thumbnail_work().expect("work");
+        let listed = heap_in_use();
+        let index = lightroom_import::previews::PreviewIndex::read(&fixture.catalog);
+        work_bytes = work_bytes.min(listed - before);
+        index_bytes = index_bytes.min(heap_in_use() - listed);
+        (photos, images) = (work.len(), index.len());
+    }
+    eprintln!(
+        "bench518: Lightroom thumbnail work list of {photos} photos {:.1} MB, preview index of {images} {:.1} MB",
+        work_bytes / 1e6,
+        index_bytes / 1e6,
+    );
+    // Each photo had its own copy of the catalog path: about 230 bytes a
+    // photo. Small fixtures are left out, as fixed costs count too much
+    // there. The index has no limit: the heap it shows moves by several MB
+    // between reads of the same index (17 to 24 MB as a sorted list, 23 to
+    // 26 MB as a map), more than the change.
+    if offline >= 50_000 {
+        let per_photo = work_bytes / photos as f64;
+        assert!(
+            per_photo < 185.0,
+            "the Lightroom thumbnail work list holds {per_photo:.0} bytes a photo"
+        );
+    }
+    drop(db);
+
     drop(library);
     drop(ui);
     let _ = std::fs::remove_dir_all(&workspace);
