@@ -69,7 +69,7 @@ pub enum Placed {
 }
 
 /// The prefix of every temporary export file.
-pub const TEMP_PREFIX: &str = ".pwl-export-";
+pub const TEMP_PREFIX: &str = ".lysarkiv-export-";
 
 /// A temporary file that is removed unless it was renamed.
 struct TempFile {

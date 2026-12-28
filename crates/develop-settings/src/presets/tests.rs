@@ -9,7 +9,7 @@ use image_domain::{Lut3d, VignetteStyle};
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "pwl188-presets-{name}-{}-{:?}",
+        "lysarkiv188-presets-{name}-{}-{:?}",
         std::process::id(),
         Instant::now()
     ));
@@ -61,6 +61,21 @@ fn preset_json(body: serde_json::Value) -> String {
         .expect("object")
         .extend(body.as_object().expect("object").clone());
     value.to_string()
+}
+
+#[test]
+fn a_legacy_preset_is_written_with_the_lysarkiv_format() {
+    let text = preset_json(serde_json::json!({
+        "format": "photo-workflow-lab-preset",
+        "controls": {"light.exposure": 0.5},
+    }));
+    let (preset, warnings) = Preset::decode(&text).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let written = preset.encode();
+    let json: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(json["format"], "lysarkiv-preset");
+    assert_eq!(json["controls"]["light.exposure"], 0.5);
+    assert_eq!(Preset::decode(&written).unwrap().0.encode(), written);
 }
 
 #[test]

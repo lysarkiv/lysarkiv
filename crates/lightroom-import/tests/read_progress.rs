@@ -7,7 +7,7 @@ use lightroom_import::{Catalog, Plan, Policy, ReadError, ReadObserver, synthetic
 
 #[test]
 fn read_progress_is_ordered_and_counted() {
-    let dir = std::env::temp_dir().join(format!("pwl335-progress-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv335-progress-{}", std::process::id()));
     let fixture = synthetic::create(&dir).unwrap();
     let library = Library::open(&dir.join("library.sqlite3")).unwrap();
     let original = std::fs::read(&fixture.catalog).unwrap();
@@ -68,7 +68,7 @@ fn read_progress_is_ordered_and_counted() {
 
 #[test]
 fn cancelling_during_matching_returns_no_partial_plan_and_writes_nothing() {
-    let dir = std::env::temp_dir().join(format!("pwl335-cancel-match-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv335-cancel-match-{}", std::process::id()));
     let fixture = synthetic::create(&dir).unwrap();
     let library = Library::open(&dir.join("library.sqlite3")).unwrap();
     let source_before = std::fs::read(&fixture.catalog).unwrap();
@@ -111,7 +111,7 @@ fn cancelling_during_matching_returns_no_partial_plan_and_writes_nothing() {
 
 #[test]
 fn catalog_preview_and_develop_reads_respect_cancellation() {
-    let dir = std::env::temp_dir().join(format!("pwl335-cancel-read-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv335-cancel-read-{}", std::process::id()));
     let fixture = synthetic::create(&dir).unwrap();
     for step in [
         "Reading photos and virtual copies",
@@ -157,7 +157,7 @@ fn import_reports_preparation_and_writes_and_cancel_rolls_back() {
         Some("Writing photos to the archive"),
     ] {
         let dir =
-            std::env::temp_dir().join(format!("pwl364-apply-{}-{stop:?}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv364-apply-{}-{stop:?}", std::process::id()));
         let fixture = synthetic::create(&dir).unwrap();
         let target = dir.join("library.sqlite3");
         let mut library = Library::open(&target).unwrap();

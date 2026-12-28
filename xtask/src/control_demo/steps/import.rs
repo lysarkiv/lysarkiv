@@ -131,7 +131,7 @@ fn import(
     };
 
     // The folder's photos on a "card", a day of five among them.
-    let originals = card_photos(folder, "photo-workflow import demo")?;
+    let originals = card_photos(folder, "lysarkiv import demo")?;
     let count = originals.len() as u64;
     check(count >= 2, "the folder has two photos to import")?;
     let _ = fs::remove_dir_all(dir.join("import"));

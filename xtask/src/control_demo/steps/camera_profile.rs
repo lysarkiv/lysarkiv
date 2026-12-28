@@ -9,7 +9,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
 /// Synthetic", per fixture camera, written by the demo (never an Adobe or
 /// VSCO file) into its own folder, which every launch reads instead of
 /// the machine's profile folders.
-const SYNTHETIC_PROFILE: &str = "PWL Synthetic";
+const SYNTHETIC_PROFILE: &str = "Lysarkiv Synthetic";
 const PROFILE_CAMERAS: [&str; 4] = [
     "Fujifilm GFX 50R",
     "Fujifilm X-Pro2",

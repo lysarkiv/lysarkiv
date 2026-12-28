@@ -59,7 +59,8 @@ fn row_name(ui: &Harness, control: &str) -> (String, bool) {
 
 #[test]
 fn the_colour_mixer_shows_a_band_or_a_channel_and_calibration_names_its_changes() {
-    let workspace = std::env::temp_dir().join(format!("pwl249-mixer-ui-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv249-mixer-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");
@@ -281,7 +282,8 @@ fn the_colour_mixer_shows_a_band_or_a_channel_and_calibration_names_its_changes(
 fn a_target_drag_ended_early_leaves_nothing_behind() {
     use crate::colour_mixer::{Channel, MixerView, TargetDrag};
 
-    let workspace = std::env::temp_dir().join(format!("pwl249-mixer-drag-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv249-mixer-drag-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");

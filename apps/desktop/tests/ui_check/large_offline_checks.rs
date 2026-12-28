@@ -42,15 +42,14 @@ fn sidebar_row(library: &LibraryController, kind: &str, name: &str) -> Option<Va
 }
 
 /// `cargo test --release -p lysarkiv --test checks large_offline_bench --
-/// --ignored --nocapture`; `PWL_LARGE_OFFLINE` sets the photo count.
+/// --ignored --nocapture`; `LYSARKIV_LARGE_OFFLINE` sets the photo count.
 #[test]
 #[ignore = "a benchmark: about a minute"]
 fn large_offline_bench() {
-    let offline: usize = std::env::var("PWL_LARGE_OFFLINE")
-        .ok()
+    let offline: usize = lysarkiv_env::var("LYSARKIV_LARGE_OFFLINE")
         .and_then(|value| value.parse().ok())
         .unwrap_or(105_000);
-    let workspace = PathBuf::from("/tmp").join(format!("pwl518-bench-{}", std::process::id()));
+    let workspace = PathBuf::from("/tmp").join(format!("lysarkiv518-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let started = Instant::now();
@@ -131,14 +130,14 @@ fn large_offline_bench() {
         );
     };
     settle(&mut ui, &library, 20);
-    if let Some(keep) = std::env::var_os("PWL_KEEP_CATALOG") {
+    if let Some(keep) = lysarkiv_env::var_os("LYSARKIV_KEEP_CATALOG") {
         std::fs::copy(&catalog, keep).expect("keep the catalog");
     }
 
     // Open the big folder with its subfolders.
     let archive = sidebar_row(&library.borrow(), "folder", "Archive").expect("Archive");
     let key = archive["key"].as_str().expect("key").to_owned();
-    let sampler = std::env::var_os("PWL_SAMPLE").map(|out| {
+    let sampler = lysarkiv_env::var_os("LYSARKIV_SAMPLE").map(|out| {
         let child = std::process::Command::new("sample")
             .args([
                 &std::process::id().to_string(),
@@ -214,7 +213,8 @@ fn imported(
     synthetic::LargeOfflineFixture,
     PathBuf,
 ) {
-    let workspace = PathBuf::from("/tmp").join(format!("pwl518-{name}-{}", std::process::id()));
+    let workspace =
+        PathBuf::from("/tmp").join(format!("lysarkiv518-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let fixture =

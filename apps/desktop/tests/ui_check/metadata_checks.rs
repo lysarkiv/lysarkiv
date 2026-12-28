@@ -978,7 +978,7 @@ fn sidecars_are_opt_in_and_keyword_changes_reach_other_folders() {
     assert_eq!(read(&original).title.as_deref(), Some("From the catalog"));
     assert_eq!(read(&original).caption.as_deref(), Some("Outside caption"));
     assert_eq!(
-        fs::read_to_string(a.join("first.xmp.pwl-backup")).unwrap(),
+        fs::read_to_string(a.join("first.xmp.lysarkiv-backup")).unwrap(),
         outside
     );
 

@@ -25,7 +25,7 @@ usage: lysarkiv-style-lab [all|export|measure|record|run] [--out DIR] [--size 13
   all      measure, export and record (the default)
   export   the gallery pages as PNGs, both themes, 13\" and 27\", at 2x
   measure  the motion variants' feel on the Develop bench (feel.md, feel.json)
-  record   the motion variants as mp4 (needs ffmpeg; PWL_FFMPEG overrides)
+  record   the motion variants as mp4 (needs ffmpeg; LYSARKIV_FFMPEG overrides)
   run      the lab as a live window on the app's renderer
            (1-8 pages, T theme, S saves a snapshot); --run does the same
 

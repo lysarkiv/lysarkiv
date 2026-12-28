@@ -1,8 +1,7 @@
 use super::*;
 
 pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
-    let Some(source) = std::env::var_os("LYSARKIV_FILM_PACK")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
+    let Some(source) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK")
     else {
         if std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref() == Ok("1") {
             return Err("Set LYSARKIV_FILM_PACK to the starter pack ZIP.".into());

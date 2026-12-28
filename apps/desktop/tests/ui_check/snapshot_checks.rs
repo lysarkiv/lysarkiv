@@ -5,7 +5,7 @@ use super::*;
 /// Photo menu, in Graphite and Warm, at 13" (1440x891) and
 /// 27" (2560x1440), both at 2x as on a Retina screen. Drawn by the software
 /// renderer, so Develop's viewport is empty (no GPU). Run with
-/// `PHOTO_WORKFLOW_UI_SNAPSHOT=/path/prefix cargo test --release -p
+/// `LYSARKIV_UI_SNAPSHOT=/path/prefix cargo test --release -p
 /// lysarkiv -- --ignored ui_rollout_screenshots`.
 pub(super) fn ui_rollout_screenshots() {
     require_raw_fixtures!(@three);

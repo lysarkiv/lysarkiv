@@ -766,7 +766,7 @@ mod tests {
     fn a_job_for_the_photo_in_develop_renders_from_its_mosaic() {
         require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
         let workspace =
-            std::env::temp_dir().join(format!("pwl-developed-mosaic-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv-developed-mosaic-{}", std::process::id()));
         let renderer = DevelopedRenderer::new(ThumbnailStore::new(&workspace.join("cache")), None);
         let (open, other) = (
             PhotoId::from_catalog("open"),
@@ -812,7 +812,7 @@ mod tests {
     fn dropping_the_renderer_does_not_wait_for_a_stuck_decode() {
         use crate::quit::stuck::{DROP_BOUND, StuckFile, settle, time_drop};
         let workspace =
-            std::env::temp_dir().join(format!("pwl-developed-stuck-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv-developed-stuck-{}", std::process::id()));
         let stuck = StuckFile::at(workspace.join("stuck.RAF"));
         let renderer = DevelopedRenderer::new(ThumbnailStore::new(&workspace.join("cache")), None);
         renderer.set_visible([PhotoId::from_catalog("stuck")].into());

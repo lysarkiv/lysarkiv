@@ -111,11 +111,7 @@ pub fn install(app: &AppWindow, registry: &Registry) {
 fn open(app: &AppWindow, path: &Path) -> Result<(), String> {
     app.global::<HelpState>()
         .set_last_opened(path.display().to_string().into());
-    if crate::test_support::enabled()
-        || std::env::var_os(NO_OPEN)
-            .or_else(|| std::env::var_os("PHOTO_WORKFLOW_NO_OPEN"))
-            .is_some()
-    {
+    if crate::test_support::enabled() || lysarkiv_env::var_os(NO_OPEN).is_some() {
         return Ok(());
     }
     let opener = if cfg!(target_os = "macos") {
@@ -162,7 +158,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("pwl-help-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lysarkiv-help-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

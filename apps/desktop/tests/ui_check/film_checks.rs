@@ -5,15 +5,13 @@ use serde_json::json;
 /// stage, which is global, and the first checks the panel without one.
 #[test]
 fn film_pack_selection_edits_missing_data_and_live_preview() {
-    let Some(starter) = std::env::var_os("LYSARKIV_FILM_PACK")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_FILM_PACK"))
-    else {
+    let Some(starter) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK") else {
         assert_ne!(
             std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(),
             Ok("1"),
-            "set PHOTO_WORKFLOW_FILM_PACK to the starter pack ZIP"
+            "set LYSARKIV_FILM_PACK to the starter pack ZIP"
         );
-        eprintln!("Skipping Film UI check: set PHOTO_WORKFLOW_FILM_PACK to the starter pack ZIP.");
+        eprintln!("Skipping Film UI check: set LYSARKIV_FILM_PACK to the starter pack ZIP.");
         return;
     };
     pack_selection_edits_and_missing_data(Path::new(&starter));

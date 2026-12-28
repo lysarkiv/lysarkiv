@@ -10,7 +10,8 @@ use preset_import::profiles::{Inventory, Problem, ProfileReview};
 
 #[test]
 fn a_profile_only_in_an_extra_folder_counts_as_installed() {
-    let root = std::env::temp_dir().join(format!("pwl436-profile-dirs-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("lysarkiv436-profile-dirs-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let extra = root.join("extra-profiles");
     let pack = root.join("pack");

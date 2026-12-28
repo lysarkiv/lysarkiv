@@ -1113,7 +1113,7 @@ fn smart_collections_at_scale() {
         library.all_photos(&PhotoFilter::default()).unwrap().len()
     });
     println!("for comparison, All Photos' grid load ({all} photos): {took:.1} ms");
-    if let Some(keep) = std::env::var_os("PWL_SMART_BENCH_KEEP") {
+    if let Some(keep) = lysarkiv_env::var_os("LYSARKIV_SMART_BENCH_KEEP") {
         drop(library);
         fs::copy(workspace.catalog(), keep).unwrap();
     }

@@ -5,12 +5,12 @@
 //! The corpus is `xtask/raw-corpus.json`: CC0 files from the DNGLab RawDB
 //! (<https://rawdb.dnglab.org>), each pinned by SHA-256 with the tier it is
 //! expected at. They are downloaded once into a cache outside the
-//! repository (`~/Library/Caches/pwl-raw-corpus`, or `--cache DIR`, or
-//! `PWL_RAW_CORPUS_CACHE`) and never committed.
+//! repository (`~/Library/Caches/lysarkiv-raw-corpus`, or `--cache DIR`, or
+//! `LYSARKIV_RAW_CORPUS_CACHE`) and never committed.
 //!
 //! The SHA-256 is a file's identity; where it comes from is not. Each file
 //! is fetched from the first source that has it: every mirror (`--source
-//! BASE`, repeatable, then `PWL_RAW_CORPUS_SOURCE`, whitespace-separated,
+//! BASE`, repeatable, then `LYSARKIV_RAW_CORPUS_SOURCE`, whitespace-separated,
 //! then the manifest's `mirrors`), as `BASE/<sha256>.<extension>`, the
 //! cache's own layout, and last RawDB. A mirror is the cache's files
 //! uploaded as they are, for example as release assets; only CC0 files may
@@ -55,13 +55,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const MANIFEST: &str = "raw-corpus.json";
-const CACHE_VARIABLE: &str = "PWL_RAW_CORPUS_CACHE";
-const SOURCE_VARIABLE: &str = "PWL_RAW_CORPUS_SOURCE";
+const CACHE_VARIABLE: &str = "LYSARKIV_RAW_CORPUS_CACHE";
+const SOURCE_VARIABLE: &str = "LYSARKIV_RAW_CORPUS_SOURCE";
 /// The process an unpinned corpus file is developed at, as the fixtures
 /// are pinned.
 const DEFAULT_PROCESS: ProcessVersion = ProcessVersion::V4;
 /// Set by the debug build when it reruns itself in release.
-const RELEASE_VARIABLE: &str = "PWL_RAW_CORPUS_RELEASE";
+const RELEASE_VARIABLE: &str = "LYSARKIV_RAW_CORPUS_RELEASE";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -302,23 +302,43 @@ pub(crate) fn sha256(path: &Path) -> Result<String, Box<dyn Error>> {
         .collect())
 }
 
-fn default_cache() -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(cache) = std::env::var_os(CACHE_VARIABLE) {
-        return Ok(PathBuf::from(cache));
+struct Cache {
+    current: PathBuf,
+    legacy: Option<PathBuf>,
+}
+
+impl Cache {
+    fn under(home: &Path) -> Self {
+        let parent = home.join("Library/Caches");
+        Self {
+            current: parent.join("lysarkiv-raw-corpus"),
+            legacy: Some(parent.join("pwl-raw-corpus")),
+        }
+    }
+}
+
+fn cache_for(path: Option<PathBuf>) -> Result<Cache, Box<dyn Error>> {
+    if let Some(current) = path.or_else(|| lysarkiv_env::var_os(CACHE_VARIABLE).map(PathBuf::from))
+    {
+        return Ok(Cache {
+            current,
+            legacy: None,
+        });
     }
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    Ok(PathBuf::from(home).join("Library/Caches/pwl-raw-corpus"))
+    Ok(Cache::under(Path::new(&home)))
 }
 
 /// The cached copy of `file`, downloaded (with `curl`) and checked against
 /// its SHA-256 if it is not there yet; `None` when offline and missing.
 fn fetch(
     file: &CorpusFile,
-    cache: &Path,
+    cache: &Cache,
     mirrors: &[String],
     offline: bool,
 ) -> Result<Option<PathBuf>, Box<dyn Error>> {
-    let target = cache.join(format!("{}.{}", file.sha256, file.extension()));
+    let name = format!("{}.{}", file.sha256, file.extension());
+    let target = cache.current.join(&name);
     if target.is_file() {
         if sha256(&target)? == file.sha256 {
             return Ok(Some(target));
@@ -329,10 +349,19 @@ fn fetch(
         );
         fs::remove_file(&target)?;
     }
+    if let Some(legacy) = &cache.legacy {
+        let path = legacy.join(&name);
+        if path.is_file() {
+            if sha256(&path)? == file.sha256 {
+                return Ok(Some(path));
+            }
+            eprintln!("raw-corpus: ignoring {} (hash changed)", path.display());
+        }
+    }
     if offline {
         return Ok(None);
     }
-    fs::create_dir_all(cache)?;
+    fs::create_dir_all(&cache.current)?;
     let part = target.with_extension(format!("{}.part", file.extension()));
     eprintln!(
         "raw-corpus: downloading {} ({:.1} MB)",
@@ -902,7 +931,7 @@ fn read_manifest(xtask: &Path) -> Result<(Vec<CorpusFile>, Vec<String>), Box<dyn
 }
 
 /// Every mirror, in the order they are tried: `--source`, then
-/// `PWL_RAW_CORPUS_SOURCE`, then the manifest's.
+/// `LYSARKIV_RAW_CORPUS_SOURCE`, then the manifest's.
 fn mirrors(options: &[String], variable: Option<&str>, manifest: &[String]) -> Vec<String> {
     options
         .iter()
@@ -921,8 +950,8 @@ pub fn reference_file(sha256: &str, offline: bool) -> Result<PathBuf, Box<dyn Er
         .iter()
         .find(|file| file.sha256 == sha256)
         .ok_or_else(|| format!("RAW corpus has no entry for {sha256}"))?;
-    let cache = default_cache()?;
-    let variable = std::env::var(SOURCE_VARIABLE).ok();
+    let cache = cache_for(None)?;
+    let variable = lysarkiv_env::var(SOURCE_VARIABLE);
     let mirrors = mirrors(&[], variable.as_deref(), &manifest_mirrors);
     fetch(file, &cache, &mirrors, offline)?
         .ok_or_else(|| format!("{} is not in the RAW corpus cache (offline)", file.name()).into())
@@ -974,17 +1003,14 @@ fn rerun_in_release(arguments: &[String]) -> Result<(), Box<dyn Error>> {
 pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = arguments.collect();
     let options = Options::parse(arguments.iter().cloned())?;
-    if cfg!(debug_assertions) && std::env::var_os(RELEASE_VARIABLE).is_none() {
+    if cfg!(debug_assertions) && lysarkiv_env::var_os(RELEASE_VARIABLE).is_none() {
         return rerun_in_release(&arguments);
     }
     let xtask = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = xtask.parent().ok_or("xtask is not inside the workspace")?;
-    let cache = match options.cache {
-        Some(cache) => cache,
-        None => default_cache()?,
-    };
+    let cache = cache_for(options.cache)?;
     let (files, manifest_mirrors) = read_manifest(xtask)?;
-    let variable = std::env::var(SOURCE_VARIABLE).ok();
+    let variable = lysarkiv_env::var(SOURCE_VARIABLE);
     let mirrors = mirrors(&options.sources, variable.as_deref(), &manifest_mirrors);
     let files: Vec<CorpusFile> = files
         .into_iter()
@@ -1002,7 +1028,7 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
     eprintln!(
         "raw-corpus: {} corpus files (cache {}{}), {} local files",
         files.len(),
-        cache.display(),
+        cache.current.display(),
         if mirrors.is_empty() {
             String::new()
         } else {
@@ -1108,6 +1134,35 @@ pub fn run(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_verified_old_cache_hit_is_read_without_moving_it() {
+        let home = std::env::temp_dir().join(format!("lysarkiv-cache-{}", std::process::id()));
+        let cache = Cache::under(&home);
+        let old = home.join("Library/Caches/pwl-raw-corpus");
+        fs::create_dir_all(&old).unwrap();
+        let original = b"cached sample";
+        let file = CorpusFile {
+            maker: "Test".into(),
+            model: "Camera".into(),
+            path: "sample.dng".into(),
+            size: original.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(original)),
+            license: "CC0 1.0".into(),
+            expect: "opens".into(),
+            reason: None,
+            preview: true,
+            develop: Vec::new(),
+        };
+        let path = old.join(format!("{}.dng", file.sha256));
+        fs::write(&path, original).unwrap();
+        assert_eq!(fetch(&file, &cache, &[], true).unwrap(), Some(path.clone()));
+        fs::write(&path, b"bad hash").unwrap();
+        assert!(fetch(&file, &cache, &[], true).unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"bad hash");
+        assert!(!cache.current.exists());
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn options_parse() {
@@ -1413,7 +1468,7 @@ mod tests {
 
     #[test]
     fn also_paths_are_relative_to_their_list() {
-        let directory = std::env::temp_dir().join(format!("pwl-also-{}", std::process::id()));
+        let directory = std::env::temp_dir().join(format!("lysarkiv-also-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let list = directory.join("list.txt");
         fs::write(&list, "# samples\nlocal.cr2\n\n/elsewhere/x.nef\n").unwrap();

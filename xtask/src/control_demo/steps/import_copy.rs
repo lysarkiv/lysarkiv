@@ -116,13 +116,13 @@ fn import_copy(
     };
 
     // The card's photos, made content-unique, a day of five among them.
-    let contents = card_photos(folder, "photo-workflow import copy demo")?;
+    let contents = card_photos(folder, "lysarkiv import copy demo")?;
     let count = contents.len() as u64;
     check(count >= 2, "the folder has photos for the card")?;
     let work = dir.join("import-copy");
-    // The images a failed run left attached: only these two, and only
-    // when they are mounted there.
-    for name in ["EOS_DIGITAL", "PWL_COPIES"] {
+    // Detach images a failed run left at these mount points, including
+    // the previous name for the copy destination.
+    for name in ["EOS_DIGITAL", "LYSARKIV_CP", "PWL_COPIES"] {
         let mount = work
             .canonicalize()
             .unwrap_or_else(|_| work.clone())
@@ -142,14 +142,14 @@ fn import_copy(
     // import too; that offer is let go.
     let drive = Card::create(
         &work.join("copies.dmg"),
-        &work.join("PWL_COPIES"),
-        "PWL_COPIES",
+        &work.join("LYSARKIV_CP"),
+        "LYSARKIV_CP",
         "256m",
     )?;
     let offered = Instant::now();
     while offered.elapsed() < Duration::from_secs(6) {
         let library = client.call("ui.inspect", json!({}))?["library"].clone();
-        if library["import"]["card_offer"]["name"] == "PWL_COPIES" {
+        if library["import"]["card_offer"]["name"] == "LYSARKIV_CP" {
             client.execute("library.import.offer", json!({ "action": "dismiss" }))?;
             break;
         }
@@ -223,7 +223,7 @@ fn import_copy(
     let copy = &library["import"]["sheet"]["copy"];
     let example = copy["example"].as_str().unwrap_or_default();
     check(
-        copy["problem"].is_null() && example.contains("/import-copy/PWL_COPIES/Copies/"),
+        copy["problem"].is_null() && example.contains("/import-copy/LYSARKIV_CP/Copies/"),
         "Copy's preview shows where the first photo goes",
     )?;
     eprintln!("import copy: e.g. {example}");

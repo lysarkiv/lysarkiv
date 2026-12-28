@@ -15,7 +15,7 @@ schema change: v8's `collections.rules_json` holds the rules and
 - **SQL.** A `Compiler` turns the rules into one `Condition` (SQL text,
   bound values, and whether it reads the folder or volume) over the photo,
   its metadata and its descriptive edits. Text rules compare
-  `pwl_fold(...)`, a Rust function registered on every connection (NFC,
+  `lysarkiv_fold(...)`, a Rust function registered on every connection (NFC,
   case-folded, accents removed, as the Library search). Keyword rules use
   the keyword tree, so a keyword matches its subtree; collection rules read
   memberships, or expand a smart collection's own rules (a circle of smart

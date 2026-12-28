@@ -1445,7 +1445,8 @@ mod tests {
     fn measures_the_folder_tree_on_a_large_catalog() {
         use catalog_sqlite::{FileIdentity, Library, PhotoFilter, ScanOutcome, SourceFile};
 
-        let workspace = std::env::temp_dir().join(format!("pwl227s2-tree-{}", std::process::id()));
+        let workspace =
+            std::env::temp_dir().join(format!("lysarkiv227s2-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&workspace);
         let photos = workspace.join("photos");
         std::fs::create_dir_all(&photos).expect("photos");

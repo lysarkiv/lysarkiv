@@ -2,7 +2,7 @@
 //! drive the real app and see what it shows, without OS-level screen
 //! capture or synthetic input.
 //!
-//! `--control DIR` (or `PHOTO_WORKFLOW_CONTROL=DIR`) starts it; it is off
+//! `--control DIR` (or `LYSARKIV_CONTROL=DIR`) starts it; it is off
 //! otherwise, and an app bundle never starts it. It listens on an
 //! OS-chosen port on 127.0.0.1 only and writes the port and a random token
 //! to `DIR/control.json` (readable by the user only); every request must
@@ -56,7 +56,7 @@ use widgets::Gesture;
 
 pub use methods::METHODS;
 
-/// `PHOTO_WORKFLOW_CONTROL=DIR` starts the channel like `--control DIR`.
+/// `LYSARKIV_CONTROL=DIR` starts the channel like `--control DIR`.
 pub const VARIABLE: &str = "LYSARKIV_CONTROL";
 const INFO_FILE: &str = "control.json";
 /// How often waiting requests are advanced.
@@ -142,7 +142,7 @@ pub fn start(
     // A hidden app is otherwise napped and its UI thread throttled.
     let control = Control {
         info,
-        _awake: window_chrome::keep_responsive("photo-workflow control channel"),
+        _awake: window_chrome::keep_responsive("Lysarkiv control channel"),
     };
     server::spawn(
         listener,

@@ -8,7 +8,7 @@
 //! which decodes the RAW fixtures on a headless GPU adapter and passes
 //! without one.
 //!
-//! Set `PHOTO_WORKFLOW_UI_SNAPSHOT=/path/prefix` to also write BMP snapshots
+//! Set `LYSARKIV_UI_SNAPSHOT=/path/prefix` to also write BMP snapshots
 //! of the window after each stage.
 
 use std::cell::{Cell, RefCell};

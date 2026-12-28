@@ -104,10 +104,10 @@ Commands:
              [--source BASE]...
       Check every camera in the RAW corpus (#275): the CC0 files listed in
       xtask/raw-corpus.json, downloaded by SHA-256 from each --source BASE,
-      $PWL_RAW_CORPUS_SOURCE and the manifest's mirrors (as
+      $LYSARKIV_RAW_CORPUS_SOURCE and the manifest's mirrors (as
       BASE/SHA256.EXT), then the DNGLab RawDB, into
-      ~/Library/Caches/pwl-raw-corpus (or --cache DIR, or
-      $PWL_RAW_CORPUS_CACHE), never into the repository. Each file is
+      ~/Library/Caches/lysarkiv-raw-corpus (or --cache DIR, or
+      $LYSARKIV_RAW_CORPUS_CACHE), never into the repository. Each file is
       inspected (metadata and embedded preview), decoded and binned (a
       coarse scene-linear develop), and its tier (validated, opens or
       unsupported with the reason) is compared with the one the manifest

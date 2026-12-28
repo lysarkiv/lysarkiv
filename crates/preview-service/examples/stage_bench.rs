@@ -1711,7 +1711,7 @@ fn bench_brushes(count: usize, seed: usize) -> image_domain::LocalMasks {
 
 /// Exports under `count` brush masks, each repeat with new strokes.
 fn export_brushed(path: &Path, repeats: usize, count: usize) -> (Vec<Sample>, Value) {
-    let folder = std::env::temp_dir().join(format!("pwl-stage-bench-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("lysarkiv-stage-bench-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("export folder");
     let destination = folder.join("export.jpg");
     let mut detail = Value::Null;
@@ -1792,7 +1792,7 @@ fn export_with(
     (masks, detail_edits, ranges): (usize, bool, bool),
     defringe: image_domain::DefringeControls,
 ) -> (Vec<Sample>, Value) {
-    let folder = std::env::temp_dir().join(format!("pwl-stage-bench-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("lysarkiv-stage-bench-{}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("export folder");
     let destination = folder.join("export.jpg");
     let mut local = bench_masks(masks, 0);

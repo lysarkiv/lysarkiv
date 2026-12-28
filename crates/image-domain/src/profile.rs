@@ -7,7 +7,7 @@
 //! profile tags of chapter 4); no other raw converter's code was used.
 //!
 //! Where the stage sits. Development gives white-balanced camera RGB
-//! through PWL's own camera matrix `M` (linear Rec. 709, D65; see
+//! through Lysarkiv's own camera matrix `M` (linear Rec. 709, D65; see
 //! `raw_loader::CameraWhiteBalance`). The profile replaces that colour
 //! rendering in the final pass:
 //!
@@ -34,7 +34,7 @@
 //! The spec does not define the HSV transform; this uses the standard
 //! hexcone model (`V = max`, `S = (max − min) / max`, hue in sixths). The
 //! spec clips the mapped value at 1 for standard-dynamic-range profiles;
-//! PWL keeps scene values above 1 (highlight headroom the tone controls
+//! Lysarkiv keeps scene values above 1 (highlight headroom the tone controls
 //! and the curve roll off), so `V` is only clamped for the table lookup.
 //! A pixel whose smallest channel is negative (outside ProPhoto) has a
 //! saturation above 1: it may not be pushed further out.

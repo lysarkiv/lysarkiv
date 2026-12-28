@@ -138,7 +138,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         machine_label(&machine)
     );
 
-    let scratch = std::env::temp_dir().join(format!("pwl-bench-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!("lysarkiv-bench-{}", std::process::id()));
     std::fs::create_dir_all(&scratch)?;
     let measured = measure(&root, &scratch, &inputs, options.repeats);
     let _ = std::fs::remove_dir_all(&scratch);
@@ -223,9 +223,9 @@ fn measure(
             "--exact",
             "--nocapture",
         ])
-        .env("PWL_BENCH_OUT", &ui_out)
-        .env("PWL_BENCH_INPUTS", joined.join("\n"))
-        .env("PWL_BENCH_REPEATS", repeats.to_string())
+        .env("LYSARKIV_BENCH_OUT", &ui_out)
+        .env("LYSARKIV_BENCH_INPUTS", joined.join("\n"))
+        .env("LYSARKIV_BENCH_REPEATS", repeats.to_string())
         .stdout(Stdio::null())
         .status()?;
     if !status.success() {

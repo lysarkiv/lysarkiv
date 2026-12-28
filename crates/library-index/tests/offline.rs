@@ -94,7 +94,7 @@ impl Setup {
     fn with_fixtures(name: &str, fixtures: &[&str]) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let base = std::env::temp_dir().join(format!(
-            "pwl227s3-offline-{name}-{}-{}",
+            "lysarkiv227s3-offline-{name}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -764,8 +764,10 @@ fn an_edit_made_offline_makes_the_preview_stale_until_the_share_is_back() {
 #[test]
 fn a_profile_installed_later_makes_the_developed_preview_out_of_date() {
     require_raw_fixtures!(FIXTURES);
-    let profiles =
-        std::env::temp_dir().join(format!("pwl254-offline-profiles-{}", std::process::id()));
+    let profiles = std::env::temp_dir().join(format!(
+        "lysarkiv254-offline-profiles-{}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&profiles);
     fs::create_dir_all(&profiles).unwrap();
     camera_profiles::set_dirs(vec![profiles.clone()]);
@@ -774,7 +776,7 @@ fn a_profile_installed_later_makes_the_developed_preview_out_of_date() {
     let camera = library_index::photo_camera(photo.metadata.as_ref()).expect("the camera");
     let mut settings = DevelopSettings::default();
     settings.adjustments.light.exposure_ev = 0.5;
-    settings.adjustments.profile = develop_settings::ProfileAdjustments::named("PWL Offline");
+    settings.adjustments.profile = develop_settings::ProfileAdjustments::named("Lysarkiv Offline");
     let without = settings.resolved_render_key_for(Some(&camera));
     let document = EditDocument::new(settings.clone(), EditHistory::new(50));
     EditCatalog::open(&setup.catalog())
@@ -792,7 +794,7 @@ fn a_profile_installed_later_makes_the_developed_preview_out_of_date() {
     assert_eq!(missing.entry.origin, PreviewOrigin::Developed);
     assert!(previews.stored_view(&photo.path).expect("view").current);
 
-    let parts = camera_profiles::synthetic_parts("PWL Offline", &camera, 1.0);
+    let parts = camera_profiles::synthetic_parts("Lysarkiv Offline", &camera, 1.0);
     fs::write(profiles.join("offline.dcp"), camera_profiles::write(&parts)).unwrap();
     let deadline = std::time::Instant::now() + SETTLE;
     while settings

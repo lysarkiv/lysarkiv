@@ -57,7 +57,7 @@ fn unsupported_photos_show_their_preview_read_only() {
     require_raw_fixtures!([ORIGINAL]);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
-        PathBuf::from("/tmp").join(format!("pwl282-unsupported-ui-{}", std::process::id()));
+        PathBuf::from("/tmp").join(format!("lysarkiv282-unsupported-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let folder = workspace.join("photos");
     std::fs::create_dir_all(&folder).expect("workspace");

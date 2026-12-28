@@ -101,7 +101,7 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
 - **Copying.** `library_index::copy_verified` copies one photo on the
   `import-copy` thread (`library/import/copy.rs`), following
   [failure-safe transfers](../library-and-catalog.md#failure-safe-transfers):
-  it writes a hidden `.pwl-import-<pid>-<n>.part` beside the target
+  it writes a hidden `.lysarkiv-import-<pid>-<n>.part` beside the target
   (`create_new`, then `F_NOCACHE` on that descriptor before the first
   write), hashing SHA-256 as it reads, sets the source's modification
   time, `sync_all`s (`F_FULLFSYNC` on macOS), reads the file back through
@@ -122,7 +122,7 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   atomic, so a rival that swaps the name in between them could still be
   replaced, which is as close as these file systems allow. If the name
   cannot be looked at, the photo fails. A marker
-  `.pwl-import-<pid>-<n>.reserve` holding the name, `dev` and `ino` is
+  `.lysarkiv-import-<pid>-<n>.reserve` holding the name, `dev` and `ino` is
   written before the reservation and removed once the copy has the name
   (or no reservation is left); an error that leaves the reservation's
   state unknown keeps the marker. `remove_leftovers` then removes the

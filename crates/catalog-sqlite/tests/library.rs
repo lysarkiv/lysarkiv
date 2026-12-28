@@ -1262,7 +1262,7 @@ fn recent_roots_are_most_recent_first() {
         [first, second]
     );
     // An unreachable root (unmounted volume) is kept as given.
-    let missing = Path::new("/Volumes/pwl-missing-volume/photos");
+    let missing = Path::new("/Volumes/lysarkiv-missing-volume/photos");
     assert_eq!(library.open_root(missing).expect("missing").path, missing);
 }
 

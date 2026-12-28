@@ -100,7 +100,7 @@ fn folders_group_by_volume_count_subfolders_nest_and_synchronise() {
     ]);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
-        std::env::temp_dir().join(format!("pwl227s2-folders-ui-{}", std::process::id()));
+        std::env::temp_dir().join(format!("lysarkiv227s2-folders-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     // photos/Rome/{gfx, Day 2/x-pro2} and photos/Oslo/k10d.
     let photos = workspace.join("photos");

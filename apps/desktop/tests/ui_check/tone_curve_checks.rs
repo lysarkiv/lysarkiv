@@ -74,8 +74,10 @@ fn shown(ui: &mut Harness, id: &str) -> bool {
 
 #[test]
 fn tone_curve_editor_drags_points_regions_and_splits_one_step_each() {
-    let workspace =
-        std::env::temp_dir().join(format!("pwl248-tone-curve-check-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!(
+        "lysarkiv248-tone-curve-check-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");
@@ -360,8 +362,10 @@ fn target_tool_check() {
     };
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
-    let workspace =
-        std::env::temp_dir().join(format!("pwl248-tone-curve-target-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!(
+        "lysarkiv248-tone-curve-target-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");
@@ -474,8 +478,10 @@ fn tone_curve_drags_follow_the_pointer_at_retina_scale() {
     // Half of DevelopMetrics.curve-grab: how far (points) a press on the plot
     // moves before a region's drag begins.
     const DEAD_ZONE: f32 = 4.0;
-    let workspace =
-        std::env::temp_dir().join(format!("pwl253-tone-curve-retina-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!(
+        "lysarkiv253-tone-curve-retina-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");

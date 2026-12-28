@@ -85,7 +85,7 @@ and Spot Removal, and leaving Develop finishes it.
 
 **Mask presets (#417).** `develop_settings::mask_presets` saves a mask's
 edits (`MaskEdits`, not its shape, Amount, inversion or visibility) as a
-JSON file, `{"format":"photo-workflow-lab-mask-preset","version":1,
+JSON file, `{"format":"lysarkiv-mask-preset","version":1,
 "name","edits"}`, in `Mask Presets/<group>/<name>.json` under the app's
 presets folder, beside the develop presets and like them app-wide, so
 every archive sees them. Values are clamped to each slider's range on

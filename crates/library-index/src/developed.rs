@@ -757,21 +757,22 @@ mod tests {
     /// cached makes a new key: the cached one is never shown for it.
     #[test]
     fn a_profile_installed_after_the_thumbnail_was_cached_changes_its_key() {
-        let base = std::env::temp_dir().join(format!("pwl254-index-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("lysarkiv254-index-{}", std::process::id()));
         std::fs::remove_dir_all(&base).ok();
         let profiles = base.join("profiles");
         std::fs::create_dir_all(&profiles).expect("profiles folder");
         camera_profiles::set_dirs(vec![profiles.clone()]);
         let photo = PhotoId::from_catalog("a");
         let mut settings = DevelopSettings::default();
-        settings.adjustments.profile = develop_settings::ProfileAdjustments::named("PWL Synthetic");
+        settings.adjustments.profile =
+            develop_settings::ProfileAdjustments::named("Lysarkiv Synthetic");
         let metadata = PhotoMetadata {
-            make: Some("PWL".into()),
+            make: Some("Lysarkiv".into()),
             model: Some("Index Camera".into()),
             ..PhotoMetadata::default()
         };
         let camera = photo_camera(Some(&metadata));
-        assert_eq!(camera.as_deref(), Some("PWL Index Camera"));
+        assert_eq!(camera.as_deref(), Some("Lysarkiv Index Camera"));
         let missing = settings.resolved_render_key_for(camera.as_deref());
         assert_eq!(
             settings.settled_render_key_for(camera.as_deref()),
@@ -784,7 +785,8 @@ mod tests {
             .expect("cached");
         assert!(store.contains_developed(&cached));
 
-        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Index Camera", 1.0);
+        let parts =
+            camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Index Camera", 1.0);
         std::fs::write(
             profiles.join("synthetic.dcp"),
             camera_profiles::write(&parts),
@@ -933,7 +935,7 @@ mod tests {
     #[test]
     fn the_last_developed_thumbnail_is_found_without_its_key() {
         let workspace =
-            std::env::temp_dir().join(format!("pwl291-last-developed-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv291-last-developed-{}", std::process::id()));
         let _ = fs::remove_dir_all(&workspace);
         let store =
             ThumbnailStore::new(&workspace.join("cache")).with_durable(&workspace.join("store"));

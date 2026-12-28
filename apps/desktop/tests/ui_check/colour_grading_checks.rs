@@ -39,7 +39,8 @@ fn row(ui: &Harness, control: &str) -> (String, bool, bool) {
 
 #[test]
 fn colour_grading_shows_one_range_and_names_the_tinted_ones() {
-    let workspace = std::env::temp_dir().join(format!("pwl267-grading-ui-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv267-grading-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");

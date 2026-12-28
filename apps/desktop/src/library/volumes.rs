@@ -383,7 +383,7 @@ mod platform {
         // SAFETY: NSObject has no subclassing requirements and the class
         // implements no Drop.
         #[unsafe(super(NSObject))]
-        #[name = "PWLVolumeObserver"]
+        #[name = "LysarkivVolumeObserver"]
         #[ivars = ObserverIvars]
         struct VolumeObserver;
 

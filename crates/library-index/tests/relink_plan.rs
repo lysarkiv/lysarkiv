@@ -20,7 +20,7 @@ impl Temp {
     fn new(name: &str) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "pwl227s4-plan-{name}-{}-{}",
+            "lysarkiv227s4-plan-{name}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));

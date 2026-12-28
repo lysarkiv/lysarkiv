@@ -16,7 +16,7 @@ impl Share {
     fn new(dir: &Path, bytes: u64) -> Result<Self, Box<dyn Error>> {
         let image = dir.join("relink-share.dmg");
         let _ = fs::remove_file(&image);
-        let name = format!("pwl-share-{}", std::process::id());
+        let name = format!("lysarkiv-share-{}", std::process::id());
         let megabytes = (bytes / 1_000_000 + 32).to_string();
         let created = Command::new("hdiutil")
             .args(["create", "-quiet", "-size"])

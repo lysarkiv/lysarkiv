@@ -1368,7 +1368,7 @@ mod tests {
     fn dropping_the_loader_does_not_wait_for_a_stuck_decode() {
         use crate::quit::stuck::{DROP_BOUND, StuckFile, settle, time_drop};
         let workspace =
-            std::env::temp_dir().join(format!("pwl-survey-stuck-{}", std::process::id()));
+            std::env::temp_dir().join(format!("lysarkiv-survey-stuck-{}", std::process::id()));
         let stuck = StuckFile::at(workspace.join("stuck.RAF"));
         let loader = SurveyLoader::new(None, None, None);
         loader.request(vec![Job {
@@ -1408,13 +1408,13 @@ mod tests {
         crate::camera_profile::synthetic_profiles_for_tests();
         let mut photo = crate::library::info::tests::photo(IndexState::Indexed);
         if let Some(metadata) = &mut photo.metadata {
-            metadata.make = Some("PWL".into());
+            metadata.make = Some("Lysarkiv".into());
             metadata.model = Some("Survey Camera Z3".into());
         }
         let mut settings = DevelopSettings::default();
         settings.adjustments.light.exposure_ev = 0.5;
         settings.adjustments.profile =
-            develop_settings::ProfileAdjustments::named("PWL Survey Later");
+            develop_settings::ProfileAdjustments::named("Lysarkiv Survey Later");
         let source = Source::Developed {
             settings: settings.clone(),
             fingerprint: "fp".into(),
@@ -1423,8 +1423,8 @@ mod tests {
         let before = job.disk_render_key(&settings);
         crate::camera_profile::install_later_for_tests(
             "survey-later.dcp",
-            "PWL Survey Later",
-            "PWL Survey Camera Z3",
+            "Lysarkiv Survey Later",
+            "Lysarkiv Survey Camera Z3",
         );
         let after = job.disk_render_key(&settings);
         assert_ne!(after, before, "keyed on the photo's camera");

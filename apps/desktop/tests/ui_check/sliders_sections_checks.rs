@@ -16,7 +16,7 @@ use crate::control::widgets;
 use crate::{Appearance, DevelopMetrics, Palette, layout};
 
 fn workspace(name: &str) -> (std::path::PathBuf, Harness) {
-    let workspace = std::env::temp_dir().join(format!("pwl264-{name}-{}", std::process::id()));
+    let workspace = std::env::temp_dir().join(format!("lysarkiv264-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let source = workspace.join("photo.pef");
@@ -587,7 +587,7 @@ fn section_headings_tell_open_from_collapsed_and_fold_from_anywhere() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// The headings for the PR's screenshots (PHOTO_WORKFLOW_UI_SNAPSHOT):
+/// The headings for the PR's screenshots (LYSARKIV_UI_SNAPSHOT):
 /// White Balance and Light folded so more headings show, Colour (with its
 /// Mixer) and Presence (with its Detail) open, the pointer on Colour's
 /// row, in both themes.

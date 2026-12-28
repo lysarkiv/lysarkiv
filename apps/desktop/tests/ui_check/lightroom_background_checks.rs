@@ -229,7 +229,7 @@ struct InfoDraftFixture {
 impl InfoDraftFixture {
     fn start(name: &str, filtered: bool) -> Self {
         use super::*;
-        let dir = std::env::temp_dir().join(format!("pwl-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lysarkiv-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("photos")).unwrap();
         let source = dir.join("photos/photo.pef");
@@ -600,7 +600,10 @@ fn imports(catalog: &Path) -> usize {
 #[test]
 fn lightroom_write_pause_refuses_direct_develop_callbacks_and_keeps_browsing() {
     require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
-    let dir = std::env::temp_dir().join(format!("pwl-background-edit-ui-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "lysarkiv-background-edit-ui-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let source =
@@ -651,7 +654,7 @@ fn lightroom_write_pause_refuses_direct_develop_callbacks_and_keeps_browsing() {
 fn lightroom_import_runs_in_the_background_and_asks_before_quit_or_switch() {
     let dir: PathBuf = std::fs::canonicalize(std::env::temp_dir())
         .unwrap()
-        .join(format!("pwl364-background-ui-{}", std::process::id()));
+        .join(format!("lysarkiv364-background-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let fixture = synthetic::create_import_progress(&dir.join("source"), 50_000).unwrap();
     let catalog = dir.join("library.sqlite3");
@@ -838,7 +841,7 @@ fn lightroom_import_runs_in_the_background_and_asks_before_quit_or_switch() {
 fn native_quit_requests_wait_for_cancel_import_and_get_one_answer_each() {
     let dir: PathBuf = std::fs::canonicalize(std::env::temp_dir())
         .unwrap()
-        .join(format!("pwl371-native-quit-{}", std::process::id()));
+        .join(format!("lysarkiv371-native-quit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let fixture = synthetic::create_import_progress(&dir.join("source"), 50_000).unwrap();
     let catalog = dir.join("library.sqlite3");
@@ -938,7 +941,7 @@ fn native_quit_requests_wait_for_cancel_import_and_get_one_answer_each() {
 fn a_catalog_switch_never_strands_a_waiting_native_quit_request() {
     let dir: PathBuf = std::fs::canonicalize(std::env::temp_dir())
         .unwrap()
-        .join(format!("pwl371-quit-switch-{}", std::process::id()));
+        .join(format!("lysarkiv371-quit-switch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let fixture = synthetic::create_import_progress(&dir.join("source"), 50_000).unwrap();
     let catalog = dir.join("library.sqlite3");

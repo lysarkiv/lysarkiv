@@ -9,7 +9,7 @@ impl Workspace {
         // Unique per call, so tests and leftovers never share a catalog.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "pwl333-{name}-{}-{}",
+            "lysarkiv333-{name}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -52,6 +52,44 @@ fn create_never_replaces_and_open_refuses_missing_unrelated_or_locked_files() {
     let old_bytes = fs::read(&legacy).unwrap();
     assert!(prepare(&legacy, false).is_err());
     assert_eq!(fs::read(legacy).unwrap(), old_bytes);
+}
+
+#[test]
+fn a_bundle_with_the_old_database_opens_in_place() {
+    let dir = Workspace::new("old-database");
+    let path = dir.0.join("Trip.lysarkiv");
+    fs::create_dir(&path).unwrap();
+    let path = path.canonicalize().unwrap();
+    let old_db = path.join("pwl.sqlite3");
+    let mut catalog = catalog_sqlite::Library::open(&old_db).unwrap();
+    let collection = catalog
+        .create_collection(catalog_sqlite::CollectionKind::Collection, "Trip", None)
+        .unwrap();
+    drop(catalog);
+
+    assert!(bundle::is_available(&path));
+    let lock = prepare(&path, false).unwrap();
+    let database = bundle::database(&lock.path);
+    assert_eq!(database, old_db);
+    assert!(!path.join("archive.sqlite3").exists());
+    let layout = crate::layout::Layout::path_for(&database);
+    assert_eq!(layout, path.join("settings/layout"));
+    let catalog = catalog_sqlite::Library::open(&database).unwrap();
+    assert_eq!(
+        catalog.collection(collection.id).unwrap().unwrap().name,
+        "Trip"
+    );
+    drop(catalog);
+    drop(lock);
+
+    let current_db = path.join("archive.sqlite3");
+    drop(catalog_sqlite::Library::open(&current_db).unwrap());
+    assert_eq!(bundle::database(&path), current_db);
+    assert!(old_db.is_file());
+    fs::remove_file(&current_db).unwrap();
+    fs::create_dir(&current_db).unwrap();
+    assert!(!bundle::is_available(&path));
+    assert!(prepare(&path, false).is_err());
 }
 
 #[test]
@@ -217,7 +255,7 @@ fn locks_survive_exec_but_old_and_failed_exec_locks_are_released() {
             "catalogs::tests::exec_lock_helper",
             "--nocapture",
         ])
-        .env("PWL333_EXEC_TEST", &dir.0)
+        .env("LYSARKIV333_EXEC_TEST", &dir.0)
         .status()
         .unwrap();
     assert!(status.success());
@@ -236,17 +274,17 @@ fn locks_survive_exec_but_old_and_failed_exec_locks_are_released() {
 #[cfg(unix)]
 #[test]
 fn exec_lock_helper() {
-    let Some(dir) = std::env::var_os("PWL333_EXEC_TEST").map(PathBuf::from) else {
+    let Some(dir) = std::env::var_os("LYSARKIV333_EXEC_TEST").map(PathBuf::from) else {
         return;
     };
     let old = dir.join("old.lysarkiv");
     let next = dir.join("next.lysarkiv");
-    if std::env::var_os("PWL333_EXEC_REPLACED").is_some() {
+    if std::env::var_os("LYSARKIV333_EXEC_REPLACED").is_some() {
         let _next_lock = CatalogLock::acquire(&next).unwrap();
         assert!(CatalogLock::acquire(&next).is_err());
         drop(when_released(|| CatalogLock::acquire(&old)));
         assert_eq!(
-            std::env::var("PWL333_EXEC_PID").unwrap(),
+            std::env::var("LYSARKIV333_EXEC_PID").unwrap(),
             std::process::id().to_string()
         );
         // Simulate process loss: no Rust destructors release the lock.
@@ -261,8 +299,8 @@ fn exec_lock_helper() {
             "catalogs::tests::exec_lock_helper",
             "--nocapture",
         ])
-        .env("PWL333_EXEC_REPLACED", "1")
-        .env("PWL333_EXEC_PID", std::process::id().to_string());
+        .env("LYSARKIV333_EXEC_REPLACED", "1")
+        .env("LYSARKIV333_EXEC_PID", std::process::id().to_string());
     let error = next_lock.exec(&mut command);
     drop(old_lock);
     panic!("exec failed: {error}");

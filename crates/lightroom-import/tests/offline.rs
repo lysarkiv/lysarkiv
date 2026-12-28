@@ -29,7 +29,7 @@ impl Workspace {
     fn new(name: &str) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "pwl227s5-offline-{name}-{}-{}",
+            "lysarkiv227s5-offline-{name}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -39,7 +39,7 @@ impl Workspace {
     }
 
     fn catalog(&self) -> PathBuf {
-        self.0.join("pwl.sqlite3")
+        self.0.join("archive.sqlite3")
     }
 
     fn library(&self) -> Library {
@@ -584,8 +584,10 @@ fn the_first_scan_after_the_share_mounts_adopts_the_offline_photos() {
 
 #[test]
 fn an_images_develop_settings_read_through_the_preset_mapping() {
-    let folder =
-        std::env::temp_dir().join(format!("pwl175-lightroom-develop-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!(
+        "lysarkiv175-lightroom-develop-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).expect("folder");
     let path = folder.join("Synthetic.lrcat");

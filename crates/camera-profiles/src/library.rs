@@ -1,4 +1,4 @@
-//! The camera profile library (#254): the `.dcp` files PWL can find, read
+//! The camera profile library (#254): the `.dcp` files Lysarkiv can find, read
 //! where they are (never copied), and the process-wide registry that
 //! resolves a photo's [`ProfileChoice`] for its camera.
 //!
@@ -142,9 +142,7 @@ pub fn camera_model(make: &str, model: &str) -> String {
 /// The default folders: [`ENV_DIRS`] when set, else Adobe's
 /// ([`adobe_dirs`]) while reading them in place is on, else none.
 pub fn default_dirs() -> Vec<PathBuf> {
-    if let Some(value) =
-        std::env::var_os(ENV_DIRS).or_else(|| std::env::var_os("PWL_CAMERA_PROFILE_DIRS"))
-    {
+    if let Some(value) = lysarkiv_env::var_os(ENV_DIRS) {
         return std::env::split_paths(&value)
             .filter(|path| !path.as_os_str().is_empty())
             .collect();

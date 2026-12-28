@@ -51,7 +51,7 @@ fn previews_of_photos_on_this_mac_and_settings_previews() {
     require_raw_fixtures!(ORIGINALS);
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace =
-        PathBuf::from("/tmp").join(format!("pwl441-local-previews-{}", std::process::id()));
+        PathBuf::from("/tmp").join(format!("lysarkiv441-local-previews-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let folder = workspace.join("photos");
     std::fs::create_dir_all(&folder).expect("workspace");

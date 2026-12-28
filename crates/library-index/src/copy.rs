@@ -24,11 +24,12 @@ use std::time::{Duration, SystemTime};
 use render_core::export::{FilenameTemplate, NamingFacts, sanitise};
 use sha2::{Digest, Sha256};
 
-/// How a temporary copy's name starts: `.pwl-import-<pid>-<n>.part`.
-pub const TEMP_PREFIX: &str = ".pwl-import-";
+/// How a temporary copy's name starts: `.lysarkiv-import-<pid>-<n>.part`.
+pub const TEMP_PREFIX: &str = ".lysarkiv-import-";
+const LEGACY_TEMP_PREFIX: &str = ".pwl-import-";
 /// How a temporary copy's name ends.
 pub const TEMP_SUFFIX: &str = ".part";
-/// How a reservation's marker ends (`.pwl-import-<pid>-<n>.reserve`): it
+/// How a reservation's marker ends (`.lysarkiv-import-<pid>-<n>.reserve`): it
 /// names the empty file holding a copy's name on a file system without an
 /// exclusive rename, so an interrupted copy's reservation can be removed.
 pub const RESERVE_SUFFIX: &str = ".reserve";
@@ -873,7 +874,8 @@ pub fn remove_reservation_at(target: &Path) -> bool {
 }
 
 /// Removes the temporary copies an interrupted import left in `folder`:
-/// only names [`TEMP_PREFIX`]`<pid>-<n>`[`TEMP_SUFFIX`], of this process
+/// only names with the current or legacy prefix and a `<pid>-<n>.part`
+/// suffix, of this process
 /// (a run tidies a folder before it writes there), or of a process that
 /// is gone and untouched for [`LEFTOVER_AGE`] (on a shared destination
 /// the pid may be another computer's). A reservation marker
@@ -957,7 +959,9 @@ pub fn sync_folder(folder: &Path) -> io::Result<()> {
 
 /// The process id in a temporary copy's or reservation marker's name.
 fn leftover_pid(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix(TEMP_PREFIX)?;
+    let rest = name
+        .strip_prefix(TEMP_PREFIX)
+        .or_else(|| name.strip_prefix(LEGACY_TEMP_PREFIX))?;
     let rest = rest
         .strip_suffix(TEMP_SUFFIX)
         .or_else(|| rest.strip_suffix(RESERVE_SUFFIX))?;
@@ -1224,10 +1228,12 @@ mod tests {
         // one's; a live process's (launchd) and other names stay.
         let dead = format!("{TEMP_PREFIX}4000000-3{TEMP_SUFFIX}");
         let own = format!("{TEMP_PREFIX}{}-9{TEMP_SUFFIX}", std::process::id());
+        let legacy = format!(".pwl-import-{}-9.part", std::process::id());
         let live = format!("{TEMP_PREFIX}1-2{TEMP_SUFFIX}");
         for name in [
             dead.as_str(),
             own.as_str(),
+            legacy.as_str(),
             live.as_str(),
             ".pwl-import-notes.part",
             "photo.part",
@@ -1237,7 +1243,7 @@ mod tests {
         }
         // A dead process's is only removed once it is an hour old: on a
         // shared destination its pid may be another computer's.
-        assert_eq!(remove_leftovers(&out), 1);
+        assert_eq!(remove_leftovers(&out), 2);
         assert!(out.join(&dead).exists());
         assert_eq!(remove_leftovers_older_than(&out, Duration::ZERO), 1);
         let mut kept = vec![
@@ -1392,7 +1398,8 @@ mod tests {
             |number: u32| root.join(format!("{TEMP_PREFIX}4000000-{number}{RESERVE_SUFFIX}"));
         // A copy stopped between reserving and renaming: its empty file
         // holds the photo's name.
-        let mut note = File::create_new(dead(1)).expect("marker");
+        let mut note =
+            File::create_new(root.join(".pwl-import-4000000-1.reserve")).expect("marker");
         reserve(&mut note, "IMG_0001.CR3", &root.join("IMG_0001.CR3")).expect("reserved");
         drop(note);
         // Another's reservation was since replaced by a real photo.
@@ -1606,10 +1613,10 @@ mod tests {
         fn attach(root: &Path) -> Option<Self> {
             use std::process::Command;
             let image = root.join("destination.dmg");
-            let mount = root.join("PWL_DEST");
+            let mount = root.join("LYSARKIV_TO");
             let made = Command::new("hdiutil")
                 .args(["create", "-quiet", "-size", "16m", "-fs", "ExFAT"])
-                .args(["-volname", "PWL_DEST", "-layout", "NONE"])
+                .args(["-volname", "LYSARKIV_TO", "-layout", "NONE"])
                 .arg(&image)
                 .status()
                 .ok()?;

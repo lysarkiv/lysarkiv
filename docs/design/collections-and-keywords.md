@@ -370,7 +370,7 @@ it is never out of date.
   title, caption, and since #191 creator, copyright, city and country)
   take contains, contains all of, does not contain,
   starts with, ends with, is, is not, is empty and is not empty, folded
-  for case and accents (`pwl_fold`, as the Library search); keywords also
+  for case and accents (`lysarkiv_fold`, as the Library search); keywords also
   take *has any* and name matches (*name contains*, which also reads
   the keywords above and synonyms, as Lightroom's keyword text rule does); rating also takes
   *is not*; capture date also takes *is on* and *is not in the last*.

@@ -15,7 +15,7 @@ const INHERITED: &str = "LYSARKIV_CATALOG_LOCK";
 
 #[cfg(unix)]
 pub(crate) fn inherited_value() -> Option<std::ffi::OsString> {
-    std::env::var_os(INHERITED).or_else(|| std::env::var_os("PHOTO_WORKFLOW_CATALOG_LOCK"))
+    lysarkiv_env::var_os(INHERITED)
 }
 
 impl CatalogLock {

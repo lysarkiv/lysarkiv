@@ -105,7 +105,7 @@ fn delete_rejected_and_move_to_trash_are_undoable() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw/pentax-k10d-iso100.pef");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")
-        .join(format!("pwl316-remove-ui-{}", std::process::id()));
+        .join(format!("lysarkiv316-remove-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     let shoot = workspace.join("Shoot");
     std::fs::create_dir_all(&shoot).expect("shoot");
@@ -565,7 +565,7 @@ impl DeleteWorkspace {
     fn new(test: &str, names: &[&str]) -> Self {
         let dir = std::fs::canonicalize(std::env::temp_dir())
             .unwrap()
-            .join(format!("pwl372-{test}-{}", std::process::id()));
+            .join(format!("lysarkiv372-{test}-{}", std::process::id()));
         std::fs::create_dir(&dir).expect("fresh test directory");
         let shoot = dir.join("share/Shoot");
         std::fs::create_dir_all(&shoot).unwrap();
@@ -785,7 +785,7 @@ fn photo_deletion_holding_can_be_restored_after_restart_and_emptied_manually() {
     let b = workspace.shoot.join("b.pef");
     let b_sidecar = workspace.shoot.join("b.xmp");
     std::fs::write(&b_sidecar, b"not moved before interruption").unwrap();
-    let interrupted = holding.join("interrupted/Shoot");
+    let interrupted = share.join(".pwl-deleted/interrupted/Shoot");
     std::fs::create_dir_all(&interrupted).unwrap();
     let record = |path: &Path, name: &str| {
         let mut file = library_index::Trashed::record(path.to_path_buf(), path.to_path_buf());
@@ -986,7 +986,6 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
     );
     let shoot = &workspace.shoot;
     let share = shoot.parent().unwrap();
-    let holding = share.join(library_index::HOLDING_FOLDER);
     let mounts = super::fake_mounts::fake_mounts();
     mounts.add_share(share, false);
     let mut ui = Harness::start(&workspace.paths.catalog);
@@ -1011,7 +1010,7 @@ fn photo_deletion_stuck_interrupted_moves_still_open_deleted_photos() {
 
     // Interrupted moves that cannot simply be rolled back.
     let mut catalog = Library::open(&workspace.paths.catalog).unwrap();
-    let batch = holding.join("stuck/Shoot");
+    let batch = share.join(".pwl-deleted/stuck/Shoot");
     std::fs::create_dir_all(&batch).unwrap();
     let intend = |catalog: &mut Library, id: &PhotoId, name: &str| {
         let path = shoot.join(name);
@@ -1177,9 +1176,7 @@ fn photo_removal_review_captions_sit_below_the_thumbnail() {
         .unwrap()
         .rect();
     let frame = ui.app.window().take_snapshot().expect("render the review");
-    if let Some(prefix) = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
-    {
+    if let Some(prefix) = lysarkiv_env::var_os("LYSARKIV_UI_SNAPSHOT") {
         let path = format!("{}-removal-review.png", Path::new(&prefix).display());
         crate::control::write_png(Path::new(&path), &frame).unwrap();
     }
@@ -1238,9 +1235,7 @@ fn photo_removal_review_toggles_fit_with_even_padding() {
         ui.app.global::<Appearance>().set_larger_text(larger);
         ui.render();
         let frame = ui.app.window().take_snapshot().expect("render the review");
-        if let Some(prefix) = std::env::var_os("LYSARKIV_UI_SNAPSHOT")
-            .or_else(|| std::env::var_os("PHOTO_WORKFLOW_UI_SNAPSHOT"))
-        {
+        if let Some(prefix) = lysarkiv_env::var_os("LYSARKIV_UI_SNAPSHOT") {
             let path = format!(
                 "{}-removal-toggles-{text_size}.png",
                 Path::new(&prefix).display()

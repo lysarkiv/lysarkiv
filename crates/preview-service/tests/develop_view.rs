@@ -3535,14 +3535,12 @@ fn write_png(path: &std::path::Path, rgba: &[u8]) {
 }
 
 /// Review evidence, not an assertion: with
-/// `PHOTO_WORKFLOW_DEVELOP_SNAPSHOT=/some/dir` set, writes the draft, settled
+/// `LYSARKIV_DEVELOP_SNAPSHOT=/some/dir` set, writes the draft, settled
 /// Fit, 1:2, 100 %, click-anchored 100 % and +1 EV frames of every public
 /// fixture as PNGs.
 #[test]
 fn snapshots_of_the_develop_view_when_requested() {
-    let Some(directory) = std::env::var_os("LYSARKIV_DEVELOP_SNAPSHOT")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_DEVELOP_SNAPSHOT"))
-    else {
+    let Some(directory) = lysarkiv_env::var_os("LYSARKIV_DEVELOP_SNAPSHOT") else {
         return;
     };
     require_raw_fixtures!(@three);

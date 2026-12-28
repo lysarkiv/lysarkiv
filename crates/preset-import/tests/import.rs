@@ -29,7 +29,7 @@ impl Workspace {
     fn new(name: &str) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "pwl175-preset-import-{name}-{}-{}",
+            "lysarkiv175-preset-import-{name}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -334,7 +334,7 @@ fn unreadable_and_foreign_files_are_reported_not_imported() {
     fs::write(source.join("script.lrtemplate"), "s = os.execute(\"true\")").expect("script");
     fs::write(source.join("notes.txt"), "not a preset").expect("notes");
     fs::write(source.join(".hidden/x.lrtemplate"), "s = {}").expect("hidden");
-    let store = PresetStore::in_dir(&workspace.0.join("pwl"));
+    let store = PresetStore::in_dir(&workspace.0.join("lysarkiv"));
     let plan = plan(&source, &store, None).expect("plan");
     assert_eq!(plan.items.len(), 3);
     assert!(
@@ -356,7 +356,7 @@ fn blank_group(root: &Path) -> String {
         "s = { title = \"Lone\", type = \"Develop\", value = { settings = { Saturation = 5 } } }",
     )
     .expect("lone");
-    let store = PresetStore::in_dir(&root.join("pwl-lone"));
+    let store = PresetStore::in_dir(&root.join("lysarkiv-lone"));
     let plan = plan(&file, &store, Some("  ")).expect("plan");
     plan.items[0].group.clone()
 }
@@ -454,7 +454,7 @@ fn import_as_planned(source: &Path, store: &PresetStore) -> Vec<String> {
 #[test]
 fn names_differing_only_in_unicode_case_are_one_name() {
     let workspace = Workspace::new("unicode-case");
-    let store = PresetStore::in_dir(&workspace.0.join("pwl"));
+    let store = PresetStore::in_dir(&workspace.0.join("lysarkiv"));
     save_existing(&store, "Été", 30.0);
     let source = workspace.0.join("source");
     fs::create_dir_all(&source).expect("source");
@@ -470,7 +470,7 @@ fn names_differing_only_in_unicode_case_are_one_name() {
 #[test]
 fn a_long_title_keeps_its_number_within_the_name_limit() {
     let workspace = Workspace::new("long-title");
-    let store = PresetStore::in_dir(&workspace.0.join("pwl"));
+    let store = PresetStore::in_dir(&workspace.0.join("lysarkiv"));
     let long = "L".repeat(MAX_NAME_CHARS + 20);
     let stored: String = long.chars().take(MAX_NAME_CHARS).collect();
     save_existing(&store, &stored, 30.0);
@@ -495,7 +495,7 @@ fn a_long_title_keeps_its_number_within_the_name_limit() {
 #[test]
 fn a_title_of_control_characters_takes_the_file_name() {
     let workspace = Workspace::new("control-title");
-    let store = PresetStore::in_dir(&workspace.0.join("pwl"));
+    let store = PresetStore::in_dir(&workspace.0.join("lysarkiv"));
     let source = workspace.0.join("source");
     fs::create_dir_all(&source).expect("source");
     titled(&source, "Bell.lrtemplate", "\\a\\t", 12);
@@ -510,7 +510,7 @@ fn a_title_of_control_characters_takes_the_file_name() {
 #[test]
 fn a_name_taken_after_the_dry_run_is_numbered_on() {
     let workspace = Workspace::new("taken-since");
-    let store = PresetStore::in_dir(&workspace.0.join("pwl"));
+    let store = PresetStore::in_dir(&workspace.0.join("lysarkiv"));
     let source = workspace.0.join("source");
     fs::create_dir_all(&source).expect("source");
     titled(&source, "a.lrtemplate", "Taken", 12);
@@ -542,7 +542,7 @@ fn the_format_is_read_from_the_content_not_the_name() {
         (b"<html></html>", None),
         (
             b"  {\"format\": \"photo-workflow-lab-preset\"}",
-            Some(Format::Pwl),
+            Some(Format::Lysarkiv),
         ),
         (b"not a preset", None),
         (b"", None),
@@ -642,11 +642,11 @@ fn a_mixed_folder_imports_each_file_by_its_content() {
 }
 
 #[test]
-fn a_pwl_preset_chosen_alone_goes_into_my_looks() {
-    let workspace = Workspace::new("pwl-alone");
+fn a_lysarkiv_preset_chosen_alone_goes_into_my_looks() {
+    let workspace = Workspace::new("lysarkiv-alone");
     let store = workspace.store();
     let plan = plan(&mixed().join("Synthetic Look.json"), &store, None).expect("plan");
-    assert_eq!(plan.items[0].format, Some(Format::Pwl));
+    assert_eq!(plan.items[0].format, Some(Format::Lysarkiv));
     assert_eq!(
         plan.items[0].group,
         develop_settings::presets::DEFAULT_GROUP

@@ -797,7 +797,7 @@ pub(crate) mod tests {
 
     /// A camera profile chosen from a file, both fields set.
     pub(crate) fn profile() -> crate::ProfileAdjustments {
-        crate::ProfileAdjustments::from_file("PWL Synthetic", &"cd".repeat(32))
+        crate::ProfileAdjustments::from_file("Lysarkiv Synthetic", &"cd".repeat(32))
     }
 
     /// A LUT reference, every field off its default.

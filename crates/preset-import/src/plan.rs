@@ -36,7 +36,7 @@ const XMP_SNIFF_BYTES: usize = 4096;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {
     /// Lysarkiv's own preset (JSON).
-    Pwl,
+    Lysarkiv,
     /// Lightroom Classic's template (Lua: `s = { … }`), whatever its
     /// extension.
     Lrtemplate,
@@ -53,7 +53,7 @@ impl Format {
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         let text = bytes.trim_ascii_start();
         if text.starts_with(b"{") {
-            Some(Self::Pwl)
+            Some(Self::Lysarkiv)
         } else if xmp_start(text) {
             Some(Self::Xmp)
         } else if lua_table_start(skip_lua_comments(text)) {
@@ -77,7 +77,7 @@ impl Format {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Pwl => "Lysarkiv",
+            Self::Lysarkiv => "Lysarkiv",
             Self::Lrtemplate => "lrtemplate",
             Self::Xmp => "XMP",
         }
@@ -181,7 +181,7 @@ pub fn read_file(path: &Path) -> Result<LightroomSettings, String> {
     match Format::sniff(&bytes) {
         Some(Format::Lrtemplate) => read_template(bytes),
         Some(Format::Xmp) => read_xmp_preset(&bytes),
-        Some(Format::Pwl) => return Err("a Lysarkiv preset, not a Lightroom one".to_owned()),
+        Some(Format::Lysarkiv) => return Err("a Lysarkiv preset, not a Lightroom one".to_owned()),
         None => return Err(UNKNOWN.to_owned()),
     }
     .map_err(|error: ReadError| error.to_string())
@@ -222,7 +222,7 @@ fn read_any(path: &Path, fallback: &str) -> Result<Read, (Option<Format>, String
         })
     };
     match format {
-        Format::Pwl => {
+        Format::Lysarkiv => {
             let text = String::from_utf8(bytes).map_err(|_| failed("not UTF-8 text".to_owned()))?;
             let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
             match Preset::decode(text) {
@@ -466,7 +466,7 @@ fn walk(
 /// name; a Lysarkiv preset chosen on its own goes into [`DEFAULT_GROUP`], as
 /// it did before it was exported.
 fn pack_of(path: &Path, format: Option<Format>, group: Option<&str>, alone: bool) -> String {
-    if alone && format == Some(Format::Pwl) {
+    if alone && format == Some(Format::Lysarkiv) {
         return DEFAULT_GROUP.to_owned();
     }
     group

@@ -126,10 +126,10 @@ else another app put in the sidecar are kept as they are.
   caught too. `SidecarWritten::stamps` are the stamps after the write, for
   the archive to expect next time. `Any` skips the first check only.
 - **Backup** (decision 5): `SidecarBackup::Once` copies an existing sidecar
-  to `SIDECAR.pwl-backup` before it is first changed, unless that file
+  to `SIDECAR.lysarkiv-backup` before it is first changed, unless that file
   exists. The reader does not treat backups as sidecars.
 - **Atomic:** the bytes go to a hidden temporary file in the same folder
-  (`.NAME.xmp.pwl-PID-N.tmp`), which is flushed (`fsync`), keeps the old
+  (`.NAME.xmp.lysarkiv-PID-N.tmp`), which is flushed (`fsync`), keeps the old
   file's permissions, and is renamed over the sidecar; the folder is then
   flushed. Any failure leaves the old sidecar whole and removes the
   temporary file. A link or folder with the sidecar's name is refused.
@@ -146,7 +146,7 @@ else another app put in the sidecar are kept as they are.
   darktable sidecars in `crates/raw-loader/fixtures/xmp` (hand-written in
   each app's layout; no file was copied from the apps).
 - A time-bounded fuzz test mutates those sidecars and the values
-  (`PWL_XMP_FUZZ_SECONDS`, default 1 s; `PWL_XMP_FUZZ_SEED` replays a
+  (`LYSARKIV_XMP_FUZZ_SECONDS`, default 1 s; `LYSARKIV_XMP_FUZZ_SEED` replays a
   case).
 - File tests cover the file choice, a RAW+DNG pair (stamps as stored,
   writes and conflicts), conflicts, the backup, permissions, a read-only

@@ -155,7 +155,7 @@ fn rsync_trash_and_one_click_relink_keep_ids_and_work() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     let workspace = std::fs::canonicalize(std::env::temp_dir())
         .expect("temp")
-        .join(format!("pwl227s4-relink-ui-{}", std::process::id()));
+        .join(format!("lysarkiv227s4-relink-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     // The local disk: Pictures/2024/{Rome/{gfx, x-pro2, day 2/k10d}, Oslo/oslo}.
     let pictures = workspace.join("local/Pictures");

@@ -13,7 +13,8 @@ use crate::{PresetImportState, install_library};
 
 #[test]
 fn the_help_menu_opens_the_guide_and_shortcuts() {
-    let workspace = std::env::temp_dir().join(format!("pwl255-help-ui-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv255-help-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");
@@ -54,7 +55,8 @@ fn closing_the_preset_import_review_gives_the_keyboard_back() {
     let fixtures = three_fixtures();
     let presets =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/preset-import/tests/fixtures");
-    let workspace = std::env::temp_dir().join(format!("pwl255-help-focus-{}", std::process::id()));
+    let workspace =
+        std::env::temp_dir().join(format!("lysarkiv255-help-focus-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
     let catalog = workspace.join("catalog.sqlite3");

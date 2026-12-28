@@ -24,6 +24,7 @@ diagnostics-overlay = [
 check-hooks = []
 
 [dependencies]
+lysarkiv-env.workspace = true
 camera-profiles = { path = "../../crates/camera-profiles" }
 catalog-sqlite = { path = "../../crates/catalog-sqlite" }
 develop-pyramid = { path = "../../crates/develop-pyramid" }

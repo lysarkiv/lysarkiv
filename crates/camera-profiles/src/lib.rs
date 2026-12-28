@@ -3,7 +3,7 @@
 //! (chapter 6, "Mapping Camera Color Space to CIE XYZ Space", and the
 //! camera profile tags of chapter 4), and the library that finds them.
 //!
-//! PWL never copies, ships or embeds a third-party profile: its tests and
+//! Lysarkiv never copies, ships or embeds a third-party profile: its tests and
 //! the control demo use [`synthetic_parts`], a profile whose every value
 //! is written here.
 
@@ -129,7 +129,7 @@ mod tests {
     use image_domain::CameraProfile;
 
     fn synthetic() -> ProfileParts {
-        synthetic_parts("PWL Synthetic", "PWL Test Camera", 1.0)
+        synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", 1.0)
     }
 
     #[test]
@@ -215,20 +215,20 @@ mod tests {
 
     #[test]
     fn the_header_reads_only_the_name_and_camera() {
-        let dir = std::env::temp_dir().join(format!("pwl254-header-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lysarkiv254-header-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("synthetic.dcp");
         std::fs::write(&path, write(&synthetic())).expect("writes");
         let header = read_header(&path).expect("reads");
-        assert_eq!(header.name, "PWL Synthetic");
-        assert_eq!(header.camera_model, "PWL Test Camera");
+        assert_eq!(header.name, "Lysarkiv Synthetic");
+        assert_eq!(header.camera_model, "Lysarkiv Test Camera");
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn a_neutral_synthetic_profile_keeps_greys() {
-        let profile =
-            CameraProfile::new(synthetic_parts("Flat", "PWL Test Camera", 0.0)).expect("valid");
+        let profile = CameraProfile::new(synthetic_parts("Flat", "Lysarkiv Test Camera", 0.0))
+            .expect("valid");
         let leaked: &'static CameraProfile = Box::leak(Box::new(profile));
         let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let stage = image_domain::ProfileStage::bind(
@@ -248,40 +248,48 @@ mod tests {
 
     #[test]
     fn the_library_finds_resolves_and_interns() {
-        let dir = std::env::temp_dir().join(format!("pwl254-library-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lysarkiv254-library-{}", std::process::id()));
         let nested = dir.join("Camera A");
         std::fs::create_dir_all(&nested).expect("temp dir");
-        let standard = write(&synthetic_parts("Adobe Standard", "PWL Test Camera", 0.5));
+        let standard = write(&synthetic_parts(
+            "Adobe Standard",
+            "Lysarkiv Test Camera",
+            0.5,
+        ));
         std::fs::write(dir.join("standard.dcp"), &standard).expect("writes");
         std::fs::write(
             nested.join("look.dcp"),
-            write(&synthetic_parts("PWL Look", "PWL Test Camera", 1.0)),
+            write(&synthetic_parts(
+                "Lysarkiv Look",
+                "Lysarkiv Test Camera",
+                1.0,
+            )),
         )
         .expect("writes");
         std::fs::write(
             nested.join("other.dcp"),
-            write(&synthetic_parts("PWL Look", "Another Camera", 1.0)),
+            write(&synthetic_parts("Lysarkiv Look", "Another Camera", 1.0)),
         )
         .expect("writes");
         std::fs::write(nested.join("garbage.dcp"), b"not a profile").expect("writes");
         set_dirs(vec![dir.clone()]);
 
-        let names: Vec<String> = profiles_for("pwl test-camera")
+        let names: Vec<String> = profiles_for("lysarkiv test-camera")
             .into_iter()
             .map(|entry| entry.name)
             .collect();
-        assert_eq!(names, ["Adobe Standard", "PWL Look"]);
+        assert_eq!(names, ["Adobe Standard", "Lysarkiv Look"]);
         assert_eq!(indexed_files(), 3);
 
         // By name: each camera finds its own file.
-        let by_name = image_domain::ProfileChoice::new("PWL Look", "");
-        let mine = resolve(by_name, "PWL Test Camera").expect("resolves");
+        let by_name = image_domain::ProfileChoice::new("Lysarkiv Look", "");
+        let mine = resolve(by_name, "Lysarkiv Test Camera").expect("resolves");
         let theirs = resolve(by_name, "Another Camera").expect("resolves");
         assert_ne!(mine.hash, theirs.hash);
-        assert_eq!(mine.profile.0.camera_model(), "PWL Test Camera");
+        assert_eq!(mine.profile.0.camera_model(), "Lysarkiv Test Camera");
         // By hash: the same interned profile.
         let by_hash = image_domain::ProfileChoice::new("Adobe Standard", &hash_of(&standard));
-        let first = resolve(by_hash, "PWL Test Camera").expect("resolves");
+        let first = resolve(by_hash, "Lysarkiv Test Camera").expect("resolves");
         let (_, again) = load(&dir.join("standard.dcp")).expect("loads");
         assert_eq!(first.profile, again);
         // A camera without the profile renders without it.
@@ -289,22 +297,22 @@ mod tests {
         assert!(
             resolve(
                 image_domain::ProfileChoice::new("Nope", ""),
-                "PWL Test Camera"
+                "Lysarkiv Test Camera"
             )
             .is_none()
         );
 
         // Without waiting: what is known now, the rest in the background.
         assert!(matches!(
-            try_resolve(by_name, "PWL Test Camera"),
+            try_resolve(by_name, "Lysarkiv Test Camera"),
             Lookup::Resolved(found) if found.hash == mine.hash
         ));
-        let fresh = image_domain::ProfileChoice::new("PWL Fresh", "");
-        assert_eq!(try_resolve(fresh, "PWL Test Camera"), Lookup::Pending);
+        let fresh = image_domain::ProfileChoice::new("Lysarkiv Fresh", "");
+        assert_eq!(try_resolve(fresh, "Lysarkiv Test Camera"), Lookup::Pending);
         let settles = |want: fn(&Lookup) -> bool| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
-                let lookup = try_resolve(fresh, "PWL Test Camera");
+                let lookup = try_resolve(fresh, "Lysarkiv Test Camera");
                 if want(&lookup) {
                     return lookup;
                 }
@@ -317,7 +325,11 @@ mod tests {
         // while the index in use keeps answering.
         std::fs::write(
             nested.join("fresh.dcp"),
-            write(&synthetic_parts("PWL Fresh", "PWL Test Camera", 1.0)),
+            write(&synthetic_parts(
+                "Lysarkiv Fresh",
+                "Lysarkiv Test Camera",
+                1.0,
+            )),
         )
         .expect("writes");
         let before = settled();
@@ -328,7 +340,7 @@ mod tests {
         let Lookup::Resolved(found) = found else {
             unreachable!()
         };
-        assert_eq!(found.profile.0.name(), "PWL Fresh");
+        assert_eq!(found.profile.0.name(), "Lysarkiv Fresh");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

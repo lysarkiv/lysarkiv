@@ -127,16 +127,14 @@ fn bench_sync(ui: &mut Harness, library: &RefCell<LibraryController>) {
 
 /// Measures the Library on a large folder with the software renderer
 /// (a pessimistic stand-in for the GPU-composited window):
-/// `PHOTO_WORKFLOW_LIBRARY_BENCH=/path/to/folder cargo test --release \
+/// `LYSARKIV_LIBRARY_BENCH=/path/to/folder cargo test --release \
 ///  -p lysarkiv library_bench -- --ignored --nocapture`.
 /// The catalog and cache go to a temp dir; the folder is only read. After
 /// the cold and warm passes it syncs an edit to every photo
 /// ([`bench_sync`]) and scrolls the developed thumbnails after a relaunch.
 pub(super) fn library_bench() {
     let folder = PathBuf::from(
-        std::env::var_os("LYSARKIV_LIBRARY_BENCH")
-            .or_else(|| std::env::var_os("PHOTO_WORKFLOW_LIBRARY_BENCH"))
-            .expect("PHOTO_WORKFLOW_LIBRARY_BENCH"),
+        lysarkiv_env::var_os("LYSARKIV_LIBRARY_BENCH").expect("LYSARKIV_LIBRARY_BENCH"),
     );
     let workspace =
         std::env::temp_dir().join(format!("desktop-library-bench-{}", std::process::id()));
@@ -261,12 +259,12 @@ fn ui_tick_drag(ui: &Harness, (x, y): (f32, f32)) -> (Option<Duration>, Duration
 /// pixels rendered (the Develop view is not installed and the window is not
 /// redrawn while dragging). Each sample is one drag's moves, divided by the
 /// move count; the line reports their median. Inputs come from
-/// `PWL_BENCH_INPUTS` (one path per line, default the GFX 50R fixture) and
-/// the JSON lines are appended to `PWL_BENCH_OUT` (default stdout).
+/// `LYSARKIV_BENCH_INPUTS` (one path per line, default the GFX 50R fixture) and
+/// the JSON lines are appended to `LYSARKIV_BENCH_OUT` (default stdout).
 pub(super) fn stage_bench_ui_tick() {
-    let inputs: Vec<PathBuf> = match std::env::var("PWL_BENCH_INPUTS") {
-        Ok(inputs) => inputs.lines().map(PathBuf::from).collect(),
-        Err(_) => {
+    let inputs: Vec<PathBuf> = match lysarkiv_env::var("LYSARKIV_BENCH_INPUTS") {
+        Some(inputs) => inputs.lines().map(PathBuf::from).collect(),
+        None => {
             require_raw_fixtures!(["fujifilm-gfx-50r-iso100-compressed.raf"]);
             vec![
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -274,8 +272,7 @@ pub(super) fn stage_bench_ui_tick() {
             ]
         }
     };
-    let repeats: usize = std::env::var("PWL_BENCH_REPEATS")
-        .ok()
+    let repeats: usize = lysarkiv_env::var("LYSARKIV_BENCH_REPEATS")
         .and_then(|value| value.parse().ok())
         .unwrap_or(5);
     let workspace =
@@ -342,7 +339,7 @@ pub(super) fn stage_bench_ui_tick() {
         eprintln!("  ui_tick {}: {record}", input.display());
         lines.push_str(&format!("{record}\n"));
     }
-    match std::env::var_os("PWL_BENCH_OUT") {
+    match lysarkiv_env::var_os("LYSARKIV_BENCH_OUT") {
         Some(path) => {
             use std::io::Write;
             std::fs::OpenOptions::new()
@@ -359,7 +356,7 @@ pub(super) fn stage_bench_ui_tick() {
 }
 
 legacy_checks!(benchmark_checks;
-    #[ignore = "needs PHOTO_WORKFLOW_LIBRARY_BENCH=<folder>"]
+    #[ignore = "needs LYSARKIV_LIBRARY_BENCH=<folder>"]
     library_bench,
     #[ignore = "a benchmark: run by `cargo xtask bench`"]
     stage_bench_ui_tick,

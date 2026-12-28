@@ -190,7 +190,7 @@ use crate::tone_curve::ToneCurveAdjustments;
 ///   (and their render keys).
 /// - 24: adds the explicit unnamed profile choice (#293),
 ///   `adjustments.profile.embedded`: `true` for the profile a DNG embeds
-///   (*Embedded*), `false` for none, PWL's own colour (*None*), absent for
+///   (*Embedded*), `false` for none, Lysarkiv's own colour (*None*), absent for
 ///   no choice, which renders as *Embedded* (see [`ProfileAdjustments`]).
 ///   Older builds must not load these documents, since dropping *None*
 ///   would bring the embedded profile back. Older documents migrate
@@ -901,7 +901,7 @@ impl CalibrationAdjustments {
 ///
 /// Without a name, process 14 and later render a LinearRaw DNG with the
 /// profile it embeds (#284). `embedded` says whether that is chosen (#293):
-/// `Some(true)` for *Embedded*, `Some(false)` for *None* (PWL's own
+/// `Some(true)` for *Embedded*, `Some(false)` for *None* (Lysarkiv's own
 /// colour: without the embedded profile, but still with the file's
 /// `ProfileGainTableMap`, so not process 13's render), and `None` for no
 /// choice,
@@ -959,7 +959,7 @@ impl ProfileAdjustments {
         }
     }
 
-    /// *None* chosen (#293): PWL's own colour, even for a DNG that embeds
+    /// *None* chosen (#293): Lysarkiv's own colour, even for a DNG that embeds
     /// a profile.
     pub fn none() -> Self {
         Self {
@@ -3984,35 +3984,38 @@ mod tests {
         };
         assert!(!plain.encode().contains("profile\""), "{}", plain.encode());
         assert_eq!(plain.to_edit_parameters().expect("valid").profile, None);
-        assert_eq!(plain.profile_file(Some("PWL Test Camera"), false), None);
+        assert_eq!(
+            plain.profile_file(Some("Lysarkiv Test Camera"), false),
+            None
+        );
 
         let mut settings = plain.clone();
         settings.adjustments.profile =
-            ProfileAdjustments::from_file("  PWL Synthetic ", &"AB".repeat(32));
-        assert_eq!(settings.adjustments.profile.name, "PWL Synthetic");
+            ProfileAdjustments::from_file("  Lysarkiv Synthetic ", &"AB".repeat(32));
+        assert_eq!(settings.adjustments.profile.name, "Lysarkiv Synthetic");
         assert_eq!(settings.adjustments.profile.hash, "ab".repeat(32));
         let encoded = settings.encode();
         assert_eq!(
             encoded,
             format!(
-                r#"{{"schema_version":29,"process_version":18,"adjustments":{{"profile":{{"name":"PWL Synthetic","hash":"{}"}},"light":{{"exposure_ev":0.0}}}}}}"#,
+                r#"{{"schema_version":29,"process_version":18,"adjustments":{{"profile":{{"name":"Lysarkiv Synthetic","hash":"{}"}},"light":{{"exposure_ev":0.0}}}}}}"#,
                 "ab".repeat(32)
             )
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
         assert_eq!(
             settings.to_edit_parameters().expect("valid").profile,
-            Some(ProfileChoice::new("PWL Synthetic", &"ab".repeat(32)))
+            Some(ProfileChoice::new("Lysarkiv Synthetic", &"ab".repeat(32)))
         );
         assert_ne!(settings.render_key(), plain.render_key());
 
         // For a photo whose camera is known, the key says which file it
         // renders with, or that it is missing: installing the profile is
         // a new picture.
-        let dir = std::env::temp_dir().join(format!("pwl254-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lysarkiv254-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("profiles folder");
         camera_profiles::set_dirs(vec![dir.clone()]);
-        let camera = Some("PWL Test Camera");
+        let camera = Some("Lysarkiv Test Camera");
         let settled = |settings: &DevelopSettings| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
@@ -4036,7 +4039,8 @@ mod tests {
         let (file, missing_key) = settled(&settings);
         assert_eq!(file, "missing");
         assert_ne!(missing_key, settings.render_key());
-        let parts = camera_profiles::synthetic_parts("PWL Synthetic", "PWL Test Camera", 1.0);
+        let parts =
+            camera_profiles::synthetic_parts("Lysarkiv Synthetic", "Lysarkiv Test Camera", 1.0);
         let bytes = camera_profiles::write(&parts);
         std::fs::write(dir.join("synthetic.dcp"), &bytes).expect("profile");
         camera_profiles::set_dirs(vec![dir.clone()]);
@@ -4519,7 +4523,8 @@ mod tests {
 
     #[test]
     fn a_resolved_lut_reaches_the_render_and_strength_zero_is_inactive() {
-        let dir = std::env::temp_dir().join(format!("pwl-settings-lut-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("lysarkiv-settings-lut-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         let source = dir.join("Invert.cube");

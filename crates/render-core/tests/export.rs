@@ -202,7 +202,8 @@ fn fixture(name: &str) -> Option<PathBuf> {
 
 /// A fresh, empty folder under the system temp directory.
 fn scratch(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("pwl-export-{}-{name}", std::process::id()));
+    let folder =
+        std::env::temp_dir().join(format!("lysarkiv-export-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).expect("scratch folder");
     folder

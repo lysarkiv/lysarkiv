@@ -23,8 +23,7 @@ pub(super) fn run(demo: &mut Demo<'_>) -> Result<(), Box<dyn Error>> {
         "the demo's new archive does not already exist",
     )?;
     #[cfg(target_os = "macos")]
-    let native = std::env::var_os("LYSARKIV_CATALOG_NATIVE_SHOTS")
-        .or_else(|| std::env::var_os("PHOTO_WORKFLOW_CATALOG_NATIVE_SHOTS"))
+    let native = lysarkiv_env::var_os("LYSARKIV_CATALOG_NATIVE_SHOTS")
         .is_some();
     #[cfg(target_os = "macos")]
     if native {

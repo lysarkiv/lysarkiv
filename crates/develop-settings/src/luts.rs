@@ -1078,7 +1078,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "pwl-luts-{name}-{}-{:?}",
+            "lysarkiv-luts-{name}-{}-{:?}",
             std::process::id(),
             Instant::now()
         ));
@@ -1105,8 +1105,8 @@ mod tests {
     #[test]
     fn the_legacy_library_sits_next_to_the_catalog() {
         assert_eq!(
-            library_dir_for(Path::new("/photos/main.pwlcat")),
-            Path::new("/photos/main.pwlcat.luts")
+            library_dir_for(Path::new("/photos/main.sqlite3")),
+            Path::new("/photos/main.sqlite3.luts")
         );
     }
 
@@ -1379,7 +1379,7 @@ mod tests {
         let known = cube("migrate-known", 0.8);
         fs::write(store.dir().join("Known Here.cube"), &known).unwrap();
 
-        let legacy = root.join("cat.pwlcat.luts");
+        let legacy = root.join("cat.sqlite3.luts");
         let teal = cube("migrate-teal", 0.7);
         let broken = cube("migrate-broken", 0.6);
         let ids = write_legacy_library(
@@ -1433,7 +1433,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let root = temp_dir("migrate-fails");
         let store = LutStore::in_dir(&root);
-        let legacy = root.join("cat.pwlcat.luts");
+        let legacy = root.join("cat.sqlite3.luts");
         let look = cube("migrate-fails-look", 0.75);
         let ids =
             write_legacy_library(&legacy, &[("Look", look.as_bytes(), LutInput::Display)]).unwrap();

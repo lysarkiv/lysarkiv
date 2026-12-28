@@ -17,6 +17,7 @@ name = "lysarkiv-style-lab"
 path = "src/main.rs"
 
 [dependencies]
+lysarkiv-env.workspace = true
 # Real labels, ranges, defaults and value formats from the control
 # registry.
 develop-settings = { path = "../../crates/develop-settings" }

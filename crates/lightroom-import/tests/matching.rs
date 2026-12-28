@@ -23,7 +23,7 @@ fn name(i: usize) -> String {
 
 #[test]
 fn large_roots_match_the_same_photos_in_catalog_order() {
-    let dir = std::env::temp_dir().join(format!("pwl335-matching-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("lysarkiv335-matching-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let fixture = synthetic::create(&dir).unwrap();
     {

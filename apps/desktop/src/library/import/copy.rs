@@ -740,7 +740,7 @@ mod tests {
 
     fn run() -> CopyRun {
         CopyRun {
-            destination: PathBuf::from("/tmp/pwl-import-test"),
+            destination: PathBuf::from("/tmp/lysarkiv-import-test"),
             cancel: Arc::new(AtomicBool::new(false)),
             bytes: Arc::new(AtomicU64::new(0)),
             total_bytes: 0,
@@ -759,7 +759,7 @@ mod tests {
 
     fn copied(name: &str, sidecar_errors: Vec<String>) -> CopyMessage {
         CopyMessage::Done(Ok(library_index::Copied {
-            path: PathBuf::from("/tmp/pwl-import-test").join(name),
+            path: PathBuf::from("/tmp/lysarkiv-import-test").join(name),
             placement: Placement::Copied,
             bytes: 1,
             sidecars: Vec::new(),
@@ -797,7 +797,7 @@ mod tests {
         unsynced.apply(copied("A.CR3", Vec::new()));
         unsynced.apply(CopyMessage::Finished {
             cancelled: false,
-            unsynced: vec!["/tmp/pwl-import-test: I/O error".to_owned()],
+            unsynced: vec!["/tmp/lysarkiv-import-test: I/O error".to_owned()],
         });
         assert_eq!(
             unsynced.unverified(1),
@@ -815,7 +815,8 @@ mod tests {
 
     #[test]
     fn the_folders_written_in_are_flushed_up_to_the_destinations_own() {
-        let root = std::env::temp_dir().join(format!("pwl-import-sync-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("lysarkiv-import-sync-{}", std::process::id()));
         let destination = root.join("Pictures");
         let day = destination.join("2026/2026-12-12");
         std::fs::create_dir_all(&day).expect("folders");
@@ -839,7 +840,7 @@ mod tests {
         assert_eq!(defaults.organise_text(), BY_DATE);
         let mut settings = ImportSettings {
             adopt_file_culling: false,
-            destination: PathBuf::from("/tmp/pwl import"),
+            destination: PathBuf::from("/tmp/lysarkiv import"),
             organise: OrganiseKind::Folder,
             folder_name: "Trip = 2026".to_owned(),
             rename: true,
