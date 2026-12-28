@@ -230,9 +230,11 @@ pub fn swap(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Edit
     *editor.candidate.borrow_mut() = Some(select.clone());
     let mut around = surroundings(library, editor, &candidate.photo, (&select, &select_path));
     library.borrow_mut().select_id(&candidate.photo);
-    if candidate.current {
-        around.set_thumbnail(library.borrow_mut().thumbnail(&candidate.photo));
-    }
+    around.set_thumbnail(browse::version_thumbnail(
+        library,
+        &candidate.photo,
+        Some(&candidate),
+    ));
     around.offline = is_offline(library, &candidate.photo).then(|| candidate.photo.clone());
     around.version = Some(candidate);
     browse::develop(app, library, editor, &candidate_path, around);
@@ -432,17 +434,17 @@ fn show_candidate(
     let Some(select) = open_photo(editor) else {
         return Err("Open a version before comparing".to_owned());
     };
-    let edits = editor.version_edits(&candidate.id)?;
+    let settings = editor.version_settings(&candidate.id)?;
+    let edits = settings
+        .to_edit_parameters()
+        .map_err(|error| error.to_string())?;
     *editor.candidate.borrow_mut() = Some(candidate.clone());
     let (prefetch, standins) = prepare(
         library,
         editor,
         next_photos(library, editor, &select, &candidate.photo),
     );
-    let thumbnail = candidate
-        .current
-        .then(|| library.borrow_mut().thumbnail(&candidate.photo))
-        .flatten();
+    let thumbnail = browse::version_thumbnail(library, &candidate.photo, Some(candidate));
     let offline = LibraryController::read_only(&library.borrow().version_photo(&candidate.id)?);
     let photo = CandidatePhoto {
         path,
@@ -452,6 +454,8 @@ fn show_candidate(
         standins,
         developed_thumbnail: thumbnail.as_ref().is_some_and(|thumbnail| thumbnail.1),
         thumbnail: thumbnail.map(|thumbnail| thumbnail.0),
+        edited: library_index::shows_develop_edits(&settings),
+        look: Some(crate::develop::standins::look_of(&settings)),
     };
     library
         .borrow_mut()

@@ -664,10 +664,8 @@ pub(crate) fn open_version(
         .position(&photo.id)
         .map(|index| surroundings(&sequence, index, true, editor))
         .unwrap_or_default();
+    around.set_thumbnail(version_thumbnail(library, &photo.id, Some(version)));
     around.version = Some(version.clone());
-    if version.current {
-        around.set_thumbnail(library.borrow_mut().thumbnail(&photo.id));
-    }
     around.offline = LibraryController::read_only(&photo).then(|| photo.id.clone());
     if select {
         library.borrow_mut().select_id(&photo.id);
@@ -840,8 +838,8 @@ pub fn step_to_index(
             .borrow_mut()
             .select_look(target, entry.version.as_ref());
         let mut around = crate::compare::surroundings(library, editor, target, (candidate, path));
+        around.set_thumbnail(version_thumbnail(library, target, current.as_ref()));
         around.version = current;
-        around.set_thumbnail(library.borrow_mut().thumbnail(target));
         around.offline = entry.offline.then(|| target.clone());
         around.network = entry.network;
         develop(app, library, editor, &entry.path, around);
@@ -854,8 +852,8 @@ pub fn step_to_index(
         .select_look(target, entry.version.as_ref());
     let forward = open_index(&sequence, editor).is_none_or(|from| from <= index);
     let mut around = surroundings(&sequence, index, forward, editor);
+    around.set_thumbnail(version_thumbnail(library, target, current.as_ref()));
     around.version = current;
-    around.set_thumbnail(library.borrow_mut().thumbnail(target));
     around.offline = entry.offline.then(|| target.clone());
     around.network = entry.network;
     develop(app, library, editor, &entry.path, around);
@@ -881,9 +879,7 @@ pub fn reopen(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Ed
     let target = entry.id.clone();
     let mut around = surroundings(&sequence, index, true, editor);
     let open = editor.edits.borrow().version().cloned();
-    if open.as_ref().is_none_or(|version| version.current) {
-        around.set_thumbnail(library.borrow_mut().thumbnail(&target));
-    }
+    around.set_thumbnail(version_thumbnail(library, &target, open.as_ref()));
     around.version = open;
     around.offline = entry.offline.then(|| target.clone());
     around.network = entry.network;
@@ -894,6 +890,20 @@ pub fn reopen(app: &AppWindow, library: &RefCell<LibraryController>, editor: &Ed
     {
         crate::compare::bring_in_version(library, editor, &candidate);
     }
+}
+
+/// The Library tile of `photo` that may stand in for `version` (#526): the
+/// tile shows the photo's current version, so a developed one is another
+/// version's look unless `version` is current. The camera's own picture
+/// is the same for every version.
+pub(crate) fn version_thumbnail(
+    library: &RefCell<LibraryController>,
+    photo: &PhotoId,
+    version: Option<&catalog_sqlite::Version>,
+) -> Option<(slint::Image, bool)> {
+    let thumbnail = library.borrow_mut().thumbnail(photo)?;
+    let current = version.is_none_or(|version| version.current);
+    (current || !thumbnail.1).then_some(thumbnail)
 }
 
 /// Where the photo open in Develop is in `sequence`: by catalog id, or by

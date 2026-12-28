@@ -813,19 +813,28 @@ impl Editor {
     }
 
     fn version_edits(&self, version: &VersionId) -> Result<EditParameters, String> {
+        self.version_settings(version)?
+            .to_edit_parameters()
+            .map_err(|error| error.to_string())
+    }
+
+    /// A version's committed settings, without its history.
+    fn version_settings(
+        &self,
+        version: &VersionId,
+    ) -> Result<develop_settings::DevelopSettings, String> {
         let mut catalog = self.neighbour_catalog.borrow_mut();
         if catalog.is_none() {
             let path = self.catalog_path.as_deref().ok_or("no archive location")?;
             *catalog = Some(EditCatalog::open(path).map_err(|error| error.to_string())?);
         }
-        catalog
+        Ok(catalog
             .as_ref()
             .ok_or("no archive location")?
             .load_version(version)
             .map_err(|error| error.to_string())?
             .committed()
-            .to_edit_parameters()
-            .map_err(|error| error.to_string())
+            .clone())
     }
 
     /// The current version, geometry and [`develop::standins::look_of`] its

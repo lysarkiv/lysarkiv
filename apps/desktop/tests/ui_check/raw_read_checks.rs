@@ -275,11 +275,22 @@ fn edit_behind_the_library(catalog: &Path, version: &catalog_sqlite::VersionId) 
     edits.save_version(version, &document).expect("save");
 }
 
+/// The tile look of `photo` in the Library.
+fn tile_look(library: &RefCell<LibraryController>, photo: &PhotoId) -> Option<&'static str> {
+    let library = library.borrow();
+    library
+        .photos()
+        .iter()
+        .find(|row| &row.id == photo)
+        .and_then(|row| library.tile_look(row).0)
+}
+
 /// An edited photo with no saved preview and no developed thumbnail, and an
 /// edited version that is not its photo's current one: the Loupe never
-/// shows them unedited from the camera's preview, and reads neither (#526).
+/// shows another look as theirs, says their edits are not shown yet, and
+/// reads neither until a zoom (#526).
 #[test]
-fn the_loupe_never_shows_an_edited_photo_unedited() {
+fn the_loupe_says_when_an_edited_photo_shows_without_its_edits() {
     require_raw_fixtures!(@three);
     let workspace =
         std::env::temp_dir().join(format!("desktop-loupe-edited-{}", std::process::id()));
@@ -298,35 +309,52 @@ fn the_loupe_never_shows_an_edited_photo_unedited() {
     let archive = Library::open(&catalog).expect("catalog");
     let editor = Rc::clone(&ui.editor);
     let run = |command, params| editor.commands.execute(command, &params).expect(command);
+    let status = |ui: &Harness| ui.app.get_status_label().to_string();
 
-    // The first photo, edited.
+    // The first photo, edited; its tile is still the camera's picture.
     let current = archive.current_version(&ids[0]).expect("version");
     edit_behind_the_library(&catalog, &current);
-    let look = {
-        let library = library.borrow();
-        library
-            .photos()
-            .iter()
-            .find(|photo| photo.id == ids[0])
-            .and_then(|photo| library.tile_look(photo).0)
-    };
-    assert_eq!(look, Some("embedded"), "no developed thumbnail");
+    assert_eq!(tile_look(&library, &ids[0]), Some("embedded"));
     library.borrow_mut().select_id(&ids[0]);
     ui.key('e');
     assert!(lysarkiv::loupe::active(&ui.app));
-    assert_eq!(ui.editor.develop.standin_source(), "thumbnail");
     pump_for(&ui, &library, Duration::from_millis(600));
     assert_eq!(ui.editor.develop.standin_source(), "thumbnail");
+    assert!(ui.editor.develop.edits_not_shown());
+    assert_eq!(status(&ui), lysarkiv::develop::EDITS_NOT_SHOWN);
     assert!(ui.editor.develop.read_held());
     assert_eq!(pool(&ui).raw_reads, 0, "{:?}", pool(&ui));
+    // A zoom reads it, and the note goes.
+    ui.app.global::<DevelopInput>().invoke_toggle_zoom();
+    assert!(!ui.editor.develop.edits_not_shown());
+    assert_ne!(status(&ui), lysarkiv::develop::EDITS_NOT_SHOWN);
+    pump_develop(&ui, "the zoomed photo");
+    assert_eq!(pool(&ui).raw_reads, 1);
 
-    // The second photo gets a version, Warm, which becomes current; its
-    // Original, no longer current, is edited and opened from the stack.
+    // The second photo gets a version, Warm, which becomes current and is
+    // edited, so its tile is developed. Its Original, edited otherwise
+    // and no longer current, is opened from the stack.
     ui.key('g');
     library.borrow_mut().select_id(&ids[1]);
     let original = archive.current_version(&ids[1]).expect("version");
     run("library.versions.new", json!({"name": "Warm"}));
     run("view.grid", json!({}));
+    let mut warm = develop_settings::Adjustments::default();
+    warm.white_balance.mode = develop_settings::WhiteBalanceMode::Custom;
+    warm.white_balance.temperature_k = 9000.0;
+    let transfer =
+        develop_settings::SettingsTransfer::new(warm, [develop_settings::Section::WhiteBalance]);
+    library
+        .borrow_mut()
+        .paste_settings(std::slice::from_ref(&ids[1]), &transfer, "Paste Settings")
+        .expect("paste");
+    wait(&ui, &library, "Warm's developed tile", &|| {
+        tile_look(&library, &ids[1]) == Some("developed")
+            && library
+                .borrow_mut()
+                .thumbnail(&ids[1])
+                .is_some_and(|tile| tile.1)
+    });
     edit_behind_the_library(&catalog, &original);
     run("library.stack.toggle", json!({}));
     let cell = library
@@ -337,18 +365,75 @@ fn the_loupe_never_shows_an_edited_photo_unedited() {
         .position(|entry| entry.version.as_ref() == Some(&original))
         .expect("the Original's cell");
     run("library.select", json!({ "index": cell }));
+    let reads = pool(&ui).raw_reads;
     ui.key('e');
     assert!(lysarkiv::loupe::active(&ui.app));
     let open = ui.editor.edits.borrow().version().cloned().expect("open");
     assert_eq!(open.id, original);
     assert!(!open.current);
     pump_for(&ui, &library, Duration::from_millis(600));
-    assert_ne!(ui.editor.develop.standin_source(), "embedded preview");
+    // Not Warm's developed tile, and not the camera's preview.
+    let source = ui.editor.develop.standin_source();
+    assert!(
+        !matches!(source, "developed thumbnail" | "embedded preview"),
+        "{source}"
+    );
+    assert!(ui.editor.develop.edits_not_shown());
+    assert_eq!(status(&ui), lysarkiv::develop::EDITS_NOT_SHOWN);
     assert!(ui.editor.develop.read_held());
-    assert_eq!(pool(&ui).raw_reads, 0, "{:?}", pool(&ui));
+    assert_eq!(pool(&ui).raw_reads, reads, "{:?}", pool(&ui));
 
     ui.editor.develop.shutdown();
     library.borrow_mut().shutdown();
     drop((library, ui, archive));
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// The compare candidate follows the same rule (#526): an edited
+/// candidate without a saved preview or a developed tile shows its own
+/// tile, never its camera's preview, until its frame.
+#[test]
+fn an_edited_compare_candidate_never_shows_its_camera_preview() {
+    require_raw_fixtures!(@three);
+    let workspace =
+        std::env::temp_dir().join(format!("desktop-compare-edited-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let Some(Setup {
+        ui,
+        library,
+        ids,
+        catalog,
+    }) = setup(&workspace)
+    else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let current = Library::open(&catalog)
+        .expect("catalog")
+        .current_version(&ids[1])
+        .expect("version");
+    edit_behind_the_library(&catalog, &current);
+    assert_eq!(tile_look(&library, &ids[1]), Some("embedded"));
+
+    // The first two compared: the second, edited, is the candidate.
+    ui.press_key(Key::Home);
+    ui.shortcut(&[Key::Shift], Key::RightArrow.into());
+    ui.key('c');
+    let compare = ui.app.global::<CompareState>();
+    assert!(compare.get_active());
+    assert_eq!(ui.editor.candidate(), Some(ids[1].clone()));
+    wait(&ui, &library, "the candidate's frame", &|| {
+        compare.get_candidate_ready()
+    });
+    let size = compare.get_candidate_standin().size();
+    assert!(
+        size.width.max(size.height) <= library_index::THUMBNAIL_LONG_EDGE,
+        "the candidate's stand-in was its camera preview: {size:?}"
+    );
+
+    ui.editor.develop.shutdown();
+    library.borrow_mut().shutdown();
+    drop((library, ui));
     let _ = std::fs::remove_dir_all(&workspace);
 }

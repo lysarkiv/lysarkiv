@@ -519,6 +519,10 @@ pub fn needs_reopen(open: Option<(SourceVariant, Option<bool>)>, edits: EditPara
 /// Develop's panels, `ui.inspect`, the trace and the diagnostics overlay.
 pub const DEVELOPING: &str = "Developing";
 
+/// The Loupe's chip while an edited photo shows a stand-in without its
+/// edits and its RAW is not read (#526).
+pub const EDITS_NOT_SHOWN: &str = "Edits not shown yet. Zoom or open in Develop to see them.";
+
 /// A frame is a draft while the view is moving or visible tiles of the
 /// target level are still being developed.
 pub fn is_draft(report: &ComposeReport) -> bool {
@@ -720,6 +724,11 @@ pub struct DevelopController {
     /// Whether the open photo's RAW may be read now: a zoom or an edit
     /// asked for it, or Develop showed it after the Loupe (#526).
     read_released: Cell<bool>,
+    /// Whether the open photo's own settings change its look (#526).
+    edited: Cell<bool>,
+    /// Whether the stand-in on screen lacks the open photo's edits: an
+    /// edited photo shown from its camera's tile, or nothing (#526).
+    edits_missing: Cell<bool>,
     /// Whether the stage shows the Loupe, as last seen (#526): the Loupe
     /// reads no RAW until a zoom asks for it.
     in_loupe: Cell<bool>,
@@ -824,6 +833,8 @@ impl DevelopController {
             offline: Cell::new(false),
             network: Cell::new(false),
             read_released: Cell::new(false),
+            edited: Cell::new(false),
+            edits_missing: Cell::new(false),
             in_loupe: Cell::new(false),
             shown_frame: RefCell::new(None),
             edits: Cell::new(edits),
@@ -1114,6 +1125,8 @@ impl DevelopController {
         // rendered with the photo's settings: it is asked for anyway.
         let developed = !offline && around.developed_thumbnail && around.thumbnail.is_some();
         let edited = !offline && around.edited;
+        self.edited.set(edited);
+        self.edits_missing.set(edited);
         self.developed_standin.set(developed || edited);
         // An edited photo's embedded preview would show it unedited: its
         // stand-in is its saved preview, rendered with its edits at the
@@ -1154,6 +1167,8 @@ impl DevelopController {
                 (Some(image), _) if !edited => {
                     self.show_standin(&app, image, "embedded preview");
                 }
+                // An edited photo's tile here is the camera's picture: it
+                // shows with a note that the edits are not shown yet.
                 (_, Some(image)) => self.show_standin(&app, image, "thumbnail"),
                 (_, None) => {
                     app.set_standin_visible(false);
@@ -1161,6 +1176,7 @@ impl DevelopController {
                     app.set_frame_held(false);
                 }
             }
+            self.show_held_status(&app);
             app.window().request_redraw();
         }
         if offline {
@@ -1233,15 +1249,24 @@ impl DevelopController {
                 pool.defer_visible();
             }
         }
+        if let Some(app) = self.app.upgrade() {
+            self.show_held_status(&app);
+        }
     }
 
     /// Reads the open photo's RAW now, ending any hold (#526): a zoom past
     /// its preview or an edit needs it.
     pub fn read_now(&self) {
-        self.read_released.set(true);
+        let held = !self.read_released.replace(true);
         if let Some(pool) = self.pool.borrow_mut().as_mut() {
             pool.release_visible();
             pool.set_prefetching(!self.in_loupe.get());
+        }
+        if held
+            && !self.presented.get()
+            && let Some(app) = self.app.upgrade()
+        {
+            app.set_status_label("Decoding RAW".into());
         }
     }
 
@@ -1265,6 +1290,10 @@ impl DevelopController {
 
     fn show_standin(&self, app: &AppWindow, image: slint::Image, source: &'static str) {
         self.standin_source.set(source);
+        self.edits_missing.set(
+            self.edited.get()
+                && !matches!(source, "saved developed preview" | "developed thumbnail"),
+        );
         let size = image.size();
         app.set_standin_image(image);
         app.set_standin_visible(true);
@@ -2099,7 +2128,31 @@ impl DevelopController {
         drop(standins);
         if let (Some(app), Some(image)) = (self.app.upgrade(), image) {
             self.show_standin(&app, image, source);
+            self.show_held_status(&app);
         }
+    }
+
+    /// The status chip while the Loupe holds the open photo's read (#526):
+    /// none when its stand-in shows it as it is, otherwise
+    /// [`EDITS_NOT_SHOWN`].
+    fn show_held_status(&self, app: &AppWindow) {
+        if !self.in_loupe.get() || self.read_released.get() || self.presented.get() {
+            return;
+        }
+        let status = if self.edits_missing.get() {
+            EDITS_NOT_SHOWN
+        } else {
+            ""
+        };
+        app.set_status_label(status.into());
+    }
+
+    /// Whether the Loupe says the open photo's edits are not shown (#526).
+    pub fn edits_not_shown(&self) -> bool {
+        self.in_loupe.get()
+            && !self.read_released.get()
+            && !self.presented.get()
+            && self.edits_missing.get()
     }
 
     fn opened(&self, opened: &OpenedImage) {

@@ -82,8 +82,13 @@ complete at Fit and then fades into it (#196).
   same pause. The Loupe never prefetches and never reads early: it shows
   the stand-in until a zoom or Develop needs the RAW. An edited photo (its
   own settings change its look) is never shown from its camera preview,
-  which would show it unedited: it shows its saved preview, or until there
-  is one the Library thumbnail. A zoom (click,
+  which would show it unedited: it shows its saved preview, or its
+  developed Library thumbnail. A tile counts only if it is the opened
+  version's own: the Library tile shows the photo's current version, so a
+  developed one never stands in for another version (`version_thumbnail`).
+  Without either, it shows the camera's tile and, in the Loupe, the chip
+  says "Edits not shown yet. Zoom or open in Develop to see them." until
+  the RAW is read. The compare candidate follows the same rules. A zoom (click,
   pinch, Z, a zoom preset other than Fit), an edit, or switching from the
   Loupe to Develop reads the photo at once. The pool holds the read with
   `delay_visible`, `defer_visible` and `release_visible`, and stops
