@@ -172,21 +172,28 @@ impl LibraryController {
         if newer.is_empty() {
             return;
         }
+        // Their metadata browser values as the Library's index has them,
+        // in the read's index.
+        let mut adopt = |mut photo: Row| {
+            photo.buckets = index.adopt(&self.metadata.index, photo.buckets);
+            photo
+        };
         for row in rows.iter_mut() {
             if let Some(photo) = newer.remove(&row.id) {
-                if let Some(details) = photo.details() {
-                    index.insert(details);
-                }
-                *row = photo;
+                *row = adopt(photo);
             }
         }
         // Added since they were read.
         for photo in newer.into_values() {
-            if let Some(details) = photo.details() {
-                index.insert(details);
-            }
-            rows.push(photo);
+            rows.push(adopt(photo));
         }
+    }
+
+    /// Applies `photos` as the indexer's update of them does, for checks.
+    #[doc(hidden)]
+    pub fn inject_updated_photos(&mut self, photos: Vec<LibraryPhoto>) {
+        self.upsert(photos);
+        self.refilter();
     }
 
     /// Whether the folder's photos are still being read.

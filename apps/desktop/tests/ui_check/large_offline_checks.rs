@@ -632,6 +632,72 @@ fn thumbnails_made_while_a_folder_is_read_stay() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// Photos added or changed while a big folder is read keep their values in
+/// the metadata browser once the whole folder is in (#520): the read's
+/// list is older than them.
+#[test]
+fn photos_changed_while_a_folder_is_read_keep_their_metadata() {
+    let (mut ui, library, installed, fixture, workspace) = imported("gaps", 1_000);
+    let archive = PathBuf::from(fixture.offline_root.trim_end_matches('/'));
+    let catalog =
+        catalog_sqlite::Library::open(&workspace.join("catalog.sqlite3")).expect("catalog");
+    let photos = catalog
+        .photos_under(&archive, &catalog_sqlite::PhotoFilter::default())
+        .expect("photos");
+    assert_eq!(photos.len(), 1_000);
+    let with_camera = |mut photo: catalog_sqlite::LibraryPhoto, camera: &str| {
+        photo.metadata.get_or_insert_with(Default::default).model = Some(camera.into());
+        photo
+    };
+    // Past the first photos the grid shows at once.
+    let updated = with_camera(photos[900].clone(), "Updated");
+    let mut added = with_camera(photos[901].clone(), "Added");
+    added.id = catalog_sqlite::PhotoId::from_catalog("added-520");
+    added.path = added.path.with_file_name("ADDED_520.dng");
+    added.file_name = "ADDED_520.dng".into();
+
+    let held = HeldFolderReads::new();
+    library.borrow_mut().browse_folder(&archive).expect("open");
+    assert!(library.borrow().reading_folder());
+    library
+        .borrow_mut()
+        .inject_updated_photos(vec![updated, added]);
+    drop(held);
+    pump(&mut ui, &library, "the whole folder", |library| {
+        !library.reading_folder() && library.is_idle()
+    });
+    assert_eq!(library.borrow().photos().len(), 1_001);
+
+    crate::browse::show_grid(&ui.app, &library);
+    ui.render();
+    ui.app
+        .global::<crate::MetadataBrowserState>()
+        .invoke_toggle();
+    pump(
+        &mut ui,
+        &library,
+        "metadata counts",
+        LibraryController::is_idle,
+    );
+    let camera = slint::Model::iter(&ui.app.global::<crate::MetadataBrowserState>().get_columns())
+        .find(|column| column.id == "camera")
+        .expect("camera");
+    let count = |label: &str| {
+        slint::Model::iter(&camera.rows)
+            .find(|row| row.label == label)
+            .map(|row| row.count.to_string())
+    };
+    assert_eq!(count("Updated").as_deref(), Some("1"));
+    assert_eq!(count("Added").as_deref(), Some("1"));
+    assert_eq!(count("All").as_deref(), Some("1,001"));
+
+    installed.shutdown();
+    library.borrow_mut().shutdown();
+    drop(library);
+    drop(ui);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 /// Turning Include Subfolders off while the folder's photos are read: the
 /// older read, with its subfolders, never comes back. The big folder holds
 /// no photos itself.

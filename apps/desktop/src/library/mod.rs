@@ -1510,7 +1510,7 @@ impl LibraryController {
                 if !uses_metadata {
                     return eligible;
                 }
-                let ids = self.metadata.index.rows[&photo.id];
+                let ids = photo.buckets;
                 let misses = eligible.then(|| predicate.misses(ids));
                 if let Some(count_rows) = &mut count_rows {
                     count_rows.push((ids, misses));
@@ -1573,12 +1573,12 @@ impl LibraryController {
         let mut rows: Vec<Row> = photos
             .into_iter()
             .map(|photo| {
-                self.metadata.index.insert(&photo);
+                let buckets = self.metadata.index.insert(&photo);
                 let details = self
                     .row_of
                     .get(&photo.id)
                     .is_some_and(|&row| self.rows[row].has_details());
-                Row::new(photo, details)
+                Row::new(photo, details, buckets)
             })
             .collect();
         self.adopt_row_keywords(&mut rows);

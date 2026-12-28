@@ -20,7 +20,7 @@ use photo_metadata::{Descriptive, DescriptiveRecord};
 
 use super::LibraryController;
 use super::grid::OVERSCAN_ROWS;
-use super::metadata_browser::Index;
+use super::metadata_browser::{BucketIds, Index};
 
 /// Screens of the grid above and below the visible one whose full rows are
 /// read before they show, so scrolling finds them there.
@@ -54,14 +54,18 @@ pub struct Row {
     pub descriptive: Option<Box<DescriptiveRecord>>,
     pub keywords: PhotoKeywords,
     pub version_count: u32,
+    /// Its values in the metadata browser's columns, as numbers into the
+    /// Library's [`Index`].
+    pub(super) buckets: BucketIds,
     /// The whole catalog row, whose fields above are kept equal to the
     /// row's own by [`Self::sync`].
     details: Option<Box<LibraryPhoto>>,
 }
 
 impl Row {
-    /// The row of `photo`, keeping the whole of it when `details`.
-    pub fn new(photo: LibraryPhoto, details: bool) -> Self {
+    /// The row of `photo`, keeping the whole of it when `details`, with
+    /// its metadata browser values `buckets`.
+    pub(super) fn new(photo: LibraryPhoto, details: bool, buckets: BucketIds) -> Self {
         if details {
             return Self {
                 id: photo.id.clone(),
@@ -78,6 +82,7 @@ impl Row {
                 descriptive: photo.descriptive.clone(),
                 keywords: photo.keywords.clone(),
                 version_count: photo.version_count,
+                buckets,
                 details: Some(Box::new(photo)),
             };
         }
@@ -117,6 +122,7 @@ impl Row {
             descriptive,
             keywords,
             version_count,
+            buckets,
             details: None,
         }
     }
@@ -264,8 +270,8 @@ pub(super) fn rows_of(photos: Vec<LibraryPhoto>, details: bool) -> (Vec<Row>, In
     let rows = photos
         .into_iter()
         .map(|photo| {
-            index.insert(&photo);
-            Row::new(photo, details)
+            let buckets = index.insert(&photo);
+            Row::new(photo, details, buckets)
         })
         .collect();
     (rows, index)
@@ -480,7 +486,7 @@ mod tests {
     #[test]
     fn a_row_without_details_filters_as_its_photo_does() {
         let photo = photo();
-        let row = Row::new(photo.clone(), false);
+        let row = Row::new(photo.clone(), false, Default::default());
         for filter in [
             PhotoFilter::default(),
             PhotoFilter {
@@ -510,7 +516,7 @@ mod tests {
 
     #[test]
     fn details_follow_the_rows_own_fields() {
-        let mut row = Row::new(photo(), false);
+        let mut row = Row::new(photo(), false, Default::default());
         assert!(row.details().is_none());
         row.culling.rating = 5;
         // The catalog's copy, read before the rating was written.
