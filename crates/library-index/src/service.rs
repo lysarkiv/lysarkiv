@@ -32,7 +32,10 @@
 //!
 //! A scan covers a folder subtree: a catalogued folder, or a folder inside
 //! one, which is scanned as itself (opening it does not catalogue it
-//! again). Besides the scan the person asked for (the *foreground* scan),
+//! again). Its index workers read at utility priority, so the photo the
+//! person opens in Develop or the Loupe, or exports, reads first when they
+//! share a network volume; with nothing else reading they run as fast.
+//! Besides the scan the person asked for (the *foreground* scan),
 //! the service synchronises catalogued folders in the background
 //! ([`IndexService::sync`], #227): one walk at a time per volume, volumes
 //! in parallel, at utility priority on two workers each, and paused while
@@ -1736,6 +1739,7 @@ impl ScanContext {
                     previews: previews.as_ref(),
                     results: results_sender.clone(),
                     pause: self.background.map(|_| &*self.gate),
+                    utility: !matches!(self.target, Target::Import { .. }),
                 };
                 thread::Builder::new()
                     .name(format!("library-index-{index}"))
@@ -2089,11 +2093,15 @@ struct Worker<'scope> {
     results: SyncSender<WorkResult>,
     /// In the background: waits on it before each file.
     pause: Option<&'scope Gate>,
+    /// Reads at utility priority: every scan and check, foreground ones
+    /// too, so what the person opens (Develop, the Loupe, an export) reads
+    /// first from a shared network volume. Not an import's.
+    utility: bool,
 }
 
 impl Worker<'_> {
     fn run(self) {
-        if self.pause.is_some() {
+        if self.utility {
             set_utility_priority();
         }
         let decoder = RawDecoder;
