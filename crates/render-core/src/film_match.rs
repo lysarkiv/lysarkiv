@@ -137,6 +137,50 @@ impl MatchFrame {
         ))
     }
 
+    /// A slide `look` (a scan of a positive film) with the Camera exposure a
+    /// careful photographer would give it: an averaging meter set to the
+    /// film's speed (ISO 2720) reads the film's input, and its reading goes
+    /// where such a meter puts it on the film's own curve, 0.09 below the
+    /// speed point of ISO 2240 ([`SlideSpeed`]). It does not look at the
+    /// photo without film, so the slide view gain does not move it. `None`
+    /// for a print, a negative, or a black photo: the caller matches those.
+    pub fn metered(&self, look: &FilmLook) -> Result<Option<FilmLook>, String> {
+        if look.paper.is_some() {
+            return Ok(None);
+        }
+        let adapter = installed().ok_or("the film stage is not installed")?;
+        let film = &self.film;
+        let plan = adapter.plan(film_key(look), film.pitch_um, film.full_pitch_um)?;
+        let Some(speed) = SlideSpeed::of(&plan) else {
+            return Ok(None);
+        };
+        let luminance = plan.expose.rgb_to_xyz[1];
+        let reading = metered(
+            film.input
+                .chunks_exact(3)
+                .map(|p| (0..3).map(|c| luminance[c] * f64::from(p[c])).sum::<f64>()),
+            film.width,
+            film.height,
+        );
+        let white: f64 = luminance.iter().sum();
+        if reading <= 0.0 || white <= 0.0 {
+            return Ok(None);
+        }
+        // The input is linear: a grey as bright as the reading exposes the
+        // film `reading / white` times as much as the input's white.
+        let mut expose = plan.expose.clone();
+        expose.exposure_scale = 1.0;
+        let log_e = (expose.expose([1.0; 3])[1] * reading / white).log10();
+        let (_, min, max) = FilmLook::RANGES[0];
+        let ev = ((speed.log_h_metered() - log_e) / 2_f64.log10()) as f32;
+        let mut placed = look.clone();
+        placed.exposure_ev = (ev.clamp(min, max) * 100.0).round() / 100.0;
+        placed
+            .sanitized()
+            .map(Some)
+            .map_err(|error| error.to_string())
+    }
+
     /// `look` with the Camera exposure (a scan) or Print exposure (a print)
     /// that makes it about as bright as the photo without film, within the
     /// control's range. Other settings are kept. `None` when there is
@@ -188,12 +232,96 @@ impl MatchFrame {
     }
 }
 
+/// ISO 2720's reflected-light meter: its calibration constant and lens
+/// transmission factor. A meter set to a film's speed S gives the scene's
+/// average `q · K / S` lux-seconds on the film.
+const METER_K: f64 = 12.5;
+const METER_Q: f64 = 0.65;
+/// ISO 2240's reversal speed: `S = 10 / H_m`.
+const SPEED_CONSTANT: f64 = 10.0;
+/// The log exposures [`SlideSpeed::of`] samples the film's curve at.
+const CURVE_LOG_E: (f64, f64, f64) = (-4.0, 4.0, 0.01);
+
+/// A slide film's speed points (ISO 2240), on its neutral green Status A
+/// curve, in the model's log exposure: `H_x` where the density is
+/// `D_min + 0.2` (the highlights) and `H_s` where it is `D_min + 2.0` (the
+/// shadows). The model's exposure has no lux-seconds, so only where a
+/// meter puts the scene relative to them is known: no speed in ISO.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlideSpeed {
+    pub d_min: f64,
+    pub log_h_x: f64,
+    pub log_h_s: f64,
+}
+
+impl SlideSpeed {
+    /// The speed points of a curve, `(log exposure, density)` samples in
+    /// rising exposure; `None` unless the density falls with exposure (a
+    /// positive) from above `D_min + 2.0`.
+    pub fn from_curve(curve: &[(f64, f64)]) -> Option<Self> {
+        let d_min = curve.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let (first, last) = (curve.first()?.1, curve.last()?.1);
+        if !d_min.is_finite() || first <= last || first < d_min + 2.0 {
+            return None;
+        }
+        // The first exposure at which the falling density reaches `d`.
+        let at = |d: f64| {
+            curve.windows(2).find_map(|w| {
+                let ((x0, d0), (x1, d1)) = (w[0], w[1]);
+                (d0 >= d && d1 <= d && d0 > d1).then(|| x0 + (d0 - d) / (d0 - d1) * (x1 - x0))
+            })
+        };
+        Some(Self {
+            d_min,
+            log_h_x: at(d_min + 0.2)?,
+            log_h_s: at(d_min + 2.0)?,
+        })
+    }
+
+    /// The speed points of `plan`'s film; `None` for a negative or B&W film.
+    pub fn of(plan: &film_model::Plan) -> Option<Self> {
+        let (low, high, step) = CURVE_LOG_E;
+        let steps = ((high - low) / step).round() as usize;
+        let curve: Option<Vec<(f64, f64)>> = (0..=steps)
+            .map(|i| {
+                let log_e = low + step * i as f64;
+                plan.neutral_status_a(log_e).map(|d| (log_e, d[1]))
+            })
+            .collect();
+        Self::from_curve(&curve?)
+    }
+
+    /// The speed point, `log10(sqrt(H_x · H_s))`.
+    pub fn log_h_m(&self) -> f64 {
+        0.5 * (self.log_h_x + self.log_h_s)
+    }
+
+    /// Where a meter set to the film's speed puts the scene's average:
+    /// `q · K / S = 0.8125 · H_m`, 0.09 below the speed point.
+    pub fn log_h_metered(&self) -> f64 {
+        self.log_h_m() + (METER_Q * METER_K / SPEED_CONSTANT).log10()
+    }
+}
+
 /// The centre-weighted median luminance of display sRGB pixels
 /// (`width × height`, row by row, each channel `0..=1`): the display
 /// luminance below which half the weight of a Gaussian of [`SIGMA`] of the
 /// long edge around the centre lies.
 pub fn midtones(pixels: impl Iterator<Item = [f32; 3]>, width: usize, height: usize) -> f64 {
     percentile(&weighted(pixels, width, height), 0.5)
+}
+
+/// The centre-weighted mean of linear luminances (`width × height`, row by
+/// row), weighted as [`midtones`]: an averaging meter that favours the
+/// centre.
+pub fn metered(luminance: impl Iterator<Item = f64>, width: usize, height: usize) -> f64 {
+    let (mut sum, mut total) = (0.0, 0.0);
+    for (at, y) in luminance.enumerate() {
+        let weight = centre_weight(at, width, height);
+        sum += weight * y;
+        total += weight;
+    }
+    if total > 0.0 { sum / total } else { 0.0 }
 }
 
 /// The first of [`SHARES`] at which `shown` is brighter than [`BLACK`].
@@ -211,21 +339,26 @@ fn weighted(
     width: usize,
     height: usize,
 ) -> Vec<(f64, f64)> {
-    let long = width.max(height).max(1) as f64;
-    let spread = 2.0 * (SIGMA * long) * (SIGMA * long);
-    let (centre_x, centre_y) = (width as f64 / 2.0, height as f64 / 2.0);
     pixels
         .enumerate()
         .map(|(at, [r, g, b])| {
-            let (x, y) = (
-                (at % width.max(1)) as f64 + 0.5,
-                (at / width.max(1)) as f64 + 0.5,
-            );
-            let weight = (-((x - centre_x).powi(2) + (y - centre_y).powi(2)) / spread).exp();
             let luminance = 0.2126 * decode(r) + 0.7152 * decode(g) + 0.0722 * decode(b);
-            (luminance, weight)
+            (luminance, centre_weight(at, width, height))
         })
         .collect()
+}
+
+/// The weight of pixel `at` (row by row): a Gaussian of [`SIGMA`] of the
+/// long edge around the frame's centre.
+fn centre_weight(at: usize, width: usize, height: usize) -> f64 {
+    let long = width.max(height).max(1) as f64;
+    let spread = 2.0 * (SIGMA * long) * (SIGMA * long);
+    let (centre_x, centre_y) = (width as f64 / 2.0, height as f64 / 2.0);
+    let (x, y) = (
+        (at % width.max(1)) as f64 + 0.5,
+        (at / width.max(1)) as f64 + 0.5,
+    );
+    (-((x - centre_x).powi(2) + (y - centre_y).powi(2)) / spread).exp()
 }
 
 /// The luminance below which `share` of the weight lies.
@@ -286,6 +419,56 @@ mod tests {
             )
         };
         assert!(spot(true) > spot(false));
+    }
+
+    /// A straight falling curve: density `top - gamma · log_e`, floored at
+    /// `floor`, sampled every 0.01 from -3 to 3.
+    fn slide_curve(top: f64, gamma: f64, floor: f64) -> Vec<(f64, f64)> {
+        (0..=600)
+            .map(|i| {
+                let log_e = -3.0 + 0.01 * f64::from(i);
+                (log_e, (top - gamma * log_e).max(floor))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_slide_is_metered_below_its_speed_point() {
+        // Dmin 0.2: H_x at density 0.4 (log_e 1.2), H_s at 2.2 (log_e 0.0).
+        let speed = SlideSpeed::from_curve(&slide_curve(2.2, 1.5, 0.2)).expect("a slide");
+        assert!((speed.d_min - 0.2).abs() < 1e-9);
+        assert!((speed.log_h_x - 1.2).abs() < 1e-6, "{speed:?}");
+        assert!(speed.log_h_s.abs() < 1e-6, "{speed:?}");
+        assert!((speed.log_h_m() - 0.6).abs() < 1e-6);
+        // ISO 2720's meter at ISO 2240's speed: 0.8125 H_m.
+        assert!((speed.log_h_metered() - (0.6 + 0.8125_f64.log10())).abs() < 1e-6);
+    }
+
+    #[test]
+    fn negatives_and_short_curves_have_no_slide_speed() {
+        // A negative's density rises with exposure.
+        let negative: Vec<(f64, f64)> = slide_curve(2.2, 1.5, 0.2)
+            .into_iter()
+            .map(|(x, d)| (-x, d))
+            .rev()
+            .collect();
+        assert_eq!(SlideSpeed::from_curve(&negative), None);
+        // A positive that never reaches D_min + 2.0 has no shadow point.
+        assert_eq!(SlideSpeed::from_curve(&slide_curve(1.0, 0.3, 0.2)), None);
+        assert_eq!(SlideSpeed::from_curve(&[]), None);
+    }
+
+    #[test]
+    fn the_meter_averages_linear_light_and_favours_the_centre() {
+        // An even frame reads as itself; one bright pixel moves an average
+        // (unlike the median the match uses).
+        assert!((metered(std::iter::repeat_n(0.18, 100), 10, 10) - 0.18).abs() < 1e-12);
+        let lamp = metered((0..100).map(|at| if at == 0 { 10.0 } else { 0.1 }), 10, 10);
+        assert!(lamp > 0.1);
+        // A bright pixel counts for more at the centre than in a corner.
+        let lamp_at =
+            |lit: usize| metered((0..100).map(|at| if at == lit { 1.0 } else { 0.1 }), 10, 10);
+        assert!(lamp_at(55) > lamp_at(0));
     }
 
     #[test]

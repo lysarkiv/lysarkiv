@@ -671,6 +671,23 @@ impl Plan {
         }
     }
 
+    /// The developed film's Status A density (base included) where every
+    /// layer has log exposure `log_e`: a large even neutral patch, so the
+    /// couplers' spread is their own correction. `None` for a B&W film.
+    pub fn neutral_status_a(&self, log_e: f64) -> Option<[f64; 3]> {
+        if self.film_channels != 3 {
+            return None;
+        }
+        let log_raw = [log_e; 3];
+        let (density, correction) = self.develop_start(log_raw);
+        let film = self.develop_finish(log_raw, density, correction);
+        Some(crate::couplers::status_a(&spectral_density(
+            &self.film_base_density,
+            &self.film_channel_density,
+            &film,
+        )))
+    }
+
     /// Print (if any) and scan one film density to linear output RGB, with
     /// the output gamut compression.
     #[inline]
