@@ -341,6 +341,18 @@ fn develop_couplers(lr: vec3<f32>, spread: vec3<f32>) -> vec3<f32> {
     let n = lu(LK_NF);
     let flags = lu(LK_FLAGS);
     var out = vec3<f32>(0.0);
+    if (flags & F_CROSSTALK) != 0u {
+        for (var r = 0u; r < 3u; r++) {
+            var local = 0.0;
+            for (var d = 0u; d < 3u; d++) {
+                local += lf(LK_CPL_MATRIX + d * 3u + r)
+                    * (lf(LK_CPL_DMAX + d) - curve(lu(LK_CPL_CURVE + d), lr[r]));
+            }
+            let own = curve(lu(LK_CPL_CURVE + r), lr[r]);
+            out[r] = clamp(own + spread[r] - local, 0.0, lf(LK_CPL_DMAX + r));
+        }
+        return out;
+    }
     for (var c = 0u; c < n; c++) {
         var k = spread[c];
         if (flags & F_RECEIVER) != 0u && (flags & (1u << (RECEIVER_FINITE_SHIFT + c))) != 0u {

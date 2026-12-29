@@ -20,6 +20,9 @@
 - **Luma grain** (`GrainParams::luma`) is ours, written from a description
   of the idea (Negs's public release notes and #336's design), not from
   Negs's code.
+- **Crosstalk development** (`Couplers::crosstalk_strength`,
+  `Look::develop_crosstalk`) is ours. The Status A response it uses is
+  Hunt's table (The Reproduction of Colour, 6th ed., Table 14.1).
 - The integer hash in `src/grain.rs` is Chris Wellons's `lowbias32`
   (public domain). The recursive Gaussian is Young and van Vliet's, as
   spektrafilm uses it.

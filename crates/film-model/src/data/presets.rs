@@ -132,6 +132,18 @@ fn set_coupler(c: &mut Couplers, key: &str, v: &Value) -> Result<()> {
         "gamma_interlayer_b_to_rg" => c.gamma_interlayer_b_to_rg.copy_from_slice(&fixed(2)?),
         "langmuir_donor_k_rgb" => c.langmuir_donor_k_rgb.copy_from_slice(&langmuir()?),
         "langmuir_receiver_k_rgb" => c.langmuir_receiver_k_rgb.copy_from_slice(&langmuir()?),
+        // Overrides of the ratios derived from the dyes; rows not given
+        // stay zero once one is.
+        "crosstalk_r_from_gb" => {
+            c.crosstalk_rgb.get_or_insert_default()[0].copy_from_slice(&fixed(2)?)
+        }
+        "crosstalk_g_from_rb" => {
+            c.crosstalk_rgb.get_or_insert_default()[1].copy_from_slice(&fixed(2)?)
+        }
+        "crosstalk_b_from_rg" => {
+            c.crosstalk_rgb.get_or_insert_default()[2].copy_from_slice(&fixed(2)?)
+        }
+        "crosstalk_strength" => c.crosstalk_strength = Some(number(w, key, v)?),
         other => return Err(Error::data(w, format!("unknown setting {other:?}"))),
     }
     Ok(())

@@ -22,6 +22,15 @@ pub fn no_device(what: &str) {
 /// A colour negative with Gaussian sensitivities and dyes and three-layer
 /// curves (as film-model's own synthetic profile).
 pub fn film() -> Profile {
+    synthetic(false)
+}
+
+/// The same film as a slide: curves turned over, `type = "positive"`.
+pub fn slide() -> Profile {
+    synthetic(true)
+}
+
+fn synthetic(positive: bool) -> Profile {
     let bands = |f: &dyn Fn(usize, usize) -> f64| -> Vec<Vec<f64>> {
         (0..WAVELENGTHS)
             .map(|i| (0..3).map(|c| f(i, c)).collect())
@@ -38,17 +47,18 @@ pub fn film() -> Profile {
         .map(|x| {
             (0..3)
                 .map(|_| {
-                    layers
+                    let d: f64 = layers
                         .iter()
                         .map(|(c, a, s)| a * film_model::curves::norm_cdf((x - c) / s))
-                        .sum()
+                        .sum();
+                    if positive { 2.1 - d } else { d }
                 })
                 .collect()
         })
         .collect();
     let model = |v: [f64; 3]| -> Vec<Vec<f64>> { (0..3).map(|_| v.to_vec()).collect() };
     let json = serde_json::json!({
-        "info": {"stock": "synthetic", "name": "Synthetic", "type": "negative", "support": "film", "stage": "filming",
+        "info": {"stock": "synthetic", "name": "Synthetic", "type": if positive { "positive" } else { "negative" }, "support": "film", "stage": "filming",
                  "use": "still", "antihalation": "weak", "channel_model": "color",
                  "reference_illuminant": "D55", "viewing_illuminant": "D50"},
         "data": {"wavelengths": (0..WAVELENGTHS).map(wavelength).collect::<Vec<_>>(), "log_sensitivity": log_sens,
@@ -104,12 +114,27 @@ bounded = true
 
 pub fn plan(grain: bool) -> Plan {
     let mut look = Look::new(film(), Output::Scan, &StockData::default()).unwrap();
+    plan_for(look_tweaks(&mut look, grain))
+}
+
+/// The slide with crosstalk development on.
+pub fn slide_plan() -> Plan {
+    let mut look = Look::new(slide(), Output::Scan, &StockData::default()).unwrap();
+    look.couplers.crosstalk_strength = Some(1.25);
+    plan_for(look_tweaks(&mut look, false))
+}
+
+fn look_tweaks(look: &mut Look, grain: bool) -> &Look {
     // A shorter coupler tail than the default 200 µm, so the margin is well
     // inside the frame and the bands really cut.
     look.couplers.diffusion_tail_um = 40.0;
     look.grain.active = grain;
+    look
+}
+
+fn plan_for(look: &Look) -> Plan {
     let p = look.plan(&table(), &EnlargerFilters::default()).unwrap();
-    assert!(p.halation.is_some() && p.unsharp.is_some() && p.grain.is_some() == grain);
+    assert!(p.halation.is_some() && p.unsharp.is_some() && p.grain.is_some() == look.grain.active);
     p
 }
 

@@ -455,7 +455,13 @@ impl Look {
         };
 
         let couplers = if self.couplers.active {
-            Some(CouplerPlan::new(&self.couplers, &norm, le, positive)?)
+            Some(CouplerPlan::new(
+                &self.couplers,
+                &norm,
+                le,
+                positive,
+                Some(&film),
+            )?)
         } else {
             None
         };

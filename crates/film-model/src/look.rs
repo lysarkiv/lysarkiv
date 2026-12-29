@@ -229,6 +229,25 @@ impl Look {
             .unwrap_or(NeutralFilters::FALLBACK);
     }
 
+    /// Crosstalk development on or off ([`Couplers::crosstalk_strength`]).
+    /// Off always turns it off. On keeps a strength the stock's presets set
+    /// (zero included, which keeps spektrafilm's couplers) and otherwise
+    /// uses [`Couplers::CROSSTALK_STRENGTH`] when the film is a colour
+    /// slide whose layers record the colours their dyes absorb
+    /// ([`crate::couplers::records_complements`]). It changes nothing for
+    /// negatives, black and white, and false-colour films.
+    pub fn develop_crosstalk(&mut self, on: bool) {
+        let c = &mut self.couplers;
+        if !on {
+            c.crosstalk_strength = Some(0.0);
+        } else if c.crosstalk_strength.is_none()
+            && self.film.is_positive()
+            && crate::couplers::records_complements(&self.film)
+        {
+            c.crosstalk_strength = Some(Couplers::CROSSTALK_STRENGTH);
+        }
+    }
+
     /// `debug.deactivate_spatial_effects`: no diffusion, halation, scatter, coupler
     /// spread, grain blurs or scanner sharpening.
     pub fn without_spatial_effects(mut self) -> Look {
