@@ -324,7 +324,7 @@ per frame at a low resolution and sampled by each tile, which keeps tiles
 consistent.
 
 **Frame-wide values.** Some steps look at the whole frame: auto exposure
-(we don't use it; exposure is the user's), halation's highlight boost
+(we don't use it; exposure is the user's, set once when a film is chosen by the brightness match or, for slides, a light meter at the film's speed, see [Film stage](../tech/film-stage.md)), halation's highlight boost
 (normalised by the frame's maximum; drop it or compute the maximum in a
 first pass, as our histogram does), and grain sharpening renormalisation
 (Negs passes frame sums into each tile). Each needs a first pass over the

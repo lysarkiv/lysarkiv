@@ -23,7 +23,9 @@ slide is scanned with the slide view gain new looks have
 crosstalk development, a lab model the app does not use), a negative
 printed on its usual paper. Mid-grey is matched
 to the chart's: Camera exposure for a slide, Print exposure for a print, as
-the Film panel's brightness match does. The table is Arctic 2026 unless
+the Film panel's brightness match does. It does not meter slides (the
+default **Film exposure** in Settings): its rules compare films at the
+same mid-grey, which the meter would not give. The table is Arctic 2026 unless
 `--table` names another.
 
 **What it checks.**

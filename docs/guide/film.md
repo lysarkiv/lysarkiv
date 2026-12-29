@@ -43,8 +43,19 @@ or scan it. Film files aren't bundled with the app.
    in full once you stop. Each drag is one undo step.
 
 When you choose a stock, change **Output**, or turn Film on, the app sets the
-exposure so the film's midtones are about as bright as the photo's without
-it. For a scan it sets **Camera exposure**. For a print it sets **Print
+exposure. **Settings › Develop › Film exposure** decides how:
+
+- **Meter like a camera at box speed** (the default): a slide gets the
+  **Camera exposure** a light meter set to the film's rated speed would
+  give it, so it comes out darker and richer than the photo, as real
+  slides do (see [Why slides look like this](#why-slides-look-like-this)).
+  Negatives, black and white films and prints have no slide speed, so
+  they match the photo's brightness as below.
+- **Match the photo's brightness**: the film's midtones come out about as
+  bright as the photo's without it.
+- **Leave exposure alone**: the exposure stays as it is.
+
+When it matches, for a scan it sets **Camera exposure**. For a print it sets **Print
 exposure** and keeps your camera exposure. A night shot stays dark. The app
 measures the whole uncropped frame and gives the middle more weight. If
 the middle is mostly black, or darker than the film can be, the exposure
@@ -53,9 +64,10 @@ exposure last set on this photo, and then at its own once the row has
 stayed highlighted for a moment. A film you tried before on the same photo
 shows at its own exposure at once. The new value is part of the same undo step, and you can
 change it like any other setting. Photos that already have a film look,
-presets and pasted settings keep the exposure they hold. To keep your
-exposure when you choose a film, turn off **Match film brightness to the
-photo** in **Settings › Develop**.
+presets and pasted settings keep the exposure they hold. If you used the
+earlier **Match film brightness to the photo** switch, on becomes **Meter
+like a camera at box speed** and off becomes **Leave exposure alone**. This
+only changes what happens the next time you choose a film or turn Film on.
 
 After you choose a stock, use the switch on the Film heading to turn the look off without clearing
 it. Like other Develop sections, you can move Film or hide it from the
@@ -70,3 +82,27 @@ table. A file that is already installed is not added again. Settings and
 **About › Acknowledgements** show the pack and file
 credits. For files without a
 confirmed licence, keep them for your own use.
+
+#### Why slides look like this
+
+Real slides look darker and richer than the photo you took. A few things
+add up to that.
+
+- **The meter.** A camera's light meter, set to the film's rated speed,
+  exposes a slide less than it takes to match the photo. Slide film
+  has little room in the highlights, so the darker exposure keeps them
+  and makes colours deeper. **Meter like a camera at box speed** in
+  **Settings › Develop › Film exposure** places slides this way. Bright
+  scenes like snow or a beach come out dark too, as they would on film:
+  add **Camera exposure** there, as you would have with a real camera.
+- **Brighten like a slide scanner.** A slide scanner brightens the slide
+  as it scans it. The switch in the Film panel, on for new slide looks,
+  does the same. Without it, a slide needs more exposure to look bright,
+  and skies and other highlights turn grey and lose their colour.
+- **Neutral greys.** Some slide films have a colour cast in their greys,
+  as the real film does. If you want neutral greys, use **White balance**
+  in Develop as you would for any photo.
+
+![Velvia 50 with Match the photo's brightness (left) and Meter like a camera at box speed (right)](../img/slide-exposure.jpg)
+
+Fujifilm Velvia 50: matched to the photo's brightness (left) and metered like a camera at box speed (right).
