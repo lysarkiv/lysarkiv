@@ -24,8 +24,9 @@ use develop_settings::{FilmData, FilmLook, film_look_for_key};
 use film_gpu::{FilmGpu, GpuError, GpuImage};
 use film_model::data::filter::{FilterCurve, Scale};
 use film_model::data::presets::{CouplerPresets, GrainPresets, NeutralFilters};
-use film_model::data::profile::Profile;
+use film_model::data::profile::{Polarity, Profile};
 use film_model::data::table::SpectralTable;
+use film_model::look::Scanner;
 use film_model::{ColourSpace, EnlargerFilters, Look, Output, Plan, RenderOptions, StockData};
 use sha2::{Digest, Sha256};
 use viewport_renderer::film::{
@@ -221,8 +222,12 @@ impl FilmAdapter {
             ));
         }
         let table = self.table(&look.table)?;
+        let slide = matches!(output, Output::Scan) && stock.info.polarity == Polarity::Positive;
         let mut model = Look::new(stock, output, &pack.data).map_err(|e| e.to_string())?;
         tune(&mut model, look);
+        if slide && look.slide_view_gain {
+            model.scanner.view_gain = Scanner::SLIDE_VIEW_GAIN;
+        }
         model.plan(&table, &pack.filters).map_err(|e| e.to_string())
     }
 

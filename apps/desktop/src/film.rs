@@ -154,6 +154,8 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
     let mut papers = look
         .map(|look| store.papers(&look.stock))
         .unwrap_or_default();
+    state.set_scans_slide(look.is_some_and(|look| store.scans_slide(look)));
+    state.set_slide_view_gain(look.is_some_and(|look| look.slide_view_gain));
     state.set_can_choose_paper(look.is_some_and(|look| look.paper.is_some()) || !papers.is_empty());
     state.set_has_tables(!tables.is_empty());
     let paper_index = selection(

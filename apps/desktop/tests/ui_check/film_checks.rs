@@ -458,7 +458,8 @@ fn film_previews_in_the_main_view(starter: &Path) {
 }
 
 /// Choosing a stock or turning Film on matches the Film exposure to the
-/// photo (the GFX 50R day shot: a slide scan needs about two stops), as
+/// photo (the GFX 50R day shot: a slide scan with the view gain needs
+/// about one and a half stops), as
 /// part of the same step; other Film edits keep the exposure they hold.
 /// Pumps the harness until a condition holds.
 type Pump<'a> = &'a dyn Fn(&mut Harness, &str, &dyn Fn(&Harness) -> bool);
@@ -501,7 +502,7 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     let look = film().expect("a film look");
     assert!(look.paper.is_none(), "Provia is scanned");
     assert!(
-        (1.5..2.6).contains(&look.exposure_ev),
+        (0.9..2.0).contains(&look.exposure_ev),
         "the matched camera exposure: {}",
         look.exposure_ev
     );
@@ -528,6 +529,24 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     let on = film().unwrap();
     assert_eq!(on.exposure_ev, look.exposure_ev);
     assert_eq!(steps(), steps_before + 1);
+
+    // A new slide look is brightened as a scanner does. Without it, the
+    // match needs more camera exposure for the same brightness.
+    assert!(on.slide_view_gain, "a new slide look has the view gain");
+    assert!(ui.app.global::<FilmState>().get_scans_slide());
+    assert!(ui.app.global::<FilmState>().get_slide_view_gain());
+    run("develop.film.set", json!({"slide_view_gain": false}));
+    let plain = film().unwrap();
+    assert!(!plain.slide_view_gain);
+    assert!(!ui.app.global::<FilmState>().get_slide_view_gain());
+    assert!(
+        plain.exposure_ev > on.exposure_ev + 0.2,
+        "without the gain the match exposes more: {} against {}",
+        plain.exposure_ev,
+        on.exposure_ev
+    );
+    run("edit.undo", json!({}));
+    assert_eq!(film(), Some(on.clone()), "one undo puts the gain back");
 
     let live = || {
         ui.editor

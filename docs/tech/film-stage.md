@@ -15,6 +15,21 @@ Display LUT), the Tone Curve, Colour Grading, the post-crop vignette,
 grain (#265) and the overlays. The Exposure-style post-crop vignette darkens
 the film's display output (in linear light) rather than the scene.
 
+**Slides are brightened as a scanner does.** spektrafilm shows a scanned
+slide as it is: clear film just below white. To reach the photo's
+brightness the match then gives the film more camera exposure, which puts
+skies and other highlights on the flat end of the slide's curve, where
+they turn grey and lose their colour. A slide scanner brightens the slide
+instead. With the look's `slide_view_gain` on (new slide looks; Film ▸
+Brighten like a slide scanner), the stage sets
+`film_model::Scanner::view_gain` to `SLIDE_VIEW_GAIN` (1.5, about 0.6
+stop), a gain on the scanned light applied through the scan's XYZ to RGB
+matrix, so the CPU and the GPU both have it. The match then needs about
+0.4 stop less camera exposure, and the ColorChecker's greys come within
+about 1 to 4 L* of Fotufilm's slide view (see
+[Film check](film-check.md)). Negatives and prints, and looks saved before
+the setting existed, are unchanged.
+
 **How it is built.**
 
 - `render_core::film_stage::FilmAdapter` is the film stage. It implements

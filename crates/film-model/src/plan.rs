@@ -523,7 +523,18 @@ impl Look {
             }
             Output::Scan => (None, film.clone()),
         };
-        let scan = scan_plan(&scanned, self.output_space, filters)?;
+        let mut scan = scan_plan(&scanned, self.output_space, filters)?;
+        let gain = self.scanner.view_gain;
+        if !(gain.is_finite() && gain > 0.0) {
+            return Err(Error::parameter(
+                "the scanner's view gain must be finite and above zero",
+            ));
+        }
+        for row in &mut scan.xyz_to_rgb {
+            for v in row {
+                *v *= gain;
+            }
+        }
         let output_gamut = match &self.output_gamut {
             Some(spec) => {
                 spec.validate()?;

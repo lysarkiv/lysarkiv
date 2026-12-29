@@ -184,6 +184,13 @@ pub struct FilmLook {
     /// spektrafilm's data); `None` for the stock's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub development_time: Option<f32>,
+    /// A scanned slide is brightened as a slide scanner does
+    /// (`film_model::Scanner::SLIDE_VIEW_GAIN`), so its highlights keep
+    /// their colour. New looks have it on; looks saved before it existed
+    /// load with it off and render as they did. Negatives and prints
+    /// ignore it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub slide_view_gain: bool,
 }
 
 fn hundred() -> f32 {
@@ -196,6 +203,10 @@ fn enabled() -> bool {
 
 fn enabled_ref(value: &bool) -> bool {
     *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero(value: &f32) -> bool {
@@ -249,6 +260,7 @@ impl FilmLook {
             grain_amount: 100.0,
             grain_size: 100.0,
             development_time: None,
+            slide_view_gain: true,
         }
     }
 
