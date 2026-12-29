@@ -588,6 +588,7 @@ fn render(
         workers: NonZeroUsize::new(1),
         cancel: Some(cancel),
         worker_start: Some(super::developed::on_screen_priority),
+        progress: None,
     };
     let source = DevelopedSource::File(&job.path);
     let image = match render_developed_at(

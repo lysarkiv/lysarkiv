@@ -94,8 +94,23 @@ pub enum SourceScale {
     Binned,
 }
 
+/// Where a render or an export is, for a progress bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RenderStep {
+    /// Reading and decoding the RAW file.
+    Reading,
+    /// Developing, with the share of strips done (0 to 1).
+    Developing(f32),
+    /// Sharpening for output, with the share of bands done.
+    Sharpening(f32),
+    /// Encoding the file, its metadata included.
+    Encoding,
+    /// Writing the file into place.
+    Writing,
+}
+
 /// How a render runs, independent of what it produces.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct RenderControl<'a> {
     /// Strip workers; `None` uses every available core.
     pub workers: Option<NonZeroUsize>,
@@ -105,9 +120,30 @@ pub struct RenderControl<'a> {
     /// Runs first on each strip worker thread, e.g. to lower its priority
     /// (threads do not inherit the caller's macOS QoS class).
     pub worker_start: Option<fn()>,
+    /// Told each step as it starts, and how far developing and sharpening
+    /// are after each strip, from the strip workers too.
+    pub progress: Option<&'a (dyn Fn(RenderStep) + Sync)>,
+}
+
+impl fmt::Debug for RenderControl<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RenderControl")
+            .field("workers", &self.workers)
+            .field("cancel", &self.cancel)
+            .field("worker_start", &self.worker_start)
+            .field("progress", &self.progress.is_some())
+            .finish()
+    }
 }
 
 impl RenderControl<'_> {
+    pub(crate) fn report(&self, step: RenderStep) {
+        if let Some(progress) = self.progress {
+            progress(step);
+        }
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.cancel
             .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
@@ -174,6 +210,7 @@ pub fn render_scaled_with(
         return Err(RenderError::Cancelled);
     }
     let started = Instant::now();
+    control.report(RenderStep::Reading);
     let source = develop_source(path, request.edits, control)?;
     let decode = started.elapsed();
     let mut rendered = render_source(&source, request, scale, control)?;
@@ -1061,7 +1098,7 @@ fn develop_to_rgb8(
         Ok(())
     };
 
-    run_strips(strips, control, develop_strip)?;
+    run_strips(strips, control, RenderStep::Developing, develop_strip)?;
 
     let display = Duration::from_nanos(display_nanos.load(Ordering::Relaxed));
     if let Some(film) = film {
@@ -1221,9 +1258,12 @@ fn workers(control: &RenderControl<'_>) -> usize {
 pub(crate) fn run_strips(
     strips: usize,
     control: &RenderControl<'_>,
+    step: fn(f32) -> RenderStep,
     develop_strip: impl Fn(usize) -> Result<(), RenderError> + Sync,
 ) -> Result<(), RenderError> {
+    control.report(step(0.0));
     let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
     let cancelled = AtomicBool::new(false);
     let workers = workers(control).clamp(1, strips.max(1));
     thread::scope(|scope| -> Result<(), RenderError> {
@@ -1247,6 +1287,8 @@ pub(crate) fn run_strips(
                             next.store(strips, Ordering::Relaxed);
                             return Err(error);
                         }
+                        let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+                        control.report(step(done as f32 / strips as f32));
                     }
                 })
             })
@@ -1604,7 +1646,7 @@ fn develop_rotated_to_rgb8(
         Ok(())
     };
 
-    run_strips(strips, control, develop_strip)?;
+    run_strips(strips, control, RenderStep::Developing, develop_strip)?;
 
     let display = Duration::from_nanos(display_nanos.load(Ordering::Relaxed));
     if let Some(film) = film {

@@ -14,7 +14,7 @@ use raw_loader::MosaicSource;
 use super::naming::{FilenameTemplate, MAX_PATH_BYTES, NamingFacts, OverwritePolicy, RelativePath};
 use super::write::{Placed, Taken};
 use super::{ExportError, ExportOptions, Exported, export_reserving};
-use crate::render::RenderControl;
+use crate::render::{RenderControl, RenderStep};
 
 /// One photo to export.
 #[derive(Clone, Debug, PartialEq)]
@@ -192,7 +192,18 @@ impl BatchSummary {
 pub fn run_batch(
     batch: &ExportBatch,
     cancel: &AtomicBool,
+    on_progress: impl FnMut(&ExportProgress),
+) -> BatchSummary {
+    run_batch_with_steps(batch, cancel, on_progress, &|_| {})
+}
+
+/// As [`run_batch`], telling `on_step` where the current photo is, also
+/// from the strip workers, for a progress bar that moves within a photo.
+pub fn run_batch_with_steps(
+    batch: &ExportBatch,
+    cancel: &AtomicBool,
     mut on_progress: impl FnMut(&ExportProgress),
+    on_step: &(dyn Fn(RenderStep) + Sync),
 ) -> BatchSummary {
     let total = batch.jobs.len();
     let mut summary = BatchSummary::default();
@@ -201,6 +212,7 @@ pub fn run_batch(
         workers: batch.workers,
         cancel: Some(cancel),
         worker_start: batch.worker_start,
+        progress: Some(on_step),
     };
     let folder_error = std::fs::create_dir_all(&batch.folder)
         .err()

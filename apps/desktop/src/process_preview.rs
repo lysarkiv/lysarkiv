@@ -39,6 +39,7 @@ pub(crate) fn render(
         workers: NonZeroUsize::new(1),
         cancel: Some(cancel),
         worker_start: Some(crate::export::lower_priority),
+        progress: None,
     };
     let mut request = RenderRequest {
         long_edge: Some(768),

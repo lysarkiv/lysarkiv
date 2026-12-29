@@ -29,7 +29,7 @@ use crate::render::{
 
 pub use batch::{
     BatchSummary, DecodedSource, ExportBatch, ExportCulling, ExportJob, ExportOutcome,
-    ExportProgress, run_batch,
+    ExportProgress, run_batch, run_batch_with_steps,
 };
 pub use descriptive::embed_descriptive;
 pub use exif::{ExifExtras, exif_block};
@@ -336,6 +336,7 @@ pub(crate) fn export_reserving(
     let mosaic = match decoded {
         Some(decoded) => decoded,
         None => {
+            control.report(crate::RenderStep::Reading);
             owned = develop_source(source, edits, control)?;
             &owned
         }
@@ -349,6 +350,7 @@ pub(crate) fn export_reserving(
     }
     let sharpen = started.elapsed();
     let started = Instant::now();
+    control.report(crate::RenderStep::Encoding);
     let embedded = (options.metadata != MetadataMode::None).then(|| {
         export_metadata(
             source,
@@ -374,6 +376,7 @@ pub(crate) fn export_reserving(
             .cancel
             .is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Relaxed))
     };
+    control.report(crate::RenderStep::Writing);
     let started = Instant::now();
     let placed = write::place(&bytes, destination, policy, taken, cancelled)?;
     let write = started.elapsed();

@@ -1539,6 +1539,7 @@ impl Pass {
                     workers: NonZeroUsize::new(2),
                     cancel: Some(cancel),
                     worker_start: Some(set_utility_priority),
+                    progress: None,
                 };
                 let source = decoded.map_or(DevelopedSource::File(path), DevelopedSource::Decoded);
                 let image = render_developed_at(

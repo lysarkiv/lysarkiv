@@ -65,9 +65,17 @@ record. Each file is written to a hidden
 temporary file in the destination and renamed into place, so cancel or
 failure leaves no partial file. `run_batch` exports photos one after another
 with strips in parallel, reporting progress per photo and honouring an
-overwrite policy (skip, number, overwrite). The desktop app runs it on one
-background thread with at most half the cores (up to four) as strip workers
-at the utility QoS class, and reads each photo's settings from the archive; File ▸ Export…'s
+overwrite policy (skip, number, overwrite). `run_batch_with_steps` also
+reports each photo's steps through `RenderControl::progress`: `RenderStep`
+reading (skipped when Develop's decode is reused), developing and
+sharpening (with the share of strips done, from the strip workers),
+encoding and writing. The desktop gives each step a share of the photo's
+slice of the bar (reading 0 to 25%, developing to 75%, sharpening to 85%,
+encoding to 95%, then writing), names the step in the label, and only
+wakes the UI when a step starts or the bar has moved 2%. The desktop app
+runs it on one background thread with at most half the cores (up to four)
+as strip workers at the utility QoS class, and reads each photo's settings
+from the archive; File ▸ Export…'s
 choices are kept in `settings/export-settings` inside the archive. A full-size GFX 50R
 export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
 
