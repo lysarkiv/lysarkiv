@@ -488,6 +488,9 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
             .clone()
     };
     let steps = || ui.editor.edits.borrow().document().history().len();
+    // The match first; the meter (the default) is checked below.
+    run("develop.film.exposure", json!({"choice": "match"}));
+    assert_eq!(ui.app.global::<FilmBrowserState>().get_exposure(), "match");
     let provia = ui
         .app
         .global::<FilmBrowserState>()
@@ -703,10 +706,10 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     ui.press_key(Key::Escape);
     assert_eq!(film(), Some(on.clone()));
 
-    // With the match off in Settings, choosing a film or turning Film on
-    // keeps the exposure, and previews show at once.
-    run("develop.film.match", json!({"enabled": false}));
-    assert!(!state.get_match_brightness());
+    // With "Leave exposure alone" in Settings, choosing a film or turning
+    // Film on keeps the exposure, and previews show at once.
+    run("develop.film.exposure", json!({"choice": "off"}));
+    assert_eq!(state.get_exposure(), "off");
     let ektar = state
         .get_rows()
         .iter()
@@ -730,8 +733,23 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     assert!(live().is_some_and(|look| look.exposure_ev == on.exposure_ev));
     ui.press_key(Key::Escape);
     assert_eq!(film::match_count(), matches, "nothing matched");
-    run("develop.film.match", json!({"enabled": true}));
-    assert!(state.get_match_brightness());
+
+    // The meter places a slide darker than the match, as a light meter at
+    // the film's speed would. It reads the film's input, so the scanner's
+    // view gain does not move it.
+    run("develop.film.exposure", json!({"choice": "meter"}));
+    assert_eq!(state.get_exposure(), "meter");
+    run("develop.film.stock", json!({"sha256": provia}));
+    let metered = film().expect("Provia");
+    assert!(
+        metered.exposure_ev < on.exposure_ev - 0.3,
+        "metered {} against matched {}",
+        metered.exposure_ev,
+        on.exposure_ev
+    );
+    run("develop.film.set", json!({"slide_view_gain": false}));
+    assert_eq!(film().unwrap().exposure_ev, metered.exposure_ev);
+    run("edit.undo", json!({}));
 
     // A photo with nothing to match (crushed to black): the exposure
     // stays as the user has it, also after the user changes it and the

@@ -25,8 +25,9 @@ export global FilmBrowserState {
     in property <bool> distinct: true;
     // Ids of the collapsed groups, kept with the panels.
     in property <[string]> collapsed-groups;
-    // Settings › Develop: picking a film matches its exposure to the photo.
-    in property <bool> match-brightness: true;
+    // Settings › Develop: how picking a film sets its exposure: "meter"
+    // (slides as a light meter would place them), "match" or "off".
+    in property <string> exposure: "meter";
     in-out property <length> list-height;
     in-out property <length> scroll-position;
     in property <string> filter;

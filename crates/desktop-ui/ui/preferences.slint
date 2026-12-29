@@ -705,14 +705,32 @@ export component SettingsView inherits Rectangle {
                             OptionNote {
                                 text: "When more than one pack has the same film, list it from one pack only.";
                             }
-                            Checkbox {
-                                text: "Match film brightness to the photo";
-                                accessible-id: "settings.develop.film-match";
-                                checked: FilmBrowserState.match-brightness;
-                                toggled(on) => { Commands.run("develop.film.match", on ? "{\"enabled\":true}" : "{\"enabled\":false}"); }
+                            Setting {
+                                label: "Film exposure";
+                                VerticalLayout {
+                                    spacing: Metrics.space-sm;
+                                    Radio {
+                                        text: "Meter like a camera at box speed";
+                                        checked: FilmBrowserState.exposure == "meter";
+                                        accessible-id: "settings.develop.film-exposure.meter";
+                                        clicked => { Commands.run("develop.film.exposure", "{\"choice\":\"meter\"}"); }
+                                    }
+                                    Radio {
+                                        text: "Match the photo's brightness";
+                                        checked: FilmBrowserState.exposure == "match";
+                                        accessible-id: "settings.develop.film-exposure.match";
+                                        clicked => { Commands.run("develop.film.exposure", "{\"choice\":\"match\"}"); }
+                                    }
+                                    Radio {
+                                        text: "Leave exposure alone";
+                                        checked: FilmBrowserState.exposure == "off";
+                                        accessible-id: "settings.develop.film-exposure.off";
+                                        clicked => { Commands.run("develop.film.exposure", "{\"choice\":\"off\"}"); }
+                                    }
+                                }
                             }
                             OptionNote {
-                                text: "When you choose a film or turn Film on, set its exposure so the film is about as bright as the photo. Off, the exposure stays as it is.";
+                                text: "Sets the exposure when you choose a film or turn Film on. The meter places a slide's exposure the way a light meter would at the film's rated speed. Real slides come out darker and richer than the photo. Bright scenes like snow come out dark too, as they would on film, so add exposure there. Negatives, black and white films and prints have no slide speed, so they match the photo's brightness.";
                             }
                         }
                     }
