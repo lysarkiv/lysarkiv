@@ -36,11 +36,12 @@ use std::thread::JoinHandle;
 pub mod profiles;
 
 use catalog_sqlite::{Availability, ColorLabel, Culling, Flag};
+use library_index::ScanGate;
 use render_core::export::{
-    BatchSummary, DEFAULT_QUALITY, ExportBatch, ExportCulling, ExportJob, ExportOptions,
-    ExportOutcome, ExportSize, FilenameTemplate, KeywordExport, MetadataMode, NamingFacts,
-    ORIGINAL_TOKEN, OutputSharpening, OverwritePolicy, SharpenFor, SharpenLevel, SharpenParams,
-    run_batch,
+    BatchSummary, DEFAULT_QUALITY, DecodedSource, ExportBatch, ExportCulling, ExportJob,
+    ExportOptions, ExportOutcome, ExportSize, FilenameTemplate, KeywordExport, MetadataMode,
+    NamingFacts, ORIGINAL_TOKEN, OutputSharpening, OverwritePolicy, SharpenFor, SharpenLevel,
+    SharpenParams, run_batch,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -454,6 +455,9 @@ pub struct ExportController {
     workers: NonZeroUsize,
     /// Run below Develop; off only in tests on a loaded machine.
     background: bool,
+    /// The library's scan gate, held while a batch runs so background
+    /// indexing does not read originals at the same time.
+    scan_gate: Option<Box<dyn Fn() -> Option<ScanGate>>>,
 }
 
 impl ExportController {
@@ -477,6 +481,7 @@ impl ExportController {
             wake_pending: Arc::new(AtomicBool::new(false)),
             workers: max_workers(),
             background: true,
+            scan_gate: None,
         }
     }
 
@@ -865,6 +870,11 @@ impl ExportController {
         }
     }
 
+    /// Where a batch finds the scan gate to hold while it runs.
+    pub fn set_scan_gate(&mut self, scan_gate: impl Fn() -> Option<ScanGate> + 'static) {
+        self.scan_gate = Some(Box::new(scan_gate));
+    }
+
     /// Starts the batch for the dialog's photos with its choices, which are
     /// remembered for next time.
     pub fn start(&mut self) {
@@ -969,6 +979,14 @@ impl ExportController {
         let notify = wake_notifier(self.app.clone(), Arc::clone(&self.wake_pending));
         let thread_cancel = Arc::clone(&cancel);
         let background = self.background;
+        // Background indexing waits while the batch reads originals, often
+        // from the same network share. Dropped as the thread ends, however
+        // it ends.
+        let scan_hold = self
+            .scan_gate
+            .as_ref()
+            .and_then(|scan_gate| scan_gate())
+            .map(|gate| gate.hold());
         let thread = std::thread::Builder::new()
             .name("export".to_owned())
             .spawn(move || {
@@ -985,15 +1003,25 @@ impl ExportController {
                             index: progress.index,
                             name: file_name(&progress.source),
                         }),
-                        Some(outcome) => send(Message::Finished {
-                            failure: match outcome {
-                                ExportOutcome::Failed(message) => {
-                                    Some(format!("{}: {message}", file_name(&progress.source)))
-                                }
-                                _ => None,
-                            },
-                        }),
+                        Some(outcome) => {
+                            if let Some(exported) = &progress.exported {
+                                eprintln!(
+                                    "export: {}: {}",
+                                    file_name(&progress.source),
+                                    exported.stage_times()
+                                );
+                            }
+                            send(Message::Finished {
+                                failure: match outcome {
+                                    ExportOutcome::Failed(message) => {
+                                        Some(format!("{}: {message}", file_name(&progress.source)))
+                                    }
+                                    _ => None,
+                                },
+                            })
+                        }
                     });
+                drop(scan_hold);
                 send(Message::Done(summary));
             });
         let thread = match thread {
@@ -1297,6 +1325,7 @@ pub fn jobs(
                     let (descriptive, keywords) = library.develop_export_metadata();
                     let photo = library.develop_photo_row();
                     jobs.push(ExportJob {
+                        decoded: develop_decoded(editor, &source),
                         source,
                         edits,
                         descriptive,
@@ -1366,6 +1395,7 @@ pub fn jobs(
         };
         match look {
             Some((version, edits)) => jobs.push(ExportJob {
+                decoded: develop_decoded(editor, &photo.path),
                 source: photo.path.clone(),
                 edits,
                 descriptive: photo.effective_descriptive().cloned(),
@@ -1385,6 +1415,16 @@ pub fn jobs(
         }
     }
     (jobs, left_out)
+}
+
+/// The photo Develop has decoded, when it is `source`, so its export
+/// need not decode the file again. The export checks that the settings and
+/// the file still match.
+fn develop_decoded(editor: &Editor, source: &Path) -> Option<DecodedSource> {
+    if editor.photo().as_deref() != Some(source) {
+        return None;
+    }
+    editor.develop.mosaic().map(DecodedSource)
 }
 
 fn export_culling(culling: Culling) -> Option<ExportCulling> {
@@ -1422,6 +1462,12 @@ pub fn install(
     controller
         .borrow_mut()
         .set_profiles_dir(editor.presets.borrow().root());
+    let scan_library = Rc::downgrade(library);
+    controller.borrow_mut().set_scan_gate(move || {
+        scan_library
+            .upgrade()
+            .and_then(|library| library.try_borrow().ok()?.scan_gate())
+    });
     let state = app.global::<ExportState>();
     crate::commands::output::register_export(&editor.commands, app);
 

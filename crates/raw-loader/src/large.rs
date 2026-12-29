@@ -119,6 +119,8 @@ fn limits() -> Limits {
 pub(crate) struct Opened {
     pub(crate) source: RawSource,
     pub(crate) large: Option<Large>,
+    /// The file's size and modification time as it was opened.
+    pub(crate) stamp: crate::FileStamp,
 }
 
 /// Opens `path` for `rawler`: memory-mapped as usual, or, for a LinearRaw
@@ -136,7 +138,9 @@ pub(crate) fn open(path: &Path) -> Result<Opened, RawDecodeError> {
         source,
     };
     let limits = limits();
-    let length = std::fs::metadata(path).map_err(io)?.len();
+    let file_metadata = std::fs::metadata(path).map_err(io)?;
+    let stamp = crate::FileStamp::from_metadata(&file_metadata);
+    let length = file_metadata.len();
     let dng = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -148,12 +152,14 @@ pub(crate) fn open(path: &Path) -> Result<Opened, RawDecodeError> {
             return Ok(Opened {
                 source,
                 large: Some(large),
+                stamp,
             });
         }
     }
     Ok(Opened {
         source: RawSource::new(path).map_err(io)?,
         large: None,
+        stamp,
     })
 }
 

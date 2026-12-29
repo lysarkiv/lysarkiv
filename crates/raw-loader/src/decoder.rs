@@ -16,7 +16,7 @@ use image_domain::{Dimensions, DomainError};
 use crate::developer::DevelopError;
 use crate::formats::{RawFormat, extension_list, raw_format};
 use crate::gain_map::GainTableMap;
-use crate::inspect::contain_panic;
+use crate::inspect::{CaptureMetadata, contain_panic};
 use crate::jxl::{JpegXlDecoding, JpegXlFrame};
 use crate::maker::Maker;
 use crate::metadata::{CameraMetadata, ExifOrientation, MakerNoteIso};
@@ -40,6 +40,11 @@ pub struct CameraRaw {
     /// A JPEG XL compressed LinearRaw DNG's codestreams (#290), kept so
     /// `raw` can be decoded scene-linear or tone-mapped from them.
     jpeg_xl: Option<Arc<JpegXlFrame>>,
+    /// What [`RawDecoder::inspect`] reads of the file, read from the same
+    /// open file during the decode; `None` when it could not be read.
+    capture: Option<Arc<CaptureMetadata>>,
+    /// The file's size and modification time when it was decoded.
+    stamp: FileStamp,
     /// How `raw`'s samples are decoded from `jpeg_xl`: tone-mapped as
     /// `rawler` decodes them, until [`Self::decode_jpeg_xl_as`] changes it;
     /// `None` while a re-decode is unfinished (it was cancelled or failed),
@@ -50,6 +55,20 @@ pub struct CameraRaw {
 impl CameraRaw {
     pub fn metadata(&self) -> &CameraMetadata {
         &self.metadata
+    }
+
+    /// Whether the file this frame was decoded from is still as it was
+    /// then: the same size and modification time. Checks the file system.
+    pub fn file_unchanged(&self) -> bool {
+        std::fs::metadata(&self.metadata.source)
+            .is_ok_and(|metadata| FileStamp::from_metadata(&metadata) == self.stamp)
+    }
+
+    /// The capture metadata [`RawDecoder::inspect`] would read (without a
+    /// preview), read while the file was open for this decode, so an export
+    /// need not open the file again. `None` when it could not be read.
+    pub fn capture(&self) -> Option<&CaptureMetadata> {
+        self.capture.as_deref()
     }
 
     /// Whether this frame's mosaic has had lateral chromatic aberration
@@ -191,6 +210,7 @@ impl RawDecoder {
         let crate::large::Opened {
             source: file,
             large,
+            stamp,
         } = contain_panic(path, || crate::large::open(path))??;
         let length = file.buf().len();
         if length < 8 {
@@ -362,9 +382,23 @@ impl RawDecoder {
             source: path.to_path_buf(),
         };
 
+        // Read while the file is still open: an export embeds it, and
+        // opening an original again can mean fetching it again from a
+        // network share.
+        let capture = crate::inspect::inspect_opened(
+            &file,
+            large.as_ref(),
+            path,
+            crate::InspectOptions::default(),
+        )
+        .ok()
+        .map(|inspection| Arc::new(inspection.capture));
+
         let mut camera = CameraRaw {
             raw,
             metadata,
+            capture,
+            stamp,
             chromatic_corrected: false,
             jpeg_xl_decoding: decoded_as,
             jpeg_xl: frame,
@@ -388,6 +422,23 @@ pub(crate) fn jpeg_xl_proxy(file: &RawSource, path: &Path) -> Option<RawSource> 
     let frame = JpegXlFrame::read(file.buf(), None, None)?;
     let proxy = frame.proxy(file.buf())?;
     Some(RawSource::new_from_shared_vec(Arc::new(proxy)).with_path(path))
+}
+
+/// A file's size and modification time, to tell whether it changed after
+/// it was decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
+    }
 }
 
 /// A [`DevelopError`] from decoding JPEG XL codestreams, as a decode error.

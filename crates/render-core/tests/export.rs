@@ -14,7 +14,7 @@ use image::codecs::jpeg::JpegDecoder;
 use photo_metadata::{CreatorContact, Descriptive, ExportKeywords, KeywordExport, Location};
 use raw_loader::read_jpeg_metadata;
 use render_core::export::{
-    ExportBatch, ExportCulling, ExportJob, ExportOptions, ExportOutcome, ExportSize,
+    DecodedSource, ExportBatch, ExportCulling, ExportJob, ExportOptions, ExportOutcome, ExportSize,
     FilenameTemplate, MetadataMode, NamingFacts, OutputSharpening, OverwritePolicy, Placed,
     SharpenLevel, TEMP_PREFIX, encode_jpeg, export_jpeg, run_batch, sharpen_rgb8, srgb_icc_profile,
 };
@@ -424,6 +424,7 @@ fn descriptive_metadata_is_embedded_from_the_job_or_the_sidecar() {
         keywords: None,
         naming: None,
         version: None,
+        decoded: None,
     };
     let run = |jobs: Vec<ExportJob>, options: ExportOptions, to: &str| -> Vec<PathBuf> {
         let batch = ExportBatch {
@@ -551,6 +552,7 @@ fn keyword_choices_are_embedded_and_read_back() {
         keywords,
         naming: None,
         version: None,
+        decoded: None,
     };
     let run = |choice: KeywordExport, to: &str| -> Vec<PathBuf> {
         let batch = ExportBatch {
@@ -851,6 +853,7 @@ fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -
                 keywords: None,
                 naming: None,
                 version: None,
+                decoded: None,
             })
             .collect(),
         options: options(ExportSize::LongEdge(64)),
@@ -983,6 +986,7 @@ fn templates_make_subfolders_and_number_within_them() {
     let never = AtomicBool::new(false);
     let shot = |capture_time: &str| ExportJob {
         version: None,
+        decoded: None,
         source: source.clone(),
         edits: edits(0.0),
         descriptive: None,
@@ -1071,6 +1075,7 @@ fn names_differing_only_in_case_never_lose_a_photo() {
                     keywords: None,
                     naming: None,
                     version: None,
+                    decoded: None,
                 })
                 .collect(),
             template: FilenameTemplate::new("{folder}/{original}").expect("valid"),
@@ -1337,5 +1342,84 @@ fn stored_tone_controls_are_exported_as_rendered() {
         colourfulness <= 1,
         "saturation −100 left {colourfulness} codes of colour"
     );
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// One photo exported through a batch, with `decoded` offered.
+fn export_decoded(
+    source: &Path,
+    edits: EditParameters,
+    decoded: Option<&std::sync::Arc<raw_loader::MosaicSource>>,
+    folder: &Path,
+) -> (render_core::export::Exported, Vec<u8>) {
+    let mut job = batch(source, 1, folder, OverwritePolicy::Overwrite);
+    job.jobs[0].edits = edits;
+    job.jobs[0].decoded = decoded.cloned().map(DecodedSource);
+    let mut exported = None;
+    let summary = run_batch(&job, &AtomicBool::new(false), |progress| {
+        if let Some(details) = &progress.exported {
+            exported = Some(details.clone());
+        }
+    });
+    let path = match &summary.outcomes[0].1 {
+        ExportOutcome::Written(path) => path.clone(),
+        outcome => panic!("not written: {outcome:?}"),
+    };
+    (
+        exported.expect("details"),
+        std::fs::read(path).expect("exported"),
+    )
+}
+
+/// Develop's decoded photo is rendered from, not decoded again, and the
+/// file is the same, metadata included, as one decoded for the export.
+#[test]
+fn an_export_reuses_a_matching_decode_with_the_same_result() {
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("reuse");
+    let edits = edits(0.0);
+    let decoded = std::sync::Arc::new(
+        render_core::develop_source(&source, edits, &RenderControl::default()).expect("decodes"),
+    );
+    let (fresh, fresh_bytes) = export_decoded(&source, edits, None, &folder);
+    let (reused, reused_bytes) = export_decoded(&source, edits, Some(&decoded), &folder);
+    assert!(!fresh.reused_decode);
+    assert!(reused.reused_decode);
+    assert!(reused.stage_times().starts_with("decode reused, "));
+    assert_eq!(reused_bytes, fresh_bytes);
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// A decode is not reused for other develop options, or once the file has
+/// changed: the export then renders the file as it is now.
+#[test]
+fn an_export_decodes_again_for_other_options_or_a_changed_file() {
+    let (Some(pef), Some(cr2)) = (fixture(PEF), fixture("canon-eos-5d-iso400.cr2")) else {
+        return;
+    };
+    let folder = scratch("no-reuse");
+    let edits = edits(0.0);
+    let source = folder.join("photo.pef");
+    std::fs::copy(&pef, &source).expect("copy");
+    let decoded = std::sync::Arc::new(
+        render_core::develop_source(&source, edits, &RenderControl::default()).expect("decodes"),
+    );
+
+    let older = DevelopSettings {
+        process_version: develop_settings::ProcessVersion::V1,
+        ..DevelopSettings::default()
+    }
+    .to_edit_parameters()
+    .expect("valid settings");
+    assert!(!decoded.develops_as(render_core::source_options(&older)));
+    let (exported, _) = export_decoded(&source, older, Some(&decoded), &folder);
+    assert!(!exported.reused_decode);
+
+    // Another photo under the same name: a different size.
+    std::fs::copy(&cr2, &source).expect("replace");
+    let (exported, bytes) = export_decoded(&source, edits, Some(&decoded), &folder);
+    assert!(!exported.reused_decode);
+    let (_, expected) = export_decoded(&cr2, edits, None, &folder);
+    assert_eq!(bytes, expected);
     std::fs::remove_dir_all(folder).ok();
 }

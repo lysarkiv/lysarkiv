@@ -20,12 +20,16 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use image_domain::EditParameters;
 use photo_metadata::Descriptive;
-use raw_loader::{InspectOptions, RawDecoder};
+use raw_loader::{CaptureMetadata, InspectOptions, MosaicSource, RawDecoder};
 
-use crate::render::{RenderControl, RenderError, RenderRequest, Rendered, Timings, render_with};
+use crate::render::{
+    RenderControl, RenderError, RenderRequest, Rendered, SourceScale, Timings, develop_source,
+    render_source, source_options,
+};
 
 pub use batch::{
-    BatchSummary, ExportBatch, ExportCulling, ExportJob, ExportOutcome, ExportProgress, run_batch,
+    BatchSummary, DecodedSource, ExportBatch, ExportCulling, ExportJob, ExportOutcome,
+    ExportProgress, run_batch,
 };
 pub use descriptive::embed_descriptive;
 pub use exif::{ExifExtras, exif_block};
@@ -147,12 +151,40 @@ pub struct Exported {
     pub height: u32,
     pub bytes: usize,
     pub render: Timings,
+    /// Whether it rendered from a source already decoded (the photo open
+    /// in Develop) rather than decoding the file again.
+    pub reused_decode: bool,
     /// Output sharpening (zero when off).
     pub sharpen: Duration,
+    /// Reading the capture metadata to embed (zero when none is embedded).
+    pub metadata: Duration,
     pub encode: Duration,
+    /// Writing the file and moving it into place.
+    pub write: Duration,
     /// The photo's camera as camera profiles (#254) are matched to it
     /// (`camera_profiles::camera_model`).
     pub camera: String,
+}
+
+impl Exported {
+    /// Each stage's wall time, for a log line: "decode 1200 ms, develop
+    /// 850 ms, ...". Develop includes the final pass and orientation.
+    pub fn stage_times(&self) -> String {
+        let ms = |duration: Duration| duration.as_millis();
+        let decode = if self.reused_decode {
+            "decode reused".to_owned()
+        } else {
+            format!("decode {} ms", ms(self.render.decode))
+        };
+        format!(
+            "{decode}, develop {} ms, sharpen {} ms, metadata {} ms, encode {} ms, write {} ms",
+            ms(self.render.develop),
+            ms(self.sharpen),
+            ms(self.metadata),
+            ms(self.encode),
+            ms(self.write),
+        )
+    }
 }
 
 /// Renders `source` with `edits`, encodes it and places it at `destination`
@@ -168,6 +200,7 @@ pub fn export_jpeg(
 ) -> Result<Exported, ExportError> {
     export_reserving(
         source,
+        None,
         edits,
         None,
         None,
@@ -185,20 +218,25 @@ pub fn export_jpeg(
 /// its keywords, as [`ExportOptions::keywords`] chooses.
 fn export_metadata(
     source: &Path,
+    capture: Option<&CaptureMetadata>,
     rendered: &Rendered,
     descriptive: Option<&Descriptive>,
     culling: Option<&ExportCulling>,
     keywords: Option<&ExportKeywords>,
     options: &ExportOptions,
 ) -> (Option<Vec<u8>>, Descriptive) {
-    let mut capture = RawDecoder
-        .inspect(source, InspectOptions::default())
-        .map(|inspection| inspection.capture)
-        .unwrap_or_else(|_| raw_loader::CaptureMetadata {
-            make: rendered.make.clone(),
-            model: rendered.model.clone(),
-            ..Default::default()
-        });
+    // The decode read it from the open file; opening it again can mean
+    // fetching the whole original again from a network share.
+    let mut capture = capture.cloned().unwrap_or_else(|| {
+        RawDecoder
+            .inspect(source, InspectOptions::default())
+            .map(|inspection| inspection.capture)
+            .unwrap_or_else(|_| CaptureMetadata {
+                make: rendered.make.clone(),
+                model: rendered.model.clone(),
+                ..Default::default()
+            })
+    });
     capture.details.sidecar = raw_loader::read_xmp_sidecar(source);
     let file_descriptive = capture.details.descriptive();
     let mut descriptive = if let Some(descriptive) = descriptive {
@@ -272,6 +310,7 @@ pub fn with_keywords(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn export_reserving(
     source: &Path,
+    decoded: Option<&MosaicSource>,
     edits: EditParameters,
     descriptive: Option<&Descriptive>,
     culling: Option<&ExportCulling>,
@@ -283,19 +322,51 @@ pub(crate) fn export_reserving(
     control: &RenderControl<'_>,
 ) -> Result<Exported, ExportError> {
     options.validate()?;
-    let mut rendered = render_with(source, &options.render_request(edits), control)?;
+    let request = options.render_request(edits);
+    if request.long_edge == Some(0) {
+        return Err(RenderError::InvalidSize.into());
+    }
+    if control.cancelled() {
+        return Err(ExportError::Cancelled);
+    }
+    let started = Instant::now();
+    let decoded = decoded.filter(|decoded| reusable(decoded, source, &edits));
+    let reused_decode = decoded.is_some();
+    let owned;
+    let mosaic = match decoded {
+        Some(decoded) => decoded,
+        None => {
+            owned = develop_source(source, edits, control)?;
+            &owned
+        }
+    };
+    let decode = started.elapsed();
+    let mut rendered = render_source(mosaic, &request, SourceScale::Developed, control)?;
+    rendered.timings.decode = decode;
     let started = Instant::now();
     if let Some(params) = options.sharpening.active() {
         rendered.rgb = sharpen_rgb8(&rendered.rgb, rendered.dimensions.width(), params, control)?;
     }
     let sharpen = started.elapsed();
     let started = Instant::now();
-    let bytes = if options.metadata == MetadataMode::None {
-        encode_jpeg(&rendered, options.quality, None)?
-    } else {
-        let (exif, descriptive) =
-            export_metadata(source, &rendered, descriptive, culling, keywords, options);
-        embed_descriptive(encode_jpeg(&rendered, options.quality, exif)?, &descriptive)
+    let embedded = (options.metadata != MetadataMode::None).then(|| {
+        export_metadata(
+            source,
+            mosaic.camera().capture(),
+            &rendered,
+            descriptive,
+            culling,
+            keywords,
+            options,
+        )
+    });
+    let metadata = started.elapsed();
+    let started = Instant::now();
+    let bytes = match embedded {
+        None => encode_jpeg(&rendered, options.quality, None)?,
+        Some((exif, descriptive)) => {
+            embed_descriptive(encode_jpeg(&rendered, options.quality, exif)?, &descriptive)
+        }
     };
     let encode = started.elapsed();
     let cancelled = || {
@@ -303,17 +374,31 @@ pub(crate) fn export_reserving(
             .cancel
             .is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Relaxed))
     };
+    let started = Instant::now();
     let placed = write::place(&bytes, destination, policy, taken, cancelled)?;
+    let write = started.elapsed();
     Ok(Exported {
         placed,
         width: rendered.dimensions.width(),
         height: rendered.dimensions.height(),
         bytes: bytes.len(),
         render: rendered.timings,
+        reused_decode,
         sharpen,
+        metadata,
         encode,
+        write,
         camera: camera_profiles::camera_model(&rendered.make, &rendered.model),
     })
+}
+
+/// Whether `decoded` (for example the photo open in Develop) can stand in
+/// for decoding `source` again: it was decoded from that path, develops as
+/// `edits` need, and the file has not changed since.
+fn reusable(decoded: &MosaicSource, source: &Path, edits: &EditParameters) -> bool {
+    decoded.metadata().source == source
+        && decoded.develops_as(source_options(edits))
+        && decoded.camera().file_unchanged()
 }
 
 /// An export failure.

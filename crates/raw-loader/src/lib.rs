@@ -64,7 +64,7 @@ pub use binning::{BinGrid, BinnedLevel, CLIP_FRACTION, ClipMask};
 pub use chromatic::{
     ChromaticCorrection, ChromaticProfile, KERNEL_RADIUS, KERNEL_SIGMA, X_TRANS_GAIN,
 };
-pub use decoder::{CameraRaw, RawDecodeError, RawDecoder};
+pub use decoder::{CameraRaw, FileStamp, RawDecodeError, RawDecoder};
 pub use details::{
     MergeError, SIDECAR_BACKUP_SUFFIX, SidecarBackup, SidecarExisting, SidecarExpectation,
     SidecarField, SidecarInstall, SidecarUpdate, SidecarWrite, SidecarWriteError, SidecarWritten,
