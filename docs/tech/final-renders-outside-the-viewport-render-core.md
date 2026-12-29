@@ -66,8 +66,8 @@ temporary file in the destination and renamed into place, so cancel or
 failure leaves no partial file. `run_batch` exports photos one after another
 with strips in parallel, reporting progress per photo and honouring an
 overwrite policy (skip, number, overwrite). The desktop app runs it on one
-background thread at the utility QoS class with at most half the cores (up to
-four), and reads each photo's settings from the archive; File ▸ Export…'s
+background thread with at most half the cores (up to four) as strip workers
+at the utility QoS class, and reads each photo's settings from the archive; File ▸ Export…'s
 choices are kept in `settings/export-settings` inside the archive. A full-size GFX 50R
 export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
 
@@ -87,6 +87,15 @@ one line per photo. While a batch runs the desktop holds the library index's
 before their next file. A foreground scan is not paused.
 `cargo run --release -p render-core --example export_timing -- [--repeat N]
 [--reuse] FILE...` times exports the same way.
+
+The export thread itself (decode, metadata, encode, write) stays at the
+default class. A utility thread's reads from a network share wait behind
+every default-class reader: with a foreground scan's six index workers
+reading the same share, a 50 MB RAF's decode took 18 to 32 s at utility,
+about 3 s at the default class and 1.0 s with nothing else reading. The
+develop, most of the CPU time, stays below Develop on the strip workers.
+`cargo run --release -p library-index --example export_under_scan` times an
+export while a real scan reads another folder.
 
 **Names and paths (#298).** `render_core::export::naming` owns the file
 name: `FilenameTemplate::new` parses a template once (tokens `{original}`,
