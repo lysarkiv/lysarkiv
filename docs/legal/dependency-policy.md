@@ -448,7 +448,7 @@ The findings of #336 (`docs/design/film-simulation.md`, section 6), recorded whe
 
 | Field | Review |
 |---|---|
-| Package/component | `zip` 4.6.1 from [zip-rs](https://github.com/zip-rs/zip2); pinned exactly, only `deflate-flate2` enabled |
+| Package/component | `zip` 9.10.1 from [zip-rs](https://github.com/zip-rs/zip2); pinned exactly, only `deflate-flate2` enabled. Updated from 4.6.1 for GHSA advisories on parser differentials, symlink targets and AES entries, fixed in 9.0.5 |
 | Purpose | Read locally chosen ZIP packs without a platform unzip tool; installed folders don't need the reader |
 | License and bundled material | MIT; the app bundles no film data |
 | Maintenance and security | Use the upstream issue tracker and RustSec advisories when updating. The app accepts one relative root, regular files only, and bounds entry count and uncompressed size before passing the bytes to the film loader. The reader never extracts a user ZIP to disk |

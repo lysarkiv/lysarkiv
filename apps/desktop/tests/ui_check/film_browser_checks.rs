@@ -10,9 +10,9 @@ fn extra_pack(root: &Path, starter: &Path, version: &str) -> PathBuf {
     let mut read = |suffix: &str| {
         let name = zip
             .file_names()
+            .map(|name| name.unwrap().into_owned())
             .find(|name| name.ends_with(suffix))
-            .unwrap()
-            .to_owned();
+            .unwrap();
         let mut bytes = Vec::new();
         zip.by_name(&name).unwrap().read_to_end(&mut bytes).unwrap();
         bytes
