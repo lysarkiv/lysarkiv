@@ -397,7 +397,11 @@ impl CouplerPlan {
 /// order, so each dye absorbs the colour its layer saw: the layers'
 /// sensitivity peaks lie at 600 nm or above, from 500 to 600 nm, and below
 /// 500 nm. False-colour films (colour infrared) fail, and crosstalk
-/// development does not apply to them.
+/// development does not apply to them: their dyes do not absorb the colour
+/// their layer saw, so a grey's density in one layer says nothing about how
+/// much the others hold it back, and the model would shift their colours
+/// the wrong way. They keep spektrafilm's couplers without any pack
+/// setting.
 pub fn records_complements(film: &Profile) -> bool {
     let s = &film.log_sensitivity;
     if s.cols != 3 || s.rows != WAVELENGTHS {
