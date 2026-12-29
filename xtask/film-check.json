@@ -1,0 +1,86 @@
+{
+  "chart": {
+    "source": "ColorChecker Classic, the sRGB (D65) values X-Rite publishes for charts made after November 2014",
+    "patches": [
+      ["dark skin", [115, 82, 68]],
+      ["light skin", [194, 150, 130]],
+      ["blue sky", [98, 122, 157]],
+      ["foliage", [87, 108, 67]],
+      ["blue flower", [133, 128, 177]],
+      ["bluish green", [103, 189, 170]],
+      ["orange", [214, 126, 44]],
+      ["purplish blue", [80, 91, 166]],
+      ["moderate red", [193, 90, 99]],
+      ["purple", [94, 60, 108]],
+      ["yellow green", [157, 188, 64]],
+      ["orange yellow", [224, 163, 46]],
+      ["blue", [56, 61, 150]],
+      ["green", [70, 148, 73]],
+      ["red", [175, 54, 60]],
+      ["yellow", [231, 199, 31]],
+      ["magenta", [187, 86, 149]],
+      ["cyan", [8, 133, 161]],
+      ["white 9.5", [243, 243, 242]],
+      ["neutral 8", [200, 200, 200]],
+      ["neutral 6.5", [160, 160, 160]],
+      ["neutral 5", [122, 122, 121]],
+      ["neutral 3.5", [85, 85, 85]],
+      ["black 2", [52, 52, 52]]
+    ]
+  },
+  "not_neutral": {
+    "kodak_aerochrome_1443": "false-colour infrared film",
+    "fotufilm_infrared_color": "false-colour infrared film",
+    "lomography_lomochrome_metropolis": "made to shift colour",
+    "lomography_lomochrome_turquoise": "made to shift colour"
+  },
+  "limits": {
+    "grey_balance": 2.0,
+    "grey_crossover": 6.0,
+    "fotufilm_saturation": 0.1
+  },
+  "order": [
+    {
+      "more": "fujifilm_velvia_50",
+      "less": "fujifilm_provia_100f",
+      "source": "Fujifilm, Velvia 50 data sheet: \"the world's highest level of image color saturation\"; Provia 100F is Fujifilm's general-purpose slide film"
+    },
+    {
+      "more": "fujifilm_velvia_100f",
+      "less": "fujifilm_provia_100f",
+      "source": "Fujifilm, Velvia 100F data sheet AF3-148E: \"the world's highest level of color saturation\""
+    },
+    {
+      "more": "fujifilm_velvia_100",
+      "less": "fujifilm_provia_100f",
+      "source": "Fujifilm, Velvia 100 data sheet AF3-202E: \"the world's highest level of color saturation\", \"equal to that of Velvia (ISO50)\""
+    },
+    {
+      "more": "fujifilm_provia_100f",
+      "less": "fujifilm_astia_100f",
+      "source": "Fujifilm, Astia 100F data sheet, as summarised by X-Alchemy (https://x-alchemy.app/articles/astia-100f): the softest tones and most subdued colours among Fujichrome films"
+    },
+    {
+      "more": "kodak_ektar_100",
+      "less": "kodak_portra_400",
+      "source": "Kodak, Ektar 100 data sheet E-4046: \"high saturation and ultra-vivid color\"; Portra is made for natural skin tones"
+    },
+    {
+      "more": "kodak_ektar_100",
+      "less": "kodak_portra_160",
+      "source": "Kodak, Ektar 100 data sheet E-4046: \"high saturation and ultra-vivid color\"; Portra 160 is Kodak's natural-colour portrait film"
+    }
+  ],
+  "fotufilm": {
+    "agfa_agfachrome_50": "agfachrome50",
+    "agfa_agfachrome_100": "agfachrome100",
+    "agfa_agfachrome_200": "agfachrome200",
+    "fujifilm_astia_100f": "astia100f",
+    "fujifilm_provia_100f": "provia100f",
+    "fujifilm_velvia_50": "velvia50",
+    "kodak_ektachrome_100": "ektachromee100",
+    "kodak_kodachrome_25": "kodachrome25",
+    "kodak_kodachrome_64": "kodachrome64",
+    "kodak_kodachrome_200": "kodachrome200"
+  }
+}

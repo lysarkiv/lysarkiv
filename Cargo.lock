@@ -6408,6 +6408,7 @@ dependencies = [
  "camera-profiles",
  "catalog-sqlite",
  "develop-settings",
+ "film-model",
  "image",
  "image-domain",
  "libc",
@@ -6421,6 +6422,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "toml 0.8.23",
 ]
 
 [[package]]
