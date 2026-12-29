@@ -53,6 +53,12 @@ impl Default for Couplers {
 /// `langmuir_donor` / `receiver_langmuir` (an infinite `k` is linear).
 #[inline]
 fn langmuir(x: f64, k: f64, reference: f64) -> f64 {
+    // No inhibitor has no effect. spektrafilm divides 0 by 0 here when every
+    // coupler strength is zero (`k` and `reference` both 0) and carries the
+    // NaN; the limit is 0.
+    if x == 0.0 {
+        return 0.0;
+    }
     if k.is_finite() {
         x * (k + reference) / (k + x)
     } else {

@@ -514,6 +514,31 @@ mod tests {
         img
     }
 
+    /// A slide with every coupler strength at zero develops as with
+    /// couplers off. The receiver's reference and knee are then both zero,
+    /// which used to give 0 / 0 and a NaN curve that panicked.
+    #[test]
+    fn a_slide_with_zero_couplers_renders_as_without_couplers() {
+        let film = Profile::load(synthetic_json("positive", "color").as_bytes()).unwrap();
+        let mut look = Look::new(film, Output::Scan, &StockData::default())
+            .unwrap()
+            .without_spatial_effects()
+            .without_grain();
+        look.couplers.gamma_samelayer_rgb = [0.0; 3];
+        look.couplers.gamma_interlayer_r_to_gb = [0.0; 2];
+        look.couplers.gamma_interlayer_g_to_rb = [0.0; 2];
+        look.couplers.gamma_interlayer_b_to_rg = [0.0; 2];
+        let zero = plan(&look);
+        look.couplers.active = false;
+        let off = plan(&look);
+        for pixel in [[0.0, 0.0, 0.0], [0.18, 0.18, 0.18], [0.6, 0.2, 0.05]] {
+            let (a, b) = (zero.pixel(pixel), off.pixel(pixel));
+            for (a, b) in a.iter().zip(b) {
+                assert!(a.is_finite() && (a - b).abs() < 1e-9, "{a} {b}");
+            }
+        }
+    }
+
     /// The scanner's view gain scales the scanned light and nothing else,
     /// and a gain that is not above zero is refused.
     #[test]
