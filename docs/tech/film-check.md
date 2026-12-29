@@ -19,8 +19,9 @@ through `film-model` at the Film panel's defaults (sRGB scene-linear in,
 the stock's own couplers, the pack's neutral print filters, re-solved when
 they were solved for another table), without grain or spatial effects. A
 slide is scanned with the slide view gain new looks have
-(`--no-slide-gain` for spektrafilm's plain view), a negative printed on
-its usual paper. Mid-grey is matched
+(`--no-slide-gain` for spektrafilm's plain view; `--crosstalk` adds
+crosstalk development, a lab model the app does not use), a negative
+printed on its usual paper. Mid-grey is matched
 to the chart's: Camera exposure for a slide, Print exposure for a print, as
 the Film panel's brightness match does. The table is Arctic 2026 unless
 `--table` names another.

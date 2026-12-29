@@ -228,6 +228,9 @@ impl FilmAdapter {
         if slide && look.slide_view_gain {
             model.scanner.view_gain = Scanner::SLIDE_VIEW_GAIN;
         }
+        // Crosstalk development is a lab model: off even where a pack's
+        // couplers.toml sets a strength.
+        model.develop_crosstalk(false);
         model.plan(&table, &pack.filters).map_err(|e| e.to_string())
     }
 

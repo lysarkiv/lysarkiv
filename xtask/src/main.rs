@@ -131,7 +131,9 @@ Commands:
       $FILM_PACKS) on the ColorChecker chart in xtask/film-check.json, with
       mid-grey matched: grey stays neutral, and the sourced saturation order
       holds (for example Velvia 50 above Provia 100F). --table picks the
-      spectral table (default arctic2026beta04); --fotufilm BIN also renders
+      spectral table (default arctic2026beta04); --no-slide-gain turns
+      off that Film default; --crosstalk adds crosstalk development, a lab
+      model the app does not use; --fotufilm BIN also renders
       the stocks that came from Fotufilm through Fotufilm's own command line
       and compares. Prints a table and writes target/film-check/summary.json
       (or --out FILE); fails if a check fails.

@@ -60,6 +60,7 @@ pub struct Options {
     fotufilm: Option<PathBuf>,
     unmix: Option<Unmix>,
     slide_gain: bool,
+    crosstalk: bool,
     out: PathBuf,
     trace: Option<PathBuf>,
     continue_from: Option<(TraceStage, PathBuf)>,
@@ -92,6 +93,7 @@ impl Options {
         let mut fotufilm = None;
         let mut unmix = None;
         let mut slide_gain = true;
+        let mut crosstalk = false;
         let mut out = PathBuf::from("target/film-check/summary.json");
         let mut trace = None;
         let mut continue_from = None;
@@ -108,6 +110,7 @@ impl Options {
                 "--fotufilm" => fotufilm = Some(PathBuf::from(value("--fotufilm")?)),
                 "--out" => out = PathBuf::from(value("--out")?),
                 "--no-slide-gain" => slide_gain = false,
+                "--crosstalk" => crosstalk = true,
                 "--trace" => trace = Some(PathBuf::from(value("--trace")?)),
                 "--extra-patches" => extra_patches = Some(PathBuf::from(value("--extra-patches")?)),
                 "--continue" => {
@@ -149,6 +152,7 @@ impl Options {
             fotufilm,
             unmix,
             slide_gain,
+            crosstalk,
             out,
             trace,
             continue_from,
@@ -568,6 +572,7 @@ fn measure(
     if options.slide_gain && !print {
         look.scanner.view_gain = Scanner::SLIDE_VIEW_GAIN;
     }
+    look.develop_crosstalk(options.crosstalk);
     look.enlarger.illuminant = pack.illuminant.clone();
     look.apply_neutral_filters(pack.data.neutral_filters.as_ref());
     if print
