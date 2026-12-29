@@ -45,6 +45,8 @@ const DEFAULT_TABLE: &str = "arctic2026beta04";
 /// The chart's colour patches and its greys between white and black, by index.
 const COLOURS: std::ops::Range<usize> = 0..18;
 const GREYS: std::ops::Range<usize> = 19..23;
+/// The ColorChecker's patches, before any `--extra-patches`.
+const CHECKER: usize = 24;
 /// Neutral 5, whose brightness the match keeps.
 const MID_GREY: usize = 21;
 /// Fotufilm's chart: patches and the gap around them, in pixels.
@@ -61,6 +63,7 @@ pub struct Options {
     out: PathBuf,
     trace: Option<PathBuf>,
     continue_from: Option<(TraceStage, PathBuf)>,
+    extra_patches: Option<PathBuf>,
 }
 
 /// Where a trace from another engine takes over (`--continue`).
@@ -92,6 +95,7 @@ impl Options {
         let mut out = PathBuf::from("target/film-check/summary.json");
         let mut trace = None;
         let mut continue_from = None;
+        let mut extra_patches = None;
         while let Some(arg) = arguments.next() {
             let mut value = |name: &str| {
                 arguments
@@ -105,6 +109,7 @@ impl Options {
                 "--out" => out = PathBuf::from(value("--out")?),
                 "--no-slide-gain" => slide_gain = false,
                 "--trace" => trace = Some(PathBuf::from(value("--trace")?)),
+                "--extra-patches" => extra_patches = Some(PathBuf::from(value("--extra-patches")?)),
                 "--continue" => {
                     let v = value("--continue")?;
                     let (stage, dir) = v
@@ -147,6 +152,7 @@ impl Options {
             out,
             trace,
             continue_from,
+            extra_patches,
         })
     }
 }
@@ -177,7 +183,11 @@ struct Measured {
 
 pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
     let rules: Value = serde_json::from_str(RULES)?;
-    let chart = chart(&rules)?;
+    let mut chart = chart(&rules)?;
+    if let Some(path) = &options.extra_patches {
+        let extra: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
+        chart.extend(patches(&extra)?);
+    }
     let packs = load_packs(&options.packs)?;
     if packs.is_empty() {
         return Err(format!("no film packs in {}", options.packs.display()).into());
@@ -316,12 +326,15 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     let ev = *ev;
                     let theirs = saturation(&chart, lab);
                     let ours = m.saturation.unwrap_or(f64::NAN);
+                    // Over the ColorChecker only, so extra patches don't
+                    // change it.
                     let de = lab
                         .iter()
                         .zip(&m.lab)
+                        .take(CHECKER)
                         .map(|(a, b)| ciede2000(*a, *b))
                         .sum::<f64>()
-                        / lab.len() as f64;
+                        / CHECKER as f64;
                     let close = (ours - theirs).abs() <= fotufilm_limit;
                     println!(
                         "  {}/{}: ours {ours:.2}, Fotufilm {theirs:.2} (EV {ev:+.2}), mean ΔE00 {de:.1}{}",
@@ -392,10 +405,14 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
 }
 
 fn chart(rules: &Value) -> Result<Chart, Box<dyn Error>> {
-    let patches = rules["chart"]["patches"]
+    patches(&rules["chart"])
+}
+
+/// `{"patches": [[name, [r, g, b]], ...]}`, sRGB-encoded on 0 to 255.
+fn patches(chart: &Value) -> Result<Chart, Box<dyn Error>> {
+    chart["patches"]
         .as_array()
-        .ok_or("film-check.json has no chart")?;
-    patches
+        .ok_or("a chart needs patches")?
         .iter()
         .map(|p| {
             let name = p[0].as_str().ok_or("a patch needs a name")?.to_owned();
@@ -1138,12 +1155,13 @@ fn chroma(lab: [f64; 3]) -> f64 {
 
 /// The chart as a 16-bit sRGB PNG: six patches by four on mid-grey.
 fn write_chart(path: &Path, chart: &[(String, [f64; 3])]) -> Result<(), Box<dyn Error>> {
-    let (w, h) = (6 * (PATCH + GAP) + GAP, 4 * (PATCH + GAP) + GAP);
+    let n = chart.len();
+    let (w, h) = (6 * (PATCH + GAP) + GAP, n.div_ceil(6) * (PATCH + GAP) + GAP);
     let grey = chart[MID_GREY].1;
     let mut data = Vec::with_capacity(w * h * 6);
     for y in 0..h {
         for x in 0..w {
-            let rgb = patch_at(x, y).map_or(grey, |i| chart[i].1);
+            let rgb = patch_at(x, y, n).map_or(grey, |i| chart[i].1);
             for v in rgb {
                 data.extend_from_slice(&((v * 65535.0).round() as u16).to_be_bytes());
             }
@@ -1157,18 +1175,19 @@ fn write_chart(path: &Path, chart: &[(String, [f64; 3])]) -> Result<(), Box<dyn 
     Ok(())
 }
 
-fn patch_at(x: usize, y: usize) -> Option<usize> {
+/// The chart patch at a pixel: six to a row, `n` in all.
+fn patch_at(x: usize, y: usize, n: usize) -> Option<usize> {
     let (cx, cy) = (x.checked_sub(GAP)?, y.checked_sub(GAP)?);
     let (col, row) = (cx / (PATCH + GAP), cy / (PATCH + GAP));
-    (cx % (PATCH + GAP) < PATCH && cy % (PATCH + GAP) < PATCH && col < 6 && row < 4)
+    (cx % (PATCH + GAP) < PATCH && cy % (PATCH + GAP) < PATCH && col < 6)
         .then_some(row * 6 + col)
+        .filter(|&i| i < n)
 }
 
 /// Each patch's mean colour (the middle half of the patch) in a rendered
-/// chart, as CIELAB.
-/// The chart's patches as CIELAB. Fotufilm writes Display P3 (with the
+/// chart of `n` patches, as CIELAB. Fotufilm writes Display P3 (with the
 /// sRGB curve), so `display_p3` reads its primaries rather than sRGB's.
-fn read_chart(path: &Path, display_p3: bool) -> Result<Vec<[f64; 3]>, Box<dyn Error>> {
+fn read_chart(path: &Path, n: usize, display_p3: bool) -> Result<Vec<[f64; 3]>, Box<dyn Error>> {
     let mut decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(path)?));
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info()?;
@@ -1188,7 +1207,7 @@ fn read_chart(path: &Path, display_p3: bool) -> Result<Vec<[f64; 3]>, Box<dyn Er
     let margin = PATCH / 4;
     for y in 0..info.height as usize {
         for x in 0..info.width as usize {
-            let Some(i) = patch_at(x, y) else { continue };
+            let Some(i) = patch_at(x, y, n) else { continue };
             let (px, py) = ((x - GAP) % (PATCH + GAP), (y - GAP) % (PATCH + GAP));
             if px < margin || py < margin || px >= PATCH - margin || py >= PATCH - margin {
                 continue;
@@ -1286,7 +1305,7 @@ fn fotufilm_lab(
         if !status.status.success() {
             return Err(String::from_utf8_lossy(&status.stderr).trim().to_owned());
         }
-        read_chart(&output, true).map_err(|e| e.to_string())
+        read_chart(&output, chart.len(), true).map_err(|e| e.to_string())
     };
     let target_l = lab_of_linear(decode_rgb(chart[MID_GREY].1))[0];
     // CIELAB L* rises with luminance, so matching it matches mid-grey.
@@ -1311,11 +1330,13 @@ mod tests {
     #[test]
     fn the_chart_reads_back_as_written() {
         let rules: Value = serde_json::from_str(RULES).unwrap();
-        let chart = chart(&rules).unwrap();
+        let mut chart = chart(&rules).unwrap();
+        // Extra patches start a part-filled row.
+        chart.extend((0..7).map(|i| (format!("extra {i}"), [0.1 * i as f64, 0.5, 0.9])));
         let path =
             std::env::temp_dir().join(format!("film-check-chart-{}.png", std::process::id()));
         write_chart(&path, &chart).unwrap();
-        let lab = read_chart(&path, false).unwrap();
+        let lab = read_chart(&path, chart.len(), false).unwrap();
         let _ = fs::remove_file(&path);
         assert_eq!(lab.len(), chart.len());
         for (read, (_, rgb)) in lab.iter().zip(&chart) {
