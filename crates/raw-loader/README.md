@@ -274,6 +274,11 @@ and 24 ms per K10D PEF on Apple silicon. Panics inside the third-party parser
 are contained and reported as `Malformed`, so one bad file cannot stop a
 library scan. The file is opened read-only.
 
+A decode reads the same `CaptureMetadata` (without a preview) from the file
+it already has open, as `CameraRaw::capture`, so an export need not open the
+file again. It also keeps the file's size and modification time;
+`CameraRaw::file_unchanged` tells whether the file still matches them.
+
 `CaptureMetadata::details` (#191) carries everything else the file records
 as `photo_metadata::PhotoDetails`, read by the project's own bounded parsers
 in `details/` rather than the third-party one: a generic TIFF/Exif IFD

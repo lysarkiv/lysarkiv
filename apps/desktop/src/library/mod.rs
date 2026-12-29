@@ -3006,6 +3006,12 @@ impl LibraryController {
     /// Why the photo cannot be exported (or developed from its original),
     /// if it cannot: offline or unsupported, besides
     /// [`Self::develop_blocker`].
+    /// What background indexing waits on, to pause it while an export
+    /// reads originals; `None` without an index.
+    pub fn scan_gate(&self) -> Option<library_index::ScanGate> {
+        self.index.as_ref().map(IndexService::scan_gate)
+    }
+
     pub fn export_blocker(photo: &(impl RowFacts + ?Sized)) -> Option<String> {
         if let Some(blocker) = Self::develop_blocker(photo) {
             return Some(blocker);

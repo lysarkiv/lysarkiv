@@ -4,10 +4,12 @@
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use image_domain::EditParameters;
 use photo_metadata::{Descriptive, ExportKeywords};
+use raw_loader::MosaicSource;
 
 use super::naming::{FilenameTemplate, MAX_PATH_BYTES, NamingFacts, OverwritePolicy, RelativePath};
 use super::write::{Placed, Taken};
@@ -37,6 +39,29 @@ pub struct ExportJob {
     pub naming: Option<NamingFacts>,
     /// The look's name, even when its camera and capture time aren't indexed.
     pub version: Option<String>,
+    /// The photo already decoded, e.g. open in Develop. The export renders
+    /// from it rather than decoding the file again when it was decoded from
+    /// `source`, develops as `edits` need, and the file has not changed.
+    pub decoded: Option<DecodedSource>,
+}
+
+/// A decoded photo an [`ExportJob`] may render from; equal only to itself.
+#[derive(Clone)]
+pub struct DecodedSource(pub Arc<MosaicSource>);
+
+impl PartialEq for DecodedSource {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for DecodedSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("DecodedSource")
+            .field(&self.0.metadata().source)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +241,7 @@ pub fn run_batch(
             }
             (None, Ok(destination)) => match export_reserving(
                 &job.source,
+                job.decoded.as_ref().map(|decoded| &*decoded.0),
                 job.edits,
                 job.descriptive.as_ref(),
                 job.culling.as_ref(),

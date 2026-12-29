@@ -108,7 +108,7 @@ pub struct RenderControl<'a> {
 }
 
 impl RenderControl<'_> {
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancel
             .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
     }

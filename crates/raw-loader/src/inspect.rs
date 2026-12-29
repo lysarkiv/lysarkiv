@@ -159,29 +159,9 @@ impl RawDecoder {
     ) -> Result<RawInspection, RawDecodeError> {
         let path = path.as_ref();
         supported_extension(path)?;
-        let crate::large::Opened { source, large } =
+        let crate::large::Opened { source, large, .. } =
             contain_panic(path, || crate::large::open(path))??;
-        let length = source.buf().len();
-        if length < 8 {
-            return Err(RawDecodeError::Malformed {
-                path: path.to_path_buf(),
-                message: format!("file is only {length} bytes"),
-            });
-        }
-        let reduced = large.as_ref().map(crate::large::Large::reduced_size);
-        // `rawler` would decode a JPEG XL frame's every tile for its
-        // geometry; it reads the frame's proxy instead (#296).
-        let proxy = if large.is_none() {
-            contain_panic(path, || crate::decoder::jpeg_xl_proxy(&source, path))
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        let rawler = proxy.as_ref().unwrap_or(&source);
-        contain_panic(path, || {
-            inspect_source(&source, rawler, path, options, reduced)
-        })?
+        inspect_opened(&source, large.as_ref(), path, options)
     }
 
     /// The embedded preview of a file [`RawDecoder::inspect`] refuses
@@ -239,6 +219,38 @@ impl RawDecoder {
             .unwrap_or(ExifOrientation::Normal);
         Some((preview, orientation))
     }
+}
+
+/// [`RawDecoder::inspect`] of a file already opened as `source` (with
+/// `large` when it was opened as a proxy), so that a decode can read the
+/// same capture metadata without opening the file again.
+pub(crate) fn inspect_opened(
+    source: &RawSource,
+    large: Option<&crate::large::Large>,
+    path: &Path,
+    options: InspectOptions,
+) -> Result<RawInspection, RawDecodeError> {
+    let length = source.buf().len();
+    if length < 8 {
+        return Err(RawDecodeError::Malformed {
+            path: path.to_path_buf(),
+            message: format!("file is only {length} bytes"),
+        });
+    }
+    let reduced = large.map(crate::large::Large::reduced_size);
+    // `rawler` would decode a JPEG XL frame's every tile for its
+    // geometry; it reads the frame's proxy instead (#296).
+    let proxy = if large.is_none() {
+        contain_panic(path, || crate::decoder::jpeg_xl_proxy(source, path))
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let rawler = proxy.as_ref().unwrap_or(source);
+    contain_panic(path, || {
+        inspect_source(source, rawler, path, options, reduced)
+    })?
 }
 
 /// `reduced` is the size a frame too large to read whole is read at

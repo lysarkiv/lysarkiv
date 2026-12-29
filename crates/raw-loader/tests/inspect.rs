@@ -353,3 +353,29 @@ fn private_xf10_rafs_report_their_recipe_when_available() {
     }
     assert!(checked > 0, "no XF10 RAF in LYSARKIV_PRIVATE_PHOTOS");
 }
+
+/// A decode reads the same capture metadata an inspection does, from the
+/// file it already has open, so an export needs no second open.
+#[test]
+fn a_decode_reads_the_capture_metadata_an_inspection_reads() {
+    let names = [
+        "pentax-k10d-iso100.pef",
+        "fujifilm-x-pro2-iso500-compressed.raf",
+        "fujifilm-gfx-50r-iso100-compressed.raf",
+        "nikon-z-50-iso250-12bit-lossless.nef",
+        "nikon-z-50-iso250-14bit-lossless.nef",
+        "canon-eos-5d-iso400.cr2",
+        "canon-eos-5d-mark-ii-iso800.cr2",
+        "canon-eos-10d.crw",
+        "apple-iphone-16-pro-max-proraw.dng",
+    ];
+    require_raw_fixtures!(names);
+    for name in names {
+        let inspected = RawDecoder
+            .inspect(fixture(name), InspectOptions::default())
+            .expect("inspect");
+        let decoded = RawDecoder.decode(fixture(name)).expect("decode");
+        assert_eq!(decoded.capture(), Some(&inspected.capture), "{name}");
+        assert!(decoded.file_unchanged(), "{name}");
+    }
+}

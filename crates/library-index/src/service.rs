@@ -367,16 +367,16 @@ impl ScanGate {
         self.0.wait_idle(stop);
     }
 
-    /// Acts as a foreground scan until dropped: for tests of what waits
-    /// for scans.
-    #[doc(hidden)]
+    /// Acts as a foreground scan until dropped, so background work
+    /// (folder sync, offline previews, thumbnail rebuilds) waits before its
+    /// next file: during an export, which reads originals from the same
+    /// volumes, and in tests of what waits for scans.
     pub fn hold(&self) -> ScanHold {
         ScanHold(self.0.enter())
     }
 }
 
 /// [`ScanGate::hold`]'s stand-in scan.
-#[doc(hidden)]
 pub struct ScanHold(#[allow(dead_code)] GateGuard);
 
 impl Drop for GateGuard {

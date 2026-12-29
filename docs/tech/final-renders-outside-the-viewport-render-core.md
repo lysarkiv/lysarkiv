@@ -71,6 +71,23 @@ four), and reads each photo's settings from the archive; File ▸ Export…'s
 choices are kept in `settings/export-settings` inside the archive. A full-size GFX 50R
 export takes about 5.5 s and 1.0 GB peak RSS, 2048 px about 1.9 s.
 
+**Reading each original once.** The decode reads the capture metadata the
+export embeds (`CameraRaw::capture`, what `RawDecoder::inspect` reads) from
+the file it already has open, so an export opens each original once. Before,
+the export opened it again for the metadata; `rawler` maps and prefetches
+the whole file on every open, and on an SMB share that is a full fetch each
+time. An `ExportJob` may carry `decoded`, a source already decoded: the
+desktop passes the photo open in Develop. The export renders from it when it
+was decoded from the same path, develops as the edits need, and the file's
+size and modification time are unchanged; otherwise it decodes the file.
+`Exported` reports each stage (decode, develop, sharpen, metadata, encode,
+write; `reused_decode` when it rendered from `decoded`), and the desktop logs
+one line per photo. While a batch runs the desktop holds the library index's
+`ScanGate`, so background sync, offline previews and thumbnail rebuilds wait
+before their next file. A foreground scan is not paused.
+`cargo run --release -p render-core --example export_timing -- [--repeat N]
+[--reuse] FILE...` times exports the same way.
+
 **Names and paths (#298).** `render_core::export::naming` owns the file
 name: `FilenameTemplate::new` parses a template once (tokens `{original}`,
 `{date}`, `{YYYY}`, `{YY}`, `{MM}`, `{DD}`, `{hh}`, `{mm}`, `{ss}`,
@@ -116,7 +133,7 @@ and opens the dialog otherwise; it never changes the remembered settings.
 export's output sharpening, set by `ExportOptions.sharpening`
 (`OutputSharpening { target: SharpenFor::Off | Screen, level:
 SharpenLevel::Low | Standard | High | Custom(SharpenParams) }`, default
-off). It runs in `export_reserving` after `render_with` has produced the
+off). It runs in `export_reserving` after the render has produced the
 final, resized, upright 8-bit sRGB frame and before metadata and JPEG
 encoding, so it is in output pixels and output-referred. It is an unsharp
 mask on Rec. 709 luma of the encoded values: a separable Gaussian of the

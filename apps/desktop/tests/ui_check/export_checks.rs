@@ -176,13 +176,18 @@ pub(super) fn export_dialog_validates_exports_in_the_background_and_remembers() 
     assert_eq!(state.get_problem(), "");
     assert_eq!(state.get_example(), format!("{}-web.jpg", stem(0)));
 
-    // Export runs in the background; the strip shows progress.
+    // Export runs in the background; the strip shows progress. Background
+    // indexing waits while it runs, as it reads originals too.
+    let scans = library.borrow().scan_gate().expect("an index");
+    assert!(!scans.busy());
     state.invoke_start();
     ui.render();
     assert!(!state.get_dialog_open());
     assert!(state.get_running() && state.get_status_visible());
     assert!(export.borrow().is_running());
+    assert!(scans.busy(), "indexing waits during an export");
     finish_export(&mut ui, &export);
+    assert!(!scans.busy(), "and goes on after it");
     assert!(!state.get_running());
     assert_eq!(state.get_progress_label(), "Exported 3 photos to out");
     ui.snapshot("export-2-done");
@@ -238,6 +243,7 @@ pub(super) fn export_dialog_validates_exports_in_the_background_and_remembers() 
     state.invoke_start();
     state.invoke_cancel_export();
     finish_export(&mut ui, &export);
+    assert!(!scans.busy(), "a cancelled export lets indexing go on");
     assert!(
         state.get_progress_label().starts_with("Export cancelled"),
         "{}",
