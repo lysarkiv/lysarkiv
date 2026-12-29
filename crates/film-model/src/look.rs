@@ -235,7 +235,8 @@ impl Look {
     /// uses [`Couplers::CROSSTALK_STRENGTH`] when the film is a colour
     /// slide whose layers record the colours their dyes absorb
     /// ([`crate::couplers::records_complements`]). It changes nothing for
-    /// negatives, black and white, and false-colour films.
+    /// negatives, black and white, and false-colour films. A lab model for
+    /// comparisons: Lysarkiv's app keeps it off.
     pub fn develop_crosstalk(&mut self, on: bool) {
         let c = &mut self.couplers;
         if !on {

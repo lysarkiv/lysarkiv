@@ -21,8 +21,10 @@
   of the idea (Negs's public release notes and #336's design), not from
   Negs's code.
 - **Crosstalk development** (`Couplers::crosstalk_strength`,
-  `Look::develop_crosstalk`) is ours. The Status A response it uses is
-  Hunt's table (The Reproduction of Colour, 6th ed., Table 14.1).
+  `Look::develop_crosstalk`) is our addition, not spektrafilm's, is off
+  by default and is only used in the lab. It and the helpers `couplers::status_a` and
+  `Plan::neutral_status_a` use the Status A response from Hunt's table
+  (The Reproduction of Colour, 6th ed., Table 14.1).
 - The integer hash in `src/grain.rs` is Chris Wellons's `lowbias32`
   (public domain). The recursive Gaussian is Young and van Vliet's, as
   spektrafilm uses it.

@@ -67,28 +67,58 @@ requested. The CPU and GPU use the same separable fit to the Python filter
 on the linear film exposure. The filter mixes light across nearby pixels
 without changing a flat field's exposure.
 
-## Crosstalk development
+## Crosstalk development (our addition, lab only)
 
 spektrafilm's DIR couplers shift each layer's exposure. For three-layer
-colour slides there is a second model, our own addition:
-`Look::develop_crosstalk(true)` sets `Couplers::crosstalk_strength` to
-`Couplers::CROSSTALK_STRENGTH` (1.0) unless the stock's presets set it. In
-real film each layer holds back the others as it develops. Here each layer
-loses density in proportion to how far the other layers' densities lie
-from a grey's at its own exposure, times the dyes' crosstalk: how much each
-dye adds to the other layers' ISO Status A bands, worked out from the
+colour slides there is a second model, our own addition, not spektrafilm's.
+Lysarkiv's app does not use it; it stays as a lab model for comparisons.
+In real film each layer holds back the others as it develops. Here each
+layer loses density in proportion to how far the other layers' densities
+lie from a grey's at its own exposure, times the dyes' crosstalk: how much
+each dye adds to the other layers' ISO Status A bands, worked out from the
 profile's dyes (`status_a_crosstalk`, at half of each layer's maximum
 density). On a grey nothing changes, so the film's curves stay exact and
 need no pre-correction. The spread is the couplers' own.
 
-It applies only to positives whose layers record red, green and blue
-(`records_complements`), so colour infrared films keep spektrafilm's
-couplers. A pack can override the ratios (`crosstalk_r_from_gb`,
-`crosstalk_g_from_rb`, `crosstalk_b_from_rg`) or the strength
-(`crosstalk_strength`, 0 for spektrafilm's couplers) in `couplers.toml`.
+It is off by default, so the model's defaults stay spektrafilm's and the
+parity tests are unchanged. The parameters:
+
+- `Couplers::crosstalk_strength: Option<f64>`: how strongly the layers
+  hold each other back, 0 or more. `None` (the default) counts as 0, which
+  is spektrafilm's couplers.
+- `Couplers::CROSSTALK_STRENGTH` (1.0): the strength used when a caller
+  turns it on.
+- `crosstalk_r_from_gb`, `crosstalk_g_from_rb`, `crosstalk_b_from_rg` in a
+  pack's `couplers.toml`: the ratios, overriding the ones from the dyes;
+  `crosstalk_strength` there sets the strength.
+- `Look::develop_crosstalk(on)`: the caller's choice. Off sets the
+  strength to 0. On keeps a strength the stock's presets set (0 included)
+  and otherwise sets `CROSSTALK_STRENGTH`, but only for positives whose
+  layers record red, green and blue (`records_complements`). Negatives,
+  black and white films and false-colour films (colour infrared) are left
+  as they are, so they need no pack setting to opt out. film-model never
+  turns it on by itself. Lysarkiv's render-core always calls it with off,
+  even where a pack sets a strength; `cargo xtask film-check --crosstalk`
+  turns it on to compare.
+
+Adding `crosstalk_strength` to `Couplers` means code that builds a
+`Couplers` as a struct literal without `..Couplers::default()` must add
+the field.
+
 On the Fujifilm Velvia 50 chart (Ishimaru 1992, Fig. 19) it brings the
 error from 14.8 to 11.5 and the chroma against the real slides from 0.83
 to 0.94, and greys stay neutral across 20 slide stocks.
+
+General helpers, also ours, that callers can build on (Lysarkiv's
+render-core uses them to find a slide's ISO 2240 speed points and place
+its exposure; that policy is not film-model's):
+
+- `couplers::status_a(spectral_density)`: the Status A density (red,
+  green, blue) of a spectral density, as a densitometer reads it.
+- `Plan::neutral_status_a(log_e)`: the developed film's Status A density
+  where every layer has the same log exposure (a large neutral patch);
+  `None` for black and white. Sampled over `log_e`, it is the film's
+  neutral curve.
 
 ## Grain
 
