@@ -461,6 +461,40 @@ const STATUS_A: [&[(f64, f64)]; 3] = [
     ],
 ];
 
+/// The Status A bands' spectral products on the 81-band grid, linear.
+fn status_a_bands() -> &'static [[f64; WAVELENGTHS]; 3] {
+    static BANDS: std::sync::OnceLock<[[f64; WAVELENGTHS]; 3]> = std::sync::OnceLock::new();
+    BANDS.get_or_init(|| {
+        std::array::from_fn(|b| {
+            let x: Vec<f64> = STATUS_A[b].iter().map(|p| p.0).collect();
+            let y: Vec<f64> = STATUS_A[b].iter().map(|p| 10f64.powf(p.1 - 5.0)).collect();
+            std::array::from_fn(|w| {
+                let wl = wavelength(w);
+                if wl >= x[0] && wl <= x[x.len() - 1] {
+                    np_interp(wl, &x, &y)
+                } else {
+                    0.0
+                }
+            })
+        })
+    })
+}
+
+/// Status A density (red, green, blue) of a spectral density on the
+/// 81-band grid, as a densitometer reads it. Non-finite bands count as
+/// zero, as in [`status_a_crosstalk`].
+pub fn status_a(spectral_density: &[f64]) -> [f64; 3] {
+    std::array::from_fn(|b| {
+        let (mut num, mut den) = (0.0, 0.0);
+        for (weight, &d) in status_a_bands()[b].iter().zip(spectral_density) {
+            let d = if d.is_finite() { d } else { 0.0 };
+            num += weight * 10f64.powf(-d);
+            den += weight;
+        }
+        -(num / den).log10()
+    })
+}
+
 /// The film's dye crosstalk in Status A: `R[r][d]` is the slope of band r's
 /// density with dye d's amount over the slope with dye r's own, at the dye
 /// amounts `at` (the coupler model uses half of each layer's maximum);
@@ -473,21 +507,7 @@ pub fn status_a_crosstalk(film: &Profile, at: [f64; 3]) -> Result<[[f64; 3]; 3]>
         ));
     }
     let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
-    let bands: Vec<[f64; WAVELENGTHS]> = STATUS_A
-        .iter()
-        .map(|band| {
-            let x: Vec<f64> = band.iter().map(|b| b.0).collect();
-            let y: Vec<f64> = band.iter().map(|b| 10f64.powf(b.1 - 5.0)).collect();
-            std::array::from_fn(|w| {
-                let wl = wavelength(w);
-                if wl >= x[0] && wl <= x[x.len() - 1] {
-                    np_interp(wl, &x, &y)
-                } else {
-                    0.0
-                }
-            })
-        })
-        .collect();
+    let bands = status_a_bands();
     let density = |a: [f64; 3]| -> [f64; 3] {
         std::array::from_fn(|b| {
             let (mut num, mut den) = (0.0, 0.0);
@@ -528,6 +548,16 @@ pub fn status_a_crosstalk(film: &Profile, at: [f64; 3]) -> Result<[[f64; 3]; 3]>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_a_reads_a_flat_density_as_itself() {
+        let d = status_a(&[0.7; WAVELENGTHS]);
+        assert!(d.iter().all(|v| (v - 0.7).abs() < 1e-12), "{d:?}");
+        // A band without data (NaN in a profile) reads as no density.
+        let mut gap = [0.7; WAVELENGTHS];
+        gap[0] = f64::NAN;
+        assert!(status_a(&gap).iter().all(|v| v.is_finite()));
+    }
 
     fn plan(strength: f64) -> CouplerPlan {
         let le: Vec<f64> = (0..41).map(|i| -2.0 + 0.1 * f64::from(i)).collect();
