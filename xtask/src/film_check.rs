@@ -59,6 +59,15 @@ pub struct Options {
     unmix: Option<Unmix>,
     slide_gain: bool,
     out: PathBuf,
+    trace: Option<PathBuf>,
+    continue_from: Option<(TraceStage, PathBuf)>,
+}
+
+/// Where a trace from another engine takes over (`--continue`).
+#[derive(Clone, Copy, PartialEq)]
+enum TraceStage {
+    LogExposure,
+    StatusA,
 }
 
 /// An experiment: read a slide's curves as Status A densities and turn
@@ -81,6 +90,8 @@ impl Options {
         let mut unmix = None;
         let mut slide_gain = true;
         let mut out = PathBuf::from("target/film-check/summary.json");
+        let mut trace = None;
+        let mut continue_from = None;
         while let Some(arg) = arguments.next() {
             let mut value = |name: &str| {
                 arguments
@@ -93,6 +104,23 @@ impl Options {
                 "--fotufilm" => fotufilm = Some(PathBuf::from(value("--fotufilm")?)),
                 "--out" => out = PathBuf::from(value("--out")?),
                 "--no-slide-gain" => slide_gain = false,
+                "--trace" => trace = Some(PathBuf::from(value("--trace")?)),
+                "--continue" => {
+                    let v = value("--continue")?;
+                    let (stage, dir) = v
+                        .split_once('=')
+                        .ok_or("--continue takes STAGE=DIR, for example status_a=traces")?;
+                    let stage = match stage {
+                        "log_exposure" => TraceStage::LogExposure,
+                        "status_a" => TraceStage::StatusA,
+                        other => {
+                            return Err(format!(
+                                "--continue starts at log_exposure or status_a, not `{other}`"
+                            ));
+                        }
+                    };
+                    continue_from = Some((stage, PathBuf::from(dir)));
+                }
                 "--unmix-status-a" => {
                     unmix = Some(match value("--unmix-status-a")?.as_str() {
                         "pixel" => Unmix::Pixel,
@@ -117,6 +145,8 @@ impl Options {
             unmix,
             slide_gain,
             out,
+            trace,
+            continue_from,
         })
     }
 }
@@ -568,13 +598,51 @@ fn measure(
         }
         None => [1.0; 3],
     };
-    let lab: Vec<[f64; 3]> = chart
+    let dyes = film_dyes(&plan);
+    let own: Vec<Stages> = chart
         .iter()
-        .map(|(_, rgb)| {
-            let out = render(&plan, *rgb, unmixer);
-            lab_of_linear(std::array::from_fn(|c| out[c] * gains[c]))
-        })
+        .map(|(_, rgb)| trace(&plan, &dyes, *rgb, unmixer, None))
         .collect();
+    let (stages, from) = match &options.continue_from {
+        None => (own, None),
+        Some((stage, dir)) => {
+            if *stage == TraceStage::StatusA && dyes.len() < 3 * 81 {
+                return Err("continuing from status_a needs three dyes".into());
+            }
+            let input = read_trace(dir, &film.info.stock, chart)?;
+            // Engines put log E 0 in different places: line the input's
+            // mid-grey up with ours, per layer.
+            let offset: [f64; 3] = std::array::from_fn(|c| {
+                own[MID_GREY].log_exposure[c] - input[MID_GREY].log_exposure[c]
+            });
+            let stages = input
+                .iter()
+                .zip(chart)
+                .map(|(given, (_, rgb))| {
+                    let inject = match stage {
+                        TraceStage::LogExposure => Inject::LogExposure(std::array::from_fn(|c| {
+                            given.log_exposure[c] + offset[c]
+                        })),
+                        TraceStage::StatusA => Inject::StatusA(given.status_a),
+                    };
+                    let mut ours = trace(&plan, &dyes, *rgb, unmixer, Some(inject));
+                    if *stage == TraceStage::StatusA {
+                        ours.log_exposure = given.log_exposure;
+                        ours.curve_density = given.curve_density;
+                    }
+                    ours
+                })
+                .collect();
+            (stages, Some((*stage, offset)))
+        }
+    };
+    let lab: Vec<[f64; 3]> = stages
+        .iter()
+        .map(|s| lab_of_linear(std::array::from_fn(|c| s.rgb[c] * gains[c])))
+        .collect();
+    if let Some(dir) = &options.trace {
+        write_trace(dir, pack, film, ev, chart, &stages, &lab, from)?;
+    }
     let colour = film.info.channel_model == ChannelModel::Colour;
     Ok(Measured {
         pack: pack.name.clone(),
@@ -627,6 +695,229 @@ fn render(plan: &Plan, encoded: [f64; 3], unmix: Option<&Unmixer>) -> [f64; 3] {
     let film = plan.develop_finish(log_raw, d, correction);
     plan.encode(plan.print_and_scan(unmix.apply(film)))
         .map(decode)
+}
+
+/// One chart patch at each stage of the model: the trace format both
+/// engines write (see `docs/tech/film-check.md`).
+struct Stages {
+    /// log10 exposure of the red-, green- and blue-sensitive layers.
+    log_exposure: [f64; 3],
+    /// The density off the curves, before the couplers.
+    curve_density: Option<[f64; 3]>,
+    /// The amounts of the cyan, magenta and yellow dyes the scan sees.
+    dye_amount: [f64; 3],
+    /// The Status A density of those dyes, above the film base.
+    status_a: [f64; 3],
+    /// The slide's colour on the scanner (CIE XYZ, clear film at Y 1);
+    /// none for a print.
+    xyz: Option<[f64; 3]>,
+    /// The linear sRGB output, before film-check's grey balance.
+    rgb: [f64; 3],
+}
+
+/// A stage's values from another engine to continue from.
+enum Inject {
+    LogExposure([f64; 3]),
+    StatusA([f64; 3]),
+}
+
+/// The film's dye spectra, channel-major, with missing values at zero.
+fn film_dyes(plan: &Plan) -> Vec<f64> {
+    plan.film_channel_density
+        .iter()
+        .map(|v| if v.is_finite() { *v } else { 0.0 })
+        .collect()
+}
+
+/// One sRGB-encoded patch through the plan, keeping every stage.
+fn trace(
+    plan: &Plan,
+    dyes: &[f64],
+    encoded: [f64; 3],
+    unmix: Option<&Unmixer>,
+    inject: Option<Inject>,
+) -> Stages {
+    let own = plan.log_raw(plan.expose.expose(decode_rgb(encoded)));
+    let (log_exposure, curve_density, dye_amount) = match inject {
+        Some(Inject::StatusA(status_a)) => (own, None, status_a_unmix(dyes, status_a)),
+        inject => {
+            let log_exposure = match inject {
+                Some(Inject::LogExposure(v)) => v,
+                _ => own,
+            };
+            let (d, correction) = plan.develop_start(log_exposure);
+            let film = plan.develop_finish(log_exposure, d, correction);
+            let film = match unmix {
+                Some(unmix) => unmix.apply(film),
+                None => film,
+            };
+            (log_exposure, Some(d), film)
+        }
+    };
+    let xyz = plan.print.is_none().then(|| {
+        let clear = scan_xyz(plan, [0.0; 3]);
+        scan_xyz(plan, dye_amount).map(|v| v / clear[1])
+    });
+    Stages {
+        log_exposure,
+        curve_density,
+        dye_amount,
+        status_a: status_a_of(dyes, dye_amount),
+        xyz,
+        rgb: plan.encode(plan.print_and_scan(dye_amount)).map(decode),
+    }
+}
+
+/// The scanner's XYZ for a slide's dye amounts, as `print_and_scan` sums
+/// it (before the view matrix and its gain).
+fn scan_xyz(plan: &Plan, amount: [f64; 3]) -> [f64; 3] {
+    let s = &plan.scan;
+    let n = s.base_density.len();
+    let t: Vec<f64> = (0..n)
+        .map(|i| {
+            let d: f64 = s.base_density[i]
+                + (0..s.channels)
+                    .map(|k| {
+                        let dye = s.channel_density[k * n + i];
+                        if dye.is_finite() {
+                            amount[k] * dye
+                        } else {
+                            0.0
+                        }
+                    })
+                    .sum::<f64>();
+            let t = 10f64.powf(-d);
+            if t.is_nan() { 0.0 } else { t }
+        })
+        .collect();
+    std::array::from_fn(|k| {
+        t.iter()
+            .zip(&s.light_cmfs[k * n..(k + 1) * n])
+            .map(|(a, b)| a * b)
+            .sum()
+    })
+}
+
+/// The Status A density of dye amounts, above the base.
+fn status_a_of(dyes: &[f64], amount: [f64; 3]) -> [f64; 3] {
+    let bands = status_a_bands();
+    let channels = dyes.len() / 81;
+    std::array::from_fn(|c| {
+        let energy: f64 = bands[c]
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let d: f64 = (0..channels).map(|k| amount[k] * dyes[k * 81 + i]).sum();
+                b * 10f64.powf(-d)
+            })
+            .sum();
+        -energy.max(1e-20).log10()
+    })
+}
+
+fn triple(v: &Value) -> Option<[f64; 3]> {
+    let a = v.as_array()?;
+    (a.len() == 3).then_some(())?;
+    Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?])
+}
+
+/// Another engine's trace of `stock` (`DIR/<stock>.json`), checked
+/// against the chart.
+fn read_trace(
+    dir: &Path,
+    stock: &str,
+    chart: &[(String, [f64; 3])],
+) -> Result<Vec<Stages>, Box<dyn Error>> {
+    let path = dir.join(format!("{stock}.json"));
+    let text = fs::read_to_string(&path)
+        .map_err(|e| format!("no trace to continue from at {}: {e}", path.display()))?;
+    let value: Value = serde_json::from_str(&text)?;
+    let patches = value["patches"]
+        .as_array()
+        .ok_or_else(|| format!("{} has no patches", path.display()))?;
+    if patches.len() != chart.len() {
+        return Err(format!(
+            "{} has {} patches, not {}",
+            path.display(),
+            patches.len(),
+            chart.len()
+        )
+        .into());
+    }
+    patches
+        .iter()
+        .zip(chart)
+        .map(|(p, (name, _))| {
+            if p["name"].as_str() != Some(name.as_str()) {
+                return Err(format!("{}: expected patch `{name}`", path.display()).into());
+            }
+            let need = |key: &str| {
+                triple(&p[key]).ok_or_else(|| format!("{}: `{name}` has no {key}", path.display()))
+            };
+            Ok(Stages {
+                log_exposure: need("log_exposure")?,
+                curve_density: triple(&p["curve_density"]),
+                dye_amount: need("dye_amount")?,
+                status_a: need("status_a")?,
+                xyz: triple(&p["xyz"]),
+                rgb: [0.0; 3],
+            })
+        })
+        .collect()
+}
+
+/// Writes `DIR/<pack>/<stock>.json` in the trace format.
+#[allow(clippy::too_many_arguments)]
+fn write_trace(
+    dir: &Path,
+    pack: &Pack,
+    film: &Profile,
+    ev: f64,
+    chart: &[(String, [f64; 3])],
+    stages: &[Stages],
+    lab: &[[f64; 3]],
+    from: Option<(TraceStage, [f64; 3])>,
+) -> Result<(), Box<dyn Error>> {
+    let notes = match from {
+        None => "Lysarkiv film-model, as film-check renders it.".to_owned(),
+        Some((TraceStage::StatusA, _)) => {
+            "Continued from another engine's status_a: earlier stages are the input's.".to_owned()
+        }
+        Some((TraceStage::LogExposure, offset)) => format!(
+            "Continued from another engine's log_exposure, shifted by {offset:?} per layer to line mid-grey up."
+        ),
+    };
+    let patches: Vec<Value> = stages
+        .iter()
+        .zip(chart)
+        .zip(lab)
+        .map(|((s, (name, _)), lab)| {
+            json!({
+                "name": name,
+                "log_exposure": s.log_exposure,
+                "curve_density": s.curve_density,
+                "dye_amount": s.dye_amount,
+                "status_a": s.status_a,
+                "xyz": s.xyz,
+                "lab": lab,
+            })
+        })
+        .collect();
+    let dir = dir.join(&pack.name);
+    fs::create_dir_all(&dir)?;
+    let file = fs::File::create(dir.join(format!("{}.json", film.info.stock)))?;
+    serde_json::to_writer_pretty(
+        file,
+        &json!({
+            "engine": "lysarkiv",
+            "stock": film.info.stock,
+            "engine_stock": format!("{}/{}", pack.name, film.info.stock),
+            "exposure_ev": ev,
+            "patches": patches,
+            "notes": notes,
+        }),
+    )?;
+    Ok(())
 }
 
 /// Status A densities to dye amounts for one plan's slide film.
@@ -1024,6 +1315,21 @@ mod tests {
         for rule in rules["order"].as_array().unwrap() {
             assert!(rule["more"].is_string() && rule["less"].is_string());
             assert!(!rule["source"].as_str().unwrap_or("").is_empty());
+        }
+    }
+
+    #[test]
+    fn status_a_unmixes_back_to_the_same_dyes() {
+        // Three broad, overlapping dyes, like a slide's.
+        let peak = |nm: f64, centre: f64, width: f64| (-((nm - centre) / width).powi(2)).exp();
+        let dyes: Vec<f64> = [640.0, 545.0, 445.0]
+            .iter()
+            .flat_map(|&c| (0..81).map(move |i| peak(380.0 + 5.0 * i as f64, c, 60.0)))
+            .collect();
+        let amount = [1.2, 0.4, 0.9];
+        let back = status_a_unmix(&dyes, status_a_of(&dyes, amount));
+        for (a, b) in amount.iter().zip(back) {
+            assert!((a - b).abs() < 1e-5, "{amount:?} came back as {back:?}");
         }
     }
 }
