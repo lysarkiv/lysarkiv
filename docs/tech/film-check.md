@@ -53,6 +53,20 @@ them into dye amounts before the scan, with a mid-grey white balance after.
 it once along the grey axis, which is all a profile's own curves could
 carry. It is for finding out where colour goes, not a fix.
 
+**Stage traces.** `--trace DIR` writes, for each stock, every chart patch
+at each stage of the model to `DIR/<pack>/<stock>.json`: the light reaching
+each layer (`log_exposure`), the density off the curves before the couplers
+(`curve_density`), the dye amounts the scan sees (`dye_amount`), their
+Status A density above the base (`status_a`), the slide's scanned colour
+(`xyz`, clear film at Y 1; none for a print) and the final `lab`. Another
+engine can write the same format. `--continue STAGE=DIR` renders each stock
+on from `DIR/<stock>.json` at `log_exposure` (shifted per layer so mid-grey
+lines up, since engines put log E 0 in different places) or `status_a`
+(unmixed into our dyes), so one engine's earlier stages meet the other's
+later ones. Swapping stages like this shows which part of the model makes
+a film look the way it does. Continuing from our own trace gives our own
+render back exactly.
+
 **What it found first (December 2026).**
 
 - spektrafilm's own stocks and the starter pack pass the rules. Velvia 50
