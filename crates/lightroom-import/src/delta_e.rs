@@ -203,6 +203,7 @@ impl DeltaETask {
                         workers: NonZeroUsize::new(BACKGROUND_WORKERS),
                         cancel: Some(&cancel),
                         worker_start: None,
+                        progress: None,
                     };
                     for photo in photos {
                         if cancel.load(Ordering::Relaxed) {

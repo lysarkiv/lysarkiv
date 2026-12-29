@@ -586,6 +586,7 @@ fn make(
         workers: NonZeroUsize::new(1),
         cancel: Some(cancel),
         worker_start: Some(priority),
+        progress: None,
     };
     let mosaic = job
         .mosaic

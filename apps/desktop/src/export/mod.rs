@@ -28,20 +28,21 @@ use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 pub mod profiles;
 
 use catalog_sqlite::{Availability, ColorLabel, Culling, Flag};
 use library_index::ScanGate;
+use render_core::RenderStep;
 use render_core::export::{
     BatchSummary, DEFAULT_QUALITY, DecodedSource, ExportBatch, ExportCulling, ExportJob,
-    ExportOptions, ExportOutcome, ExportSize, FilenameTemplate, KeywordExport, MetadataMode,
-    NamingFacts, ORIGINAL_TOKEN, OutputSharpening, OverwritePolicy, SharpenFor, SharpenLevel,
-    SharpenParams, run_batch,
+    ExportOptions, ExportOutcome, ExportProgress, ExportSize, FilenameTemplate, KeywordExport,
+    MetadataMode, NamingFacts, ORIGINAL_TOKEN, OutputSharpening, OverwritePolicy, SharpenFor,
+    SharpenLevel, SharpenParams, run_batch_with_steps,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -411,6 +412,7 @@ fn parse_flag(value: &str) -> Option<bool> {
 /// A message from the export thread.
 enum Message {
     Started { index: usize, name: String },
+    Step(RenderStep),
     Finished { failure: Option<String> },
     Done(BatchSummary),
 }
@@ -421,6 +423,10 @@ struct Running {
     thread: Option<JoinHandle<()>>,
     total: usize,
     finished: usize,
+    /// How far through the current photo it is, from its last step.
+    within: f32,
+    /// The current photo's place in the batch and file name.
+    current: Option<(usize, String)>,
     folder: PathBuf,
     first_failure: Option<String>,
     /// Photos left out because their originals are offline.
@@ -1000,30 +1006,41 @@ impl ExportController {
                     let _ = sender.send(message);
                     notify();
                 };
-                let summary =
-                    run_batch(&batch, &thread_cancel, |progress| match &progress.outcome {
-                        None => send(Message::Started {
+                let throttle = Mutex::new(StepThrottle::default());
+                let on_step = |step| {
+                    let mut throttle = throttle.lock().unwrap_or_else(|poison| poison.into_inner());
+                    if throttle.pass(step) {
+                        send(Message::Step(step));
+                    }
+                };
+                let on_progress = |progress: &ExportProgress| match &progress.outcome {
+                    None => {
+                        *throttle.lock().unwrap_or_else(|poison| poison.into_inner()) =
+                            StepThrottle::default();
+                        send(Message::Started {
                             index: progress.index,
                             name: file_name(&progress.source),
-                        }),
-                        Some(outcome) => {
-                            if let Some(exported) = &progress.exported {
-                                eprintln!(
-                                    "export: {}: {}",
-                                    file_name(&progress.source),
-                                    exported.stage_times()
-                                );
-                            }
-                            send(Message::Finished {
-                                failure: match outcome {
-                                    ExportOutcome::Failed(message) => {
-                                        Some(format!("{}: {message}", file_name(&progress.source)))
-                                    }
-                                    _ => None,
-                                },
-                            })
+                        });
+                    }
+                    Some(outcome) => {
+                        if let Some(exported) = &progress.exported {
+                            eprintln!(
+                                "export: {}: {}",
+                                file_name(&progress.source),
+                                exported.stage_times()
+                            );
                         }
-                    });
+                        send(Message::Finished {
+                            failure: match outcome {
+                                ExportOutcome::Failed(message) => {
+                                    Some(format!("{}: {message}", file_name(&progress.source)))
+                                }
+                                _ => None,
+                            },
+                        })
+                    }
+                };
+                let summary = run_batch_with_steps(&batch, &thread_cancel, on_progress, &on_step);
                 drop(scan_hold);
                 send(Message::Done(summary));
             });
@@ -1040,6 +1057,8 @@ impl ExportController {
             thread: Some(thread),
             total,
             finished: 0,
+            within: 0.0,
+            current: None,
             folder,
             first_failure: None,
             offline,
@@ -1070,7 +1089,7 @@ impl ExportController {
 
     fn fraction(&self) -> f32 {
         self.running.as_ref().map_or(0.0, |running| {
-            running.finished as f32 / running.total.max(1) as f32
+            ((running.finished as f32 + running.within) / running.total.max(1) as f32).min(1.0)
         })
     }
 
@@ -1096,6 +1115,7 @@ impl ExportController {
         while let Ok(message) = running.receiver.try_recv() {
             match message {
                 Message::Started { index, name } => {
+                    running.within = 0.0;
                     if !running.cancel.load(Ordering::Relaxed) {
                         label = Some(format!(
                             "Exporting {} of {}: {name}",
@@ -1103,9 +1123,24 @@ impl ExportController {
                             running.total
                         ));
                     }
+                    running.current = Some((index, name));
+                }
+                Message::Step(step) => {
+                    running.within = within_photo(step);
+                    if let Some((index, name)) = &running.current
+                        && !running.cancel.load(Ordering::Relaxed)
+                    {
+                        label = Some(format!(
+                            "Exporting {} of {}: {name}, {}…",
+                            index + 1,
+                            running.total,
+                            step_name(step)
+                        ));
+                    }
                 }
                 Message::Finished { failure } => {
                     running.finished += 1;
+                    running.within = 0.0;
                     if let Some(failure) = failure {
                         eprintln!("export: {failure}");
                         running.first_failure.get_or_insert(failure);
@@ -1146,6 +1181,51 @@ impl ExportController {
         };
         running.cancel.store(true, Ordering::Relaxed);
         running.thread.take().into_iter().collect()
+    }
+}
+
+/// How far through one photo a step puts the bar. Reading a RAW over a
+/// network share can take as long as developing it, so it gets a share of
+/// its own even though it can't report progress within it.
+fn within_photo(step: RenderStep) -> f32 {
+    match step {
+        RenderStep::Reading => 0.0,
+        RenderStep::Developing(done) => 0.25 + 0.5 * done,
+        RenderStep::Sharpening(done) => 0.75 + 0.1 * done,
+        RenderStep::Encoding => 0.85,
+        RenderStep::Writing => 0.95,
+    }
+}
+
+fn step_name(step: RenderStep) -> &'static str {
+    match step {
+        RenderStep::Reading => "reading",
+        RenderStep::Developing(_) => "developing",
+        RenderStep::Sharpening(_) => "sharpening",
+        RenderStep::Encoding => "encoding",
+        RenderStep::Writing => "writing",
+    }
+}
+
+/// Lets a step through to the UI thread when it starts, or once it has
+/// moved the bar by 2%, so a photo's hundreds of strips don't each wake
+/// the UI. Strip workers report out of order; an earlier one is dropped,
+/// so the bar never moves back.
+#[derive(Default)]
+struct StepThrottle {
+    last: Option<RenderStep>,
+}
+
+impl StepThrottle {
+    fn pass(&mut self, step: RenderStep) -> bool {
+        let pass = self.last.is_none_or(|last| {
+            std::mem::discriminant(&last) != std::mem::discriminant(&step)
+                || within_photo(step) - within_photo(last) >= 0.02
+        });
+        if pass {
+            self.last = Some(step);
+        }
+        pass
     }
 }
 
@@ -1195,7 +1275,7 @@ fn summary_label(summary: &BatchSummary, running: &Running) -> String {
     label
 }
 
-fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> impl Fn() + Send {
+fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> impl Fn() + Send + Sync {
     move || {
         if pending.swap(true, Ordering::AcqRel) {
             return;
@@ -1558,6 +1638,34 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_move_the_bar_forward_and_only_every_two_percent() {
+        let mut throttle = StepThrottle::default();
+        assert!(throttle.pass(RenderStep::Reading));
+        assert!(throttle.pass(RenderStep::Developing(0.0)));
+        assert!(!throttle.pass(RenderStep::Developing(0.02)));
+        assert!(throttle.pass(RenderStep::Developing(0.05)));
+        // A strip that finished earlier but reported late.
+        assert!(!throttle.pass(RenderStep::Developing(0.04)));
+        assert!(throttle.pass(RenderStep::Developing(1.0)));
+        assert!(throttle.pass(RenderStep::Encoding));
+        assert!(throttle.pass(RenderStep::Writing));
+
+        let steps = [
+            RenderStep::Reading,
+            RenderStep::Developing(0.0),
+            RenderStep::Developing(1.0),
+            RenderStep::Sharpening(0.0),
+            RenderStep::Sharpening(1.0),
+            RenderStep::Encoding,
+            RenderStep::Writing,
+        ];
+        for pair in steps.windows(2) {
+            assert!(within_photo(pair[0]) <= within_photo(pair[1]), "{pair:?}");
+        }
+        assert!(within_photo(RenderStep::Writing) < 1.0);
+    }
 
     #[test]
     fn the_note_reports_offline_photos_per_volume() {

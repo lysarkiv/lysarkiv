@@ -16,9 +16,10 @@ use raw_loader::read_jpeg_metadata;
 use render_core::export::{
     DecodedSource, ExportBatch, ExportCulling, ExportJob, ExportOptions, ExportOutcome, ExportSize,
     FilenameTemplate, MetadataMode, NamingFacts, OutputSharpening, OverwritePolicy, Placed,
-    SharpenLevel, TEMP_PREFIX, encode_jpeg, export_jpeg, run_batch, sharpen_rgb8, srgb_icc_profile,
+    SharpenLevel, TEMP_PREFIX, encode_jpeg, export_jpeg, run_batch, run_batch_with_steps,
+    sharpen_rgb8, srgb_icc_profile,
 };
-use render_core::{EditParameters, RenderControl, RenderRequest, Rendered, render};
+use render_core::{EditParameters, RenderControl, RenderRequest, RenderStep, Rendered, render};
 
 const PEF: &str = "pentax-k10d-iso100.pef";
 const EDGE: u32 = 160;
@@ -864,6 +865,41 @@ fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -
         workers: NonZeroUsize::new(2),
         worker_start: None,
     }
+}
+
+#[test]
+fn each_photo_reports_its_steps_in_order() {
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("steps");
+    let mut batch = batch(&source, 1, &folder, OverwritePolicy::Number);
+    batch.options.sharpening = OutputSharpening::screen(SharpenLevel::Standard);
+    let steps = std::sync::Mutex::new(Vec::new());
+    let summary = run_batch_with_steps(&batch, &AtomicBool::new(false), |_| {}, &|step| {
+        steps.lock().expect("steps").push(step);
+    });
+    assert_eq!(summary.written(), 1);
+    let steps = steps.into_inner().expect("steps");
+    let kind = |step: &RenderStep| match step {
+        RenderStep::Reading => 0,
+        RenderStep::Developing(_) => 1,
+        RenderStep::Sharpening(_) => 2,
+        RenderStep::Encoding => 3,
+        RenderStep::Writing => 4,
+    };
+    let kinds: Vec<_> = steps.iter().map(kind).collect();
+    assert!(kinds.is_sorted(), "{steps:?}");
+    let mut seen = kinds.clone();
+    seen.dedup();
+    assert_eq!(seen, [0, 1, 2, 3, 4]);
+    for (wanted, done) in [
+        (1, RenderStep::Developing(1.0)),
+        (2, RenderStep::Sharpening(1.0)),
+    ] {
+        let shares: Vec<_> = steps.iter().filter(|step| kind(step) == wanted).collect();
+        assert!(shares.len() >= 2, "{steps:?}");
+        assert!(shares.contains(&&done), "{steps:?}");
+    }
+    std::fs::remove_dir_all(folder).ok();
 }
 
 #[test]

@@ -24,7 +24,7 @@ use std::sync::Mutex;
 
 use image_domain::gaussian_taps;
 
-use crate::render::{RenderControl, RenderError, run_strips};
+use crate::render::{RenderControl, RenderError, RenderStep, run_strips};
 
 /// How far a sharpened pixel's luma may go past the lightest or darkest of
 /// its 3 × 3 neighbours, in 8-bit levels: enough to crisp an edge, too
@@ -284,7 +284,7 @@ fn sharpen_in_bands(
     let band_rows = band_rows.max(1);
     let bands = height.div_ceil(band_rows);
     let target = Mutex::new(rgb.to_vec());
-    run_strips(bands, control, |band| {
+    run_strips(bands, control, RenderStep::Sharpening, |band| {
         let top = band * band_rows;
         let rows = band_rows.min(height - top);
         let sharpened = kernel.band(rgb, width, height, top, rows);
