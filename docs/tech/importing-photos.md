@@ -90,7 +90,9 @@ are the empty state's recent folders (`LibraryState.open-recent` is now
   kind of the place holding the source (Copy for a card, Add otherwise,
   then the last one used per kind) until the user picks one.
 - **Adding.** `IndexService::import` registers the checked paths, fed in
-  batches of 100, at foreground priority: the source becomes a registered
+  batches of 100, in the foreground (its index workers read at utility
+  QoS, as a scan's do, so the photo open in Develop reads first): the
+  source becomes a registered
   folder (or nests under one) and each photo is logged with the import
   as it is registered, then indexed. The import's scan is recorded as
   cancelled, so it marks nothing missing and claims no coverage. Events:
