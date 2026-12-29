@@ -453,7 +453,8 @@ pub struct ExportController {
     offline: usize,
     wake_pending: Arc<AtomicBool>,
     workers: NonZeroUsize,
-    /// Run below Develop; off only in tests on a loaded machine.
+    /// Develop the photos (on the strip workers) below Develop; off only in
+    /// tests on a loaded machine.
     background: bool,
     /// The library's scan gate, held while a batch runs so background
     /// indexing does not read originals at the same time.
@@ -978,7 +979,6 @@ impl ExportController {
         let (sender, receiver) = mpsc::channel();
         let notify = wake_notifier(self.app.clone(), Arc::clone(&self.wake_pending));
         let thread_cancel = Arc::clone(&cancel);
-        let background = self.background;
         // Background indexing waits while the batch reads originals, often
         // from the same network share. Dropped as the thread ends, however
         // it ends.
@@ -987,12 +987,15 @@ impl ExportController {
             .as_ref()
             .and_then(|scan_gate| scan_gate())
             .map(|gate| gate.hold());
+        // The export thread stays at the default class: it reads the
+        // originals, and a utility thread's reads from a network share wait
+        // behind every default-class reader, such as a scan's six index
+        // workers (a 50 MB RAF's decode took 18 s instead of 1 s). It also
+        // decodes and encodes; the develop, most of the work, runs on the
+        // strip workers below Develop.
         let thread = std::thread::Builder::new()
             .name("export".to_owned())
             .spawn(move || {
-                if background {
-                    lower_priority();
-                }
                 let send = |message| {
                     let _ = sender.send(message);
                     notify();
@@ -1206,9 +1209,9 @@ fn wake_notifier(app: slint::Weak<AppWindow>, pending: Arc<AtomicBool>) -> impl 
 }
 
 /// Runs the calling thread at the utility QoS class, below the interactive
-/// Develop view. New threads do not inherit it, so the export thread and
-/// each of its strip workers call this, as do the Library's thumbnail
-/// renderers (#108).
+/// Develop view. New threads do not inherit it, so each of the export's
+/// strip workers calls this, as do the Library's thumbnail renderers
+/// (#108).
 #[cfg(target_os = "macos")]
 pub(crate) fn lower_priority() {
     // SAFETY: changes only the calling thread's own QoS class; no memory is
