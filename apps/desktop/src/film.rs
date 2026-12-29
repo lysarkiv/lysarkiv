@@ -272,9 +272,11 @@ pub(crate) fn inspect(editor: &Editor, in_develop: bool) -> Value {
     })
 }
 
-/// `look` with the Film exposure that makes it about as bright as the
-/// photo without film (render-core's `film_match`): Camera exposure for a
-/// scan, Print exposure for a print. Called when Film is turned on, a stock
+/// `look` with the Film exposure Settings asks for: for a slide scan,
+/// metered at the film's rated speed (render-core's `film_match`
+/// `metered`) unless Settings asks for the match; otherwise about as bright
+/// as the photo without film (`matched`): Camera exposure for a scan, Print
+/// exposure for a print. Called when Film is turned on, a stock
 /// is chosen or previewed, or the output changes; nothing else matches, so
 /// saved looks, presets and pasted settings keep their exposure. `look`
 /// comes back as it is when the photo or the look cannot be measured.
@@ -291,13 +293,17 @@ pub(crate) fn matched(editor: &Editor, look: FilmLook) -> FilmLook {
     look
 }
 
-/// Whether Settings has the match on ("Match film brightness to the
-/// photo", on by default).
-fn matching_on(editor: &Editor) -> bool {
-    editor.app.upgrade().is_none_or(|app| {
-        app.global::<crate::FilmBrowserState>()
-            .get_match_brightness()
+/// The Film exposure choice in Settings (metering slides by default).
+fn exposure_choice(editor: &Editor) -> browser::FilmExposure {
+    editor.app.upgrade().map_or_else(Default::default, |app| {
+        browser::FilmExposure::parse(&app.global::<crate::FilmBrowserState>().get_exposure())
+            .unwrap_or_default()
     })
+}
+
+/// Whether Settings sets the exposure at all (not "Leave exposure alone").
+fn matching_on(editor: &Editor) -> bool {
+    exposure_choice(editor) != browser::FilmExposure::Off
 }
 
 /// Whether [`matched`] would measure `look`: the match is on, and the look
@@ -411,15 +417,15 @@ mod matching {
     }
 
     /// What tells matches of `look` apart: everything but the exposure the
-    /// match sets.
-    fn key(look: &FilmLook) -> String {
+    /// match sets, and whether slides are metered.
+    fn key(look: &FilmLook, meter: bool) -> String {
         let mut look = look.clone();
         if look.paper.is_some() {
             look.print_exposure_ev = 0.0;
         } else {
             look.exposure_ev = 0.0;
         }
-        format!("{look:?}")
+        format!("{meter} {look:?}")
     }
 
     /// The open photo's decoded source and committed settings, without film.
@@ -460,16 +466,15 @@ mod matching {
                 measured
             }
         };
-        let known = measured.looks.borrow().get(&key(look)).cloned();
+        let meter = super::exposure_choice(editor) == super::browser::FilmExposure::Meter;
+        let key = key(look, meter);
+        let known = measured.looks.borrow().get(&key).cloned();
         let matched = match known {
             Some(matched) => matched,
             None => {
                 MATCHES.with(|count| count.set(count.get() + 1));
-                let matched = measured.frame.matched(look)?;
-                measured
-                    .looks
-                    .borrow_mut()
-                    .insert(key(look), matched.clone());
+                let matched = placed(&measured.frame, look, meter)?;
+                measured.looks.borrow_mut().insert(key, matched.clone());
                 matched
             }
         };
@@ -484,12 +489,27 @@ mod matching {
         }))
     }
 
+    /// `look` metered when `meter` is on and it is a slide scan;
+    /// otherwise, or where a slide cannot be metered, matched
+    /// ([`MatchFrame::matched`]).
+    fn placed(
+        frame: &MatchFrame,
+        look: &FilmLook,
+        meter: bool,
+    ) -> Result<Option<FilmLook>, String> {
+        if meter && let Some(metered) = frame.metered(look)? {
+            return Ok(Some(metered));
+        }
+        frame.matched(look)
+    }
+
     /// `look` as matched before on the open photo at its committed
     /// settings, or else at the exposure last matched there for its route.
     pub(super) fn remembered(editor: &Editor, look: &FilmLook) -> Option<super::AtOnce> {
         let (source, _, text) = photo(editor)?;
         let measured = FRAME.with(|cache| cache.borrow().get(&source, &text))?;
-        if let Some(matched) = measured.looks.borrow().get(&key(look)) {
+        let meter = super::exposure_choice(editor) == super::browser::FilmExposure::Meter;
+        if let Some(matched) = measured.looks.borrow().get(&key(look, meter)) {
             return Some(super::AtOnce::Matched(
                 matched.clone().unwrap_or_else(|| look.clone()),
             ));

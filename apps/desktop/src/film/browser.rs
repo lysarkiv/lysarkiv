@@ -61,6 +61,42 @@ impl FilmSort {
     }
 }
 
+/// How choosing a film, changing its output or turning Film on sets the
+/// film's exposure (Settings > Develop > Film exposure).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FilmExposure {
+    /// A slide's Camera exposure as a light meter set to the film's rated
+    /// speed gives it (render-core's `MatchFrame::metered`); negatives,
+    /// black and white films and prints are matched.
+    #[default]
+    Meter,
+    /// The film about as bright as the photo (`MatchFrame::matched`).
+    Match,
+    /// The exposure stays as it is.
+    Off,
+}
+
+impl FilmExposure {
+    pub(crate) const NAMES: &[&str] = &["meter", "match", "off"];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Meter => "meter",
+            Self::Match => "match",
+            Self::Off => "off",
+        }
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "meter" => Some(Self::Meter),
+            "match" => Some(Self::Match),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
 /// The group a film goes in when the list is sorted by type (#527). It
 /// follows the film alone, not the output (scanned or printed). Cine
 /// stocks have their own group, whatever their colour or polarity.

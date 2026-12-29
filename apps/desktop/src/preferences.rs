@@ -14,7 +14,7 @@ use crate::appearance::{self, Accent, Theme};
 use crate::commands::{CommandSpec, ParamKind, ParamSpec, Registry};
 use crate::develop::histogram;
 use crate::develop::panel_layout::{self, PanelLayout};
-use crate::film::browser::FilmSort;
+use crate::film::browser::{FilmExposure, FilmSort};
 use crate::info_overlay::{self, LINES};
 use crate::library::metadata_browser;
 use crate::{AppWindow, Appearance, Commands, FilmBrowserState, HistogramState, PreferencesState};
@@ -26,7 +26,10 @@ const PANEL_PRESETS_HEIGHT: &str = "develop.panel.presets_height";
 const FILM_HEIGHT: &str = "develop.panel.film_height";
 const FILM_SORT: &str = "develop.film.sort";
 const FILM_FAVOURITES: &str = "develop.film.favourites";
+/// Before the exposure choice: `on` (now [`FilmExposure::Meter`]) or `off`.
+/// Read once to migrate, never written.
 const FILM_MATCH: &str = "develop.film.match";
+const FILM_EXPOSURE: &str = "develop.film.exposure";
 const FILM_DISTINCT: &str = "develop.film.distinct";
 const AUTO_ADD_FOLDERS: &str = "folders.auto_add";
 const METADATA_BROWSER: &str = "library.metadata";
@@ -84,6 +87,7 @@ fn known_key(key: &str) -> bool {
             | FILM_SORT
             | FILM_FAVOURITES
             | FILM_MATCH
+            | FILM_EXPOSURE
             | FILM_DISTINCT
             | AUTO_ADD_FOLDERS
             | METADATA_BROWSER
@@ -120,9 +124,9 @@ struct Preferences {
     film_height: u16,
     film_sort: FilmSort,
     film_favourites: BTreeSet<String>,
-    /// Choosing a film or turning Film on matches its exposure to the
-    /// photo; off, the exposure stays as it is.
-    film_match: bool,
+    /// How choosing a film or turning Film on sets its exposure: metered
+    /// for slides (the default), matched to the photo, or left alone.
+    film_exposure: FilmExposure,
     /// A film that more than one pack has shows from one pack only.
     film_distinct: bool,
     /// Opening an added folder in FOLDERS catalogues its new photos
@@ -151,7 +155,7 @@ impl Default for Preferences {
             film_height: 0,
             film_sort: FilmSort::Pack,
             film_favourites: BTreeSet::new(),
-            film_match: true,
+            film_exposure: FilmExposure::Meter,
             film_distinct: true,
             auto_add_folders: false,
             metadata_browser: metadata_browser::Options::default(),
@@ -190,6 +194,8 @@ impl Preferences {
         };
         let mut panel = (String::new(), String::new());
         let mut presets_height = 0;
+        let mut exposure_set = false;
+        let mut legacy_exposure = None;
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             let Some((key, value)) = line.split_once('=') else {
                 if version > 1 {
@@ -279,12 +285,18 @@ impl Preferences {
                         prefs.preserved.push(line.to_owned());
                     }
                 },
-                (FILM_MATCH, "on") => prefs.film_match = true,
-                (FILM_MATCH, "off") => prefs.film_match = false,
-                (FILM_MATCH, _) => {
-                    prefs.film_match = true;
-                    prefs.preserved.push(line.to_owned());
+                (FILM_EXPOSURE, name) => {
+                    exposure_set = true;
+                    prefs.film_exposure = FilmExposure::parse(name).unwrap_or_default();
+                    if FilmExposure::parse(name).is_none() {
+                        prefs.preserved.push(line.to_owned());
+                    }
                 }
+                // The switch before the choice: on was the match, which
+                // the meter now replaces for slides; off leaves exposure
+                // alone. Only used without the new key.
+                (FILM_MATCH, "off") => legacy_exposure = Some(FilmExposure::Off),
+                (FILM_MATCH, _) => legacy_exposure = Some(FilmExposure::Meter),
                 (FILM_DISTINCT, "on") => prefs.film_distinct = true,
                 (FILM_DISTINCT, "off") => prefs.film_distinct = false,
                 (FILM_DISTINCT, _) => {
@@ -324,6 +336,9 @@ impl Preferences {
         }
         prefs.panel = PanelLayout::parse(&panel.0, &panel.1);
         prefs.panel.set_presets_height(presets_height);
+        if !exposure_set && let Some(exposure) = legacy_exposure {
+            prefs.film_exposure = exposure;
+        }
         Ok(prefs)
     }
 
@@ -413,7 +428,7 @@ impl Preferences {
             ("overlay.size", self.overlay_size.name()),
             (HISTOGRAM_TYPE, self.histogram_type.name()),
             (FILM_SORT, self.film_sort.name()),
-            (FILM_MATCH, if self.film_match { "on" } else { "off" }),
+            (FILM_EXPOSURE, self.film_exposure.name()),
             (FILM_DISTINCT, if self.film_distinct { "on" } else { "off" }),
             (METADATA_BROWSER, metadata_browser.as_str()),
             (
@@ -510,7 +525,7 @@ impl Preferences {
             film.set_sort(self.film_sort.name().into());
         }
         film.set_distinct(self.film_distinct);
-        film.set_match_brightness(self.film_match);
+        film.set_exposure(self.film_exposure.name().into());
         if changed_favourites || changed_sort || changed_distinct {
             film.invoke_refresh();
         }
@@ -845,22 +860,27 @@ fn register_film(app: &AppWindow, registry: &Registry, controller: &Rc<RefCell<C
     let (weak, handler) = (app.as_weak(), Rc::clone(controller));
     registry.register(
         CommandSpec::new(
-            FILM_MATCH,
-            "Match Film Brightness to the Photo",
-            "Whether choosing a film, changing its output or turning Film on sets its exposure \
-             so the film is about as bright as the photo, remembered app-wide; on by default. \
-             Off, the exposure stays as it is.",
+            FILM_EXPOSURE,
+            "Film Exposure",
+            "How choosing a film, changing its output or turning Film on sets its exposure, \
+             remembered app-wide. meter (the default): a slide gets the exposure a light meter \
+             set to the film's rated speed gives, so it comes out darker and richer than the \
+             photo, as real slides do; negatives, black and white films and prints are matched. \
+             match: the film is about as bright as the photo. off: the exposure stays as it is.",
         )
-        .param(ParamSpec::optional(
-            "enabled",
-            ParamKind::Bool,
-            "On or off; toggles when omitted.",
+        .param(ParamSpec::required(
+            "choice",
+            ParamKind::choice(FilmExposure::NAMES),
+            "meter, match or off.",
         )),
         || true,
         move |_, params| {
             if let Some(app) = weak.upgrade() {
-                handler.borrow_mut().change(&app, FILM_MATCH, |prefs| {
-                    prefs.film_match = params.bool("enabled").unwrap_or(!prefs.film_match);
+                handler.borrow_mut().change(&app, FILM_EXPOSURE, |prefs| {
+                    prefs.film_exposure = params
+                        .text("choice")
+                        .and_then(FilmExposure::parse)
+                        .unwrap_or_default();
                 })?;
             }
             Ok(())
@@ -1297,7 +1317,7 @@ pub fn inspect() -> serde_json::Value {
         "larger_text": app.global::<Appearance>().get_larger_text(),
         "launch_import": state.get_launch_import(),
         "auto_add_folders": state.get_auto_add_folders(),
-        "film_match": app.global::<FilmBrowserState>().get_match_brightness(),
+        "film_exposure": app.global::<FilmBrowserState>().get_exposure().as_str(),
         "film_distinct": app.global::<FilmBrowserState>().get_distinct(),
         "previews": previews,
         "info_overlay": {
@@ -1518,24 +1538,36 @@ mod tests {
     }
 
     #[test]
-    fn film_match_is_on_by_default_round_trips_and_keeps_unknown_values() {
-        let dir = workspace("film-match");
+    fn film_exposure_meters_by_default_round_trips_and_migrates_the_match() {
+        let dir = workspace("film-exposure");
         let path = dir.join("preferences");
-        assert!(Preferences::default().film_match);
-        for on in [false, true] {
+        assert_eq!(Preferences::default().film_exposure, FilmExposure::Meter);
+        for exposure in [FilmExposure::Match, FilmExposure::Off, FilmExposure::Meter] {
             let prefs = Preferences {
-                film_match: on,
+                film_exposure: exposure,
                 ..Preferences::default()
             };
             prefs.write(&path).unwrap();
             let text = std::fs::read_to_string(&path).unwrap();
-            let line = format!("{FILM_MATCH}={}\n", if on { "on" } else { "off" });
+            let line = format!("{FILM_EXPOSURE}={}\n", exposure.name());
             assert!(text.contains(&line), "{text}");
+            assert!(!text.contains(FILM_MATCH), "{text}");
             assert_eq!(Preferences::load(&path, None).unwrap(), prefs);
         }
-        let prefs = Preferences::parse("preferences=1\ndevelop.film.match=sometimes\n").unwrap();
-        assert!(prefs.film_match);
-        assert_eq!(prefs.preserved, ["develop.film.match=sometimes"]);
+        // The old switch: on becomes the meter, off leaves exposure alone,
+        // and the new key wins where both are written.
+        let parse = |text: &str| Preferences::parse(text).unwrap();
+        let old_on = parse("preferences=1\ndevelop.film.match=on\n");
+        assert_eq!(old_on.film_exposure, FilmExposure::Meter);
+        assert!(old_on.preserved.is_empty());
+        let old_off = parse("preferences=1\ndevelop.film.match=off\n");
+        assert_eq!(old_off.film_exposure, FilmExposure::Off);
+        let both = parse("preferences=1\ndevelop.film.exposure=match\ndevelop.film.match=off\n");
+        assert_eq!(both.film_exposure, FilmExposure::Match);
+        // An unknown value is kept for a later version, and meters.
+        let prefs = parse("preferences=1\ndevelop.film.exposure=sometimes\n");
+        assert_eq!(prefs.film_exposure, FilmExposure::Meter);
+        assert_eq!(prefs.preserved, ["develop.film.exposure=sometimes"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
