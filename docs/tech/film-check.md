@@ -39,15 +39,39 @@ Fotufilm also render through Fotufilm's own command line (`--paper screen`,
 grain, halation and regional tone off, mid-grey matched with `--ev`), and
 the report gives both saturations and the mean CIEDE2000 between them. A
 difference says the conversion may have lost something, not which engine is
-right, so it is reported rather than failed. Fotufilm renders only when
-built with Halide.
+right, so it is reported rather than failed. Each Fotufilm stock renders
+once, several side by side (about a minute for all of them). Fotufilm
+renders only when built with Halide (`brew install halide`, then
+`rm -rf .build` so Swift sees it, and rebuild).
 
-**What it found first (December 2026).** spektrafilm's own stocks and the
-starter pack pass. Velvia 50 (from Fotufilm) is the least saturated slide
-in the Negs pack and fails the order against every Provia 100F: its dye
-curves and sensitivities mix the colours more than the other Velvias'.
-Pro 160NS, Reala 100 and Superia 200 (also from Fotufilm) print with strong
-crossover. These are the profiles to rebuild first.
+**Experiment: unmixing.** `--unmix-status-a pixel` or `grey` reads each
+slide's curves as Status A densities, as the makers measure them, and turns
+them into dye amounts before the scan, with a mid-grey white balance after.
+`pixel` does it for every colour, as Fotufilm does for slides; `grey` does
+it once along the grey axis, which is all a profile's own curves could
+carry. It is for finding out where colour goes, not a fix.
+
+**What it found first (December 2026).**
+
+- spektrafilm's own stocks and the starter pack pass the rules. Velvia 50
+  (from Fotufilm) is the least saturated slide in the Negs pack and fails
+  the order against every Provia 100F. Pro 160NS, Reala 100 and Superia 200
+  (also from Fotufilm) print with strong crossover.
+- Fotufilm renders the converted slides about 0.2 more saturated than we
+  do, and Velvia 50 0.38 more (1.14 against 0.76), with the data sheets'
+  order (Velvia 50, Provia, Astia). Its couplers add only about 0.05 and its
+  auto levels nothing.
+- The conversions copy Fotufilm's Status A curves as dye amounts. Fotufilm
+  instead unmixes each colour's Status A densities into dye amounts, which
+  takes out the dyes' unwanted absorptions the way a real slide's
+  interlayer effects do. With `pixel`, Velvia 50 goes to 1.10, Kodachrome
+  200 to 1.09 and Agfachrome 200 to 1.06 (Fotufilm 1.16, 1.03, 1.06). With
+  `grey` almost nothing changes, so the curves alone cannot fix it.
+  spektrafilm's own slides already carry dye amounts and should not be
+  unmixed.
+- Every slide's white comes out about 10 L* darker than Fotufilm's (about
+  81 against 92), spektrafilm's own Provia included, so our slide
+  highlights are compressed in the engine, not only in the conversions.
 
 **Adding a rule.** Add it to `order` in `xtask/film-check.json` with a
 source a reader can follow. A rule we cannot source does not belong here:

@@ -19,7 +19,7 @@
 //! through Fotufilm's own engine and compares. That says whether we agree
 //! with the source engine, not which of the two is right.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fs;
 use std::io::Write;
@@ -55,7 +55,17 @@ pub struct Options {
     table: String,
     only: Option<String>,
     fotufilm: Option<PathBuf>,
+    unmix: Option<Unmix>,
     out: PathBuf,
+}
+
+/// An experiment: read a slide's curves as Status A densities and turn
+/// them into dye amounts, per pixel (as Fotufilm does) or once along the
+/// grey axis (what a converted profile's curves could carry).
+#[derive(Clone, Copy, PartialEq)]
+enum Unmix {
+    Pixel,
+    Grey,
 }
 
 impl Options {
@@ -66,6 +76,7 @@ impl Options {
         let mut table = DEFAULT_TABLE.to_owned();
         let mut only = None;
         let mut fotufilm = None;
+        let mut unmix = None;
         let mut out = PathBuf::from("target/film-check/summary.json");
         while let Some(arg) = arguments.next() {
             let mut value = |name: &str| {
@@ -78,6 +89,17 @@ impl Options {
                 "--only" => only = Some(value("--only")?),
                 "--fotufilm" => fotufilm = Some(PathBuf::from(value("--fotufilm")?)),
                 "--out" => out = PathBuf::from(value("--out")?),
+                "--unmix-status-a" => {
+                    unmix = Some(match value("--unmix-status-a")?.as_str() {
+                        "pixel" => Unmix::Pixel,
+                        "grey" => Unmix::Grey,
+                        other => {
+                            return Err(format!(
+                                "--unmix-status-a takes pixel or grey, not `{other}`"
+                            ));
+                        }
+                    })
+                }
                 _ if !arg.starts_with("--") => packs = Some(PathBuf::from(arg)),
                 _ => return Err(format!("unknown film-check argument `{arg}`")),
             }
@@ -88,6 +110,7 @@ impl Options {
             table,
             only,
             fotufilm,
+            unmix,
             out,
         })
     }
@@ -146,7 +169,15 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
             {
                 continue;
             }
-            let result = match measure(pack, film, &packs, &table, &options.table, &chart) {
+            let result = match measure(
+                pack,
+                film,
+                &packs,
+                &table,
+                &options.table,
+                &chart,
+                options.unmix,
+            ) {
                 Ok(result) => result,
                 Err(error) => {
                     println!("{:<28} {:<36} skipped: {error}", pack.name, film.info.stock);
@@ -240,16 +271,23 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
         fs::create_dir_all(&scratch)?;
         let input = scratch.join("chart.png");
         write_chart(&input, &chart)?;
+        let wanted = |m: &Measured| {
+            (m.route == "scan")
+                .then(|| rules["fotufilm"][m.stock.as_str()].as_str())
+                .flatten()
+        };
+        let mut ids: Vec<&str> = measured.iter().filter_map(wanted).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let rendered = fotufilm_all(bin, &ids, &input, &scratch, &chart);
         for m in &measured {
-            let Some(id) = rules["fotufilm"][m.stock.as_str()].as_str() else {
+            let Some(id) = wanted(m) else {
                 continue;
             };
-            if m.route != "scan" {
-                continue;
-            }
-            match fotufilm_lab(bin, id, &input, &scratch, &chart) {
+            match &rendered[id] {
                 Ok((ev, lab)) => {
-                    let theirs = saturation(&chart, &lab);
+                    let ev = *ev;
+                    let theirs = saturation(&chart, lab);
                     let ours = m.saturation.unwrap_or(f64::NAN);
                     let de = lab
                         .iter()
@@ -271,6 +309,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
                         "fotufilm": theirs,
                         "fotufilm_exposure_ev": ev,
                         "mean_delta_e00": de,
+                        "lab": lab,
                         "within_limit": close,
                     }));
                 }
@@ -293,6 +332,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
                 "grey_crossover": m.grey_crossover,
                 "saturation": m.saturation,
                 "greys_ab": GREYS.map(|i| [m.lab[i][1], m.lab[i][2]]).collect::<Vec<_>>(),
+                "lab": m.lab,
             })
         })
         .collect();
@@ -452,8 +492,10 @@ fn measure(
     table: &SpectralTable,
     table_name: &str,
     chart: &[(String, [f64; 3])],
+    unmix: Option<Unmix>,
 ) -> Result<Measured, Box<dyn Error>> {
     let print = film.info.polarity == Polarity::Negative;
+    let unmix = unmix.filter(|_| !print && film.info.channel_model == ChannelModel::Colour);
     let (output, route) = if print {
         let (paper_pack, paper) =
             usual_paper(film, pack, packs).ok_or("its usual paper is not installed")?;
@@ -502,15 +544,35 @@ fn measure(
             let mut look = look.clone();
             set(&mut look, ev);
             let plan = look.plan(table, &filters).map_err(|e| e.to_string())?;
-            Ok(luminance(render(&plan, chart[MID_GREY].1)))
+            let unmixer = unmix.map(|mode| Unmixer::new(&plan, mode));
+            Ok(luminance(render(
+                &plan,
+                chart[MID_GREY].1,
+                unmixer.as_ref(),
+            )))
         },
         target,
     )?;
     set(&mut look, ev);
     let plan = look.plan(table, &filters)?;
+    let unmixer = unmix.map(|mode| Unmixer::new(&plan, mode));
+    let unmixer = unmixer.as_ref();
+    // With unmixing, white-balance on mid-grey as Fotufilm does for slides,
+    // keeping its brightness.
+    let gains = match unmixer {
+        Some(_) => {
+            let grey = render(&plan, chart[MID_GREY].1, unmixer);
+            let y = luminance(grey);
+            grey.map(|v| y / v.max(1e-9))
+        }
+        None => [1.0; 3],
+    };
     let lab: Vec<[f64; 3]> = chart
         .iter()
-        .map(|(_, rgb)| lab_of_linear(render(&plan, *rgb)))
+        .map(|(_, rgb)| {
+            let out = render(&plan, *rgb, unmixer);
+            lab_of_linear(std::array::from_fn(|c| out[c] * gains[c]))
+        })
         .collect();
     let colour = film.info.channel_model == ChannelModel::Colour;
     Ok(Measured {
@@ -535,9 +597,10 @@ fn bisect(
     target: f64,
 ) -> Result<f64, Box<dyn Error>> {
     let (mut lo, mut hi) = (-6.0, 6.0);
-    let rises = brightness(hi)? > brightness(lo)?;
+    let (at_lo, at_hi) = (brightness(lo)?, brightness(hi)?);
+    let rises = at_hi > at_lo;
     let below = |b: f64| (b < target) == rises;
-    if below(brightness(hi)?) || !below(brightness(lo)?) {
+    if below(at_hi) || !below(at_lo) {
         return Err("mid-grey cannot be matched within ±6 stops".into());
     }
     while hi - lo > 0.005 {
@@ -551,9 +614,188 @@ fn bisect(
     Ok((lo + hi) / 2.0)
 }
 
-/// One sRGB-encoded patch through the plan, to linear sRGB.
-fn render(plan: &Plan, encoded: [f64; 3]) -> [f64; 3] {
-    plan.pixel(decode_rgb(encoded)).map(decode)
+/// One sRGB-encoded patch through the plan, to linear sRGB. With `unmix`,
+/// the developed slide's curve values are read as Status A densities and
+/// turned into dye amounts before the scan, as Fotufilm does for slides.
+fn render(plan: &Plan, encoded: [f64; 3], unmix: Option<&Unmixer>) -> [f64; 3] {
+    let Some(unmix) = unmix else {
+        return plan.pixel(decode_rgb(encoded)).map(decode);
+    };
+    let log_raw = plan.log_raw(plan.expose.expose(decode_rgb(encoded)));
+    let (d, correction) = plan.develop_start(log_raw);
+    let film = plan.develop_finish(log_raw, d, correction);
+    plan.encode(plan.print_and_scan(unmix.apply(film)))
+        .map(decode)
+}
+
+/// Status A densities to dye amounts for one plan's slide film.
+struct Unmixer {
+    dyes: Vec<f64>,
+    /// For the grey mode: per channel, (density, amount) along the grey
+    /// axis, by rising density.
+    grey: Option<[Vec<(f64, f64)>; 3]>,
+}
+
+impl Unmixer {
+    fn new(plan: &Plan, mode: Unmix) -> Self {
+        let dyes: Vec<f64> = plan
+            .scan
+            .channel_density
+            .iter()
+            .map(|v| if v.is_finite() { *v } else { 0.0 })
+            .collect();
+        let grey = (mode == Unmix::Grey).then(|| {
+            let samples: Vec<([f64; 3], [f64; 3])> = (0..=900)
+                .map(|i| {
+                    let le = -4.0 + i as f64 * 0.01;
+                    let d: [f64; 3] = std::array::from_fn(|c| plan.film_curves[c].eval(le));
+                    (d, status_a_unmix(&dyes, d))
+                })
+                .collect();
+            std::array::from_fn(|c| {
+                let mut pairs: Vec<(f64, f64)> =
+                    samples.iter().map(|(d, a)| (d[c], a[c])).collect();
+                pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+                pairs.dedup_by(|x, y| (x.0 - y.0).abs() < 1e-9);
+                pairs
+            })
+        });
+        Self { dyes, grey }
+    }
+
+    fn apply(&self, film: [f64; 3]) -> [f64; 3] {
+        let Some(grey) = &self.grey else {
+            return status_a_unmix(&self.dyes, film);
+        };
+        std::array::from_fn(|c| {
+            let pairs = &grey[c];
+            let d = film[c];
+            let i = pairs.partition_point(|p| p.0 < d).clamp(1, pairs.len() - 1);
+            let (lo, hi) = (pairs[i - 1], pairs[i]);
+            let t = ((d - lo.0) / (hi.0 - lo.0)).clamp(0.0, 1.0);
+            lo.1 + t * (hi.1 - lo.1)
+        })
+    }
+}
+
+/// Status A responsivities (ISO 5-3) on the 380-780 nm, 5 nm grid, each
+/// band normalised to sum to one. Log products at 10 nm, as Fotufilm uses.
+fn status_a_bands() -> [[f64; 81]; 3] {
+    const TABLE: [&[(f64, f64)]; 3] = [
+        &[
+            (600.0, 2.568),
+            (610.0, 4.638),
+            (620.0, 5.000),
+            (630.0, 4.871),
+            (640.0, 4.604),
+            (650.0, 4.286),
+            (660.0, 3.900),
+            (670.0, 3.551),
+            (680.0, 3.165),
+            (690.0, 2.776),
+            (700.0, 2.383),
+            (710.0, 1.970),
+            (720.0, 1.551),
+            (730.0, 1.141),
+            (740.0, 0.741),
+            (750.0, 0.341),
+        ],
+        &[
+            (500.0, 1.650),
+            (510.0, 3.822),
+            (520.0, 4.782),
+            (530.0, 5.000),
+            (540.0, 4.906),
+            (550.0, 4.644),
+            (560.0, 4.221),
+            (570.0, 3.609),
+            (580.0, 2.766),
+            (590.0, 1.579),
+        ],
+        &[
+            (420.0, 3.602),
+            (430.0, 4.819),
+            (440.0, 5.000),
+            (450.0, 4.912),
+            (460.0, 4.620),
+            (470.0, 4.040),
+            (480.0, 2.989),
+            (490.0, 1.566),
+            (500.0, 0.165),
+        ],
+    ];
+    TABLE.map(|band| {
+        let mut out = [0.0; 81];
+        for (i, v) in out.iter_mut().enumerate() {
+            let nm = 380.0 + 5.0 * i as f64;
+            *v = band
+                .windows(2)
+                .find(|w| nm >= w[0].0 && nm <= w[1].0)
+                .map_or(0.0, |w| {
+                    let t = (nm - w[0].0) / (w[1].0 - w[0].0);
+                    let (a, b) = (10f64.powf(w[0].1 - 5.0), 10f64.powf(w[1].1 - 5.0));
+                    a + t * (b - a)
+                });
+        }
+        let sum: f64 = out.iter().sum();
+        out.map(|v| v / sum)
+    })
+}
+
+/// The dye amounts whose Status A densities are `target`, by Newton steps
+/// kept at zero or more. `dyes` is channel-major, three by 81.
+fn status_a_unmix(dyes: &[f64], target: [f64; 3]) -> [f64; 3] {
+    let bands = status_a_bands();
+    let dye = |k: usize, i: usize| dyes[k * 81 + i];
+    let mut a = target.map(|v| v.max(0.0));
+    for _ in 0..24 {
+        let mut density = [0.0; 3];
+        let mut jacobian = [[0.0; 3]; 3];
+        for (c, band) in bands.iter().enumerate() {
+            let (mut energy, mut moment) = (0.0, [0.0; 3]);
+            for (i, b) in band.iter().enumerate() {
+                let d: f64 = (0..3).map(|k| a[k] * dye(k, i)).sum();
+                let w = b * 10f64.powf(-d);
+                energy += w;
+                for (k, m) in moment.iter_mut().enumerate() {
+                    *m += dye(k, i) * w;
+                }
+            }
+            let energy = energy.max(1e-20);
+            density[c] = -energy.log10();
+            jacobian[c] = moment.map(|m| m / energy);
+        }
+        let residual: [f64; 3] = std::array::from_fn(|c| density[c] - target[c]);
+        if residual.iter().all(|r| r.abs() < 1e-7) {
+            break;
+        }
+        let Some(step) = solve3(jacobian, residual) else {
+            break;
+        };
+        for (v, s) in a.iter_mut().zip(step) {
+            *v = (*v - s).max(0.0);
+        }
+    }
+    a
+}
+
+fn solve3(m: [[f64; 3]; 3], b: [f64; 3]) -> Option<[f64; 3]> {
+    let det = |m: [[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det(m);
+    if d.abs() < 1e-12 {
+        return None;
+    }
+    Some(std::array::from_fn(|k| {
+        let mut mk = m;
+        for r in 0..3 {
+            mk[r][k] = b[r];
+        }
+        det(mk) / d
+    }))
 }
 
 /// Total chroma out over total chroma in, over the colour patches.
@@ -668,6 +910,36 @@ fn read_chart(path: &Path) -> Result<Vec<[f64; 3]>, Box<dyn Error>> {
         .values()
         .map(|(sum, n)| lab_of_linear(sum.map(|v| v / n)))
         .collect())
+}
+
+/// Renders each Fotufilm stock once, a few at a time. Each Fotufilm run is
+/// mostly start-up, so running several side by side saves most of the time.
+fn fotufilm_all<'a>(
+    bin: &Path,
+    ids: &[&'a str],
+    input: &Path,
+    scratch: &Path,
+    chart: &[(String, [f64; 3])],
+) -> HashMap<&'a str, Result<(f64, Labs), String>> {
+    let workers = std::thread::available_parallelism()
+        .map_or(2, |n| n.get() / 2)
+        .clamp(1, ids.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&id) = ids.get(i) else { break };
+                    let result =
+                        fotufilm_lab(bin, id, input, scratch, chart).map_err(|e| e.to_string());
+                    results.lock().unwrap().insert(id, result);
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap()
 }
 
 /// Renders the chart through Fotufilm's slide route (`--paper screen`)
