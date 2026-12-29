@@ -44,7 +44,9 @@ difference says the conversion may have lost something, not which engine is
 right, so it is reported rather than failed. Each Fotufilm stock renders
 once, several side by side (about a minute for all of them). Fotufilm
 renders only when built with Halide (`brew install halide`, then
-`rm -rf .build` so Swift sees it, and rebuild).
+`rm -rf .build` so Swift sees it, and rebuild). Fotufilm writes Display P3,
+and the check reads it as such. (Until 28 December 2026 it read it as
+sRGB, which understated Fotufilm's colour; see below.)
 
 **Experiment: unmixing.** `--unmix-status-a pixel` or `grey` reads each
 slide's curves as Status A densities, as the makers measure them, and turns
@@ -92,6 +94,12 @@ render back exactly.
   slide is more saturated (Velvia 50 0.91, Provia 1.05), but Astia 100F
   (1.08) now passes Provia, against its data sheet. Velvia 50 still fails
   the order: the gain fixes the tone, not the conversion's colour.
+
+- Correction: those Fotufilm figures read its Display P3 output as sRGB.
+  Read as P3, Fotufilm is more saturated across the board (Velvia 50 1.35,
+  Provia 1.17, Astia 1.09, Ektachrome 1.37, Kodachrome 64 1.31), about 6
+  ΔE00 from ours on average. The order and the conclusions about where
+  Velvia loses colour still hold; the size of the gap grew.
 
 **Adding a rule.** Add it to `order` in `xtask/film-check.json` with a
 source a reader can follow. A rule we cannot source does not belong here:

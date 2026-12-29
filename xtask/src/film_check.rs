@@ -1166,7 +1166,9 @@ fn patch_at(x: usize, y: usize) -> Option<usize> {
 
 /// Each patch's mean colour (the middle half of the patch) in a rendered
 /// chart, as CIELAB.
-fn read_chart(path: &Path) -> Result<Vec<[f64; 3]>, Box<dyn Error>> {
+/// The chart's patches as CIELAB. Fotufilm writes Display P3 (with the
+/// sRGB curve), so `display_p3` reads its primaries rather than sRGB's.
+fn read_chart(path: &Path, display_p3: bool) -> Result<Vec<[f64; 3]>, Box<dyn Error>> {
     let mut decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(path)?));
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info()?;
@@ -1200,8 +1202,20 @@ fn read_chart(path: &Path) -> Result<Vec<[f64; 3]>, Box<dyn Error>> {
     }
     Ok(sums
         .values()
-        .map(|(sum, n)| lab_of_linear(sum.map(|v| v / n)))
+        .map(|(sum, n)| {
+            let rgb = sum.map(|v| v / n);
+            lab_of_linear(if display_p3 { p3_to_srgb(rgb) } else { rgb })
+        })
         .collect())
+}
+
+/// Linear Display P3 to linear sRGB (both D65).
+fn p3_to_srgb([r, g, b]: [f64; 3]) -> [f64; 3] {
+    [
+        1.224_940_2 * r - 0.224_940_2 * g,
+        -0.042_056_9 * r + 1.042_056_9 * g,
+        -0.019_637_6 * r - 0.078_636_1 * g + 1.098_273_7 * b,
+    ]
 }
 
 /// Renders each Fotufilm stock once, a few at a time. Each Fotufilm run is
@@ -1272,7 +1286,7 @@ fn fotufilm_lab(
         if !status.status.success() {
             return Err(String::from_utf8_lossy(&status.stderr).trim().to_owned());
         }
-        read_chart(&output).map_err(|e| e.to_string())
+        read_chart(&output, true).map_err(|e| e.to_string())
     };
     let target_l = lab_of_linear(decode_rgb(chart[MID_GREY].1))[0];
     // CIELAB L* rises with luminance, so matching it matches mid-grey.
@@ -1301,12 +1315,20 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("film-check-chart-{}.png", std::process::id()));
         write_chart(&path, &chart).unwrap();
-        let lab = read_chart(&path).unwrap();
+        let lab = read_chart(&path, false).unwrap();
         let _ = fs::remove_file(&path);
         assert_eq!(lab.len(), chart.len());
         for (read, (_, rgb)) in lab.iter().zip(&chart) {
             assert!(ciede2000(*read, lab_of_linear(decode_rgb(*rgb))) < 0.01);
         }
+    }
+
+    #[test]
+    fn display_p3_red_reads_as_its_own_colour() {
+        // Display P3 red has luminance Y = 0.2290 (L* 54.99); read as sRGB
+        // red it would be Y = 0.2126.
+        let lab = lab_of_linear(p3_to_srgb([1.0, 0.0, 0.0]));
+        assert!((lab[0] - 54.99).abs() < 0.05, "{lab:?}");
     }
 
     #[test]
