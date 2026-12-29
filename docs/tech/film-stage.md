@@ -30,6 +30,42 @@ about 1 to 4 L* of Fotufilm's slide view (see
 [Film check](film-check.md)). Negatives and prints, and looks saved before
 the setting existed, are unchanged.
 
+**Slides are placed as metered.** Settings › Develop › Film exposure
+(preference `develop.film.exposure`: `meter`, the default, `match` or
+`off`) decides the exposure the app sets when a film is chosen, its output
+changes or Film is turned on (`apps/desktop/src/film.rs`, `matched`).
+`match` is the brightness match above, `MatchFrame::matched`: the film's
+centre-weighted median about as bright as the photo's. `meter` places a
+slide scan as a careful photographer with a light meter would,
+`MatchFrame::metered` in `crates/render-core/src/film_match.rs`:
+
+- The film's speed points come from ISO 2240 (reversal films): on its
+  neutral green Status A curve (`film_model::Plan::neutral_status_a`),
+  `H_x` where the density is `D_min + 0.2` and `H_s` where it is
+  `D_min + 2.0`; the speed point `H_m` is their geometric mean, and the
+  speed is `10 / H_m` (`SlideSpeed`).
+- A reflected-light meter (ISO 2720, K 12.5, lens factor q 0.65) set to
+  that speed puts the scene's average at `q K / S = 0.8125 H_m`, 0.09
+  below `log H_m`.
+- The scene's average is the centre-weighted mean of the film's linear
+  input luminance (an averaging meter that favours the centre), with the
+  same weights as the match.
+
+It reads the film's input, not the photo's rendering, so the slide view
+gain does not move it. Prints, negatives, black and
+white films and black photos have no slide speed: `metered` returns `None`
+and they are matched. On the sunny park test photo, Velvia 50 comes out
+0.84 EV below the match and Kodachrome 64 0.91 EV below, which agrees with
+real rolls; a snowy scene comes out about 1.1 EV below, as it would on film.
+Some ISO 2240 details (the 0.2 and 2.0 densities above `D_min` and the
+constant 10) are written from memory of the standard rather than checked
+against its text. The model's exposure has no lux-seconds, so only the
+placement relative to the speed points is used, never a speed in ISO.
+
+The old switch, `develop.film.match`, is read once: `on` becomes `meter`
+and `off` becomes `off`, and only the new key is written. The setting acts
+only when a film is chosen, so saved edits keep their exposure.
+
 **How it is built.**
 
 - `render_core::film_stage::FilmAdapter` is the film stage. It implements
