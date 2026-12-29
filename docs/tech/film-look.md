@@ -30,6 +30,10 @@ settings schema 29) holds one film look, or nothing:
   the stock's own, default 100), `diffusion` (0…100, default 0),
   `grain_size` (25…400 %, default 100) and `development_time` (the
   profile's own units, left out for the stock's default).
+- `slide_view_gain`: `true` when a scanned slide is brightened as a slide
+  scanner does ([Film stage](film-stage.md)). New looks write it on;
+  a look without it (saved before it existed, or turned off) renders as
+  spektrafilm does. Negatives and prints ignore it.
 
 Diffusion works like a Black Pro-Mist filter in front of the lens. It
 softens detail and spreads light from bright areas before the film's

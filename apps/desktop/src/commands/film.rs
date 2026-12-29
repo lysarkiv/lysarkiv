@@ -243,6 +243,11 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         },
     )
     .param(ParamSpec::optional(
+        "slide_view_gain",
+        ParamKind::Bool,
+        "Brightens a scanned slide as a slide scanner does, so its highlights keep their colour.",
+    ))
+    .param(ParamSpec::optional(
         "live",
         ParamKind::Bool,
         "Shows the values on the photo without an undo step, as while dragging a slider. The next call without it records the step.",
@@ -259,6 +264,10 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
                     }
                     *(control.value)(&mut look) = value as f32;
                 }
+            }
+            if let Some(on) = params.bool("slide_view_gain") {
+                look.slide_view_gain = on;
+                look = film::matched(editor, look);
             }
             if params.bool("live").unwrap_or(false) {
                 let look = look.sanitized().map_err(|error| error.to_string())?;

@@ -122,12 +122,27 @@ impl Default for Enlarger {
 pub struct Scanner {
     /// `(sigma px, amount)`.
     pub unsharp_mask: (f64, f64),
+    /// A gain on the scanned light, 1 (spektrafilm's) by default. A slide
+    /// viewed at 1 shows clear film just below white, so reaching mid-grey
+    /// needs extra camera exposure that pushes highlights onto the flat end
+    /// of the curve. A scanner brightens the slide instead
+    /// ([`Self::SLIDE_VIEW_GAIN`]); spektrafilm has no equivalent.
+    pub view_gain: f64,
+}
+
+impl Scanner {
+    /// The gain a slide scanner's levels give, about 0.6 stop. With
+    /// mid-grey matched, it brings Provia 100F's and Velvia 50's grey ramps
+    /// within about 1 to 3 L* of Fotufilm's, whose slide view lifts the
+    /// film's mid-scale to 18% (`reversalBalance`).
+    pub const SLIDE_VIEW_GAIN: f64 = 1.5;
 }
 
 impl Default for Scanner {
     fn default() -> Self {
         Scanner {
             unsharp_mask: (0.7, 0.7),
+            view_gain: 1.0,
         }
     }
 }

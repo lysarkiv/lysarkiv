@@ -4353,12 +4353,13 @@ mod tests {
         assert_eq!(
             encoded,
             format!(
-                r#"{{"schema_version":29,"process_version":1,"adjustments":{{"light":{{"exposure_ev":0.0}},"film":{{"model":{{"spektrafilm":"28bf883","version":"0.1.0"}},"stock":{{"sha256":"{a}","name":"Kodak Portra 400"}},"paper":{{"sha256":"{b}","name":"Kodak Portra Endura"}},"table":{{"sha256":"{c}","name":"Arctic 2026"}},"presets":{{"sha256":"{d}","name":"Negs stocks presets"}},"neutral_filters":[0.0,62.5,51.0],"exposure_ev":0.5,"filtration_m":-4.0,"grain_amount":60.0,"development_time":6.5}}}}}}"#
+                r#"{{"schema_version":29,"process_version":1,"adjustments":{{"light":{{"exposure_ev":0.0}},"film":{{"model":{{"spektrafilm":"28bf883","version":"0.1.0"}},"stock":{{"sha256":"{a}","name":"Kodak Portra 400"}},"paper":{{"sha256":"{b}","name":"Kodak Portra Endura"}},"table":{{"sha256":"{c}","name":"Arctic 2026"}},"presets":{{"sha256":"{d}","name":"Negs stocks presets"}},"neutral_filters":[0.0,62.5,51.0],"exposure_ev":0.5,"filtration_m":-4.0,"grain_amount":60.0,"development_time":6.5,"slide_view_gain":true}}}}}}"#
             )
         );
         assert_eq!(DevelopSettings::decode(&encoded).expect("decode"), settings);
 
-        // At the stock's own settings, only the references are written.
+        // At the stock's own settings, only the references and the slide
+        // view gain (on for new looks) are written.
         let plain = crate::FilmLook::new(
             crate::FilmData::new(&a, "Fuji Provia 100F"),
             None,
@@ -4366,8 +4367,14 @@ mod tests {
         );
         settings.adjustments.film = Some(plain);
         assert!(settings.encode().contains(&format!(
-            r#""film":{{"model":{{"spektrafilm":"28bf883","version":"0.1.0"}},"stock":{{"sha256":"{a}","name":"Fuji Provia 100F"}},"table":{{"sha256":"{c}","name":"Arctic 2026"}}}}"#
+            r#""film":{{"model":{{"spektrafilm":"28bf883","version":"0.1.0"}},"stock":{{"sha256":"{a}","name":"Fuji Provia 100F"}},"table":{{"sha256":"{c}","name":"Arctic 2026"}},"slide_view_gain":true}}"#
         )));
+
+        // A look saved before the slide view gain existed loads with it
+        // off, so it renders as it did.
+        let old = encoded.replace(r#","slide_view_gain":true"#, "");
+        let decoded = DevelopSettings::decode(&old).expect("decode");
+        assert!(!decoded.adjustments.film.expect("film").slide_view_gain);
 
         // No film look is not written, so earlier documents keep their
         // shape and their render keys.

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use develop_settings::film::{FilmData, FilmLook, FilmStatus};
-use film_model::data::profile::{ChannelModel, ProfileInfo};
+use film_model::data::profile::{ChannelModel, Polarity, ProfileInfo};
 use serde::Serialize;
 
 use super::pack::{self, Entry, Files, Kind, Manifest, Pack, Source, Sources};
@@ -473,6 +473,14 @@ impl FilmStore {
             self.set_paper(&mut look, Some(&paper))?;
         }
         Ok(look)
+    }
+
+    /// Whether `look` is a slide scanned, where the slide view gain applies.
+    pub(crate) fn scans_slide(&self, look: &FilmLook) -> bool {
+        look.paper.is_none()
+            && self.find(Choice::Stock, &look.stock.sha256).is_ok_and(
+                |entry| matches!(&entry.kind, Kind::Profile(info) if info.polarity == Polarity::Positive),
+            )
     }
 
     pub(super) fn papers(&self, stock: &FilmData) -> Vec<FilmData> {

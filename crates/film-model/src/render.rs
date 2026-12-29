@@ -514,6 +514,25 @@ mod tests {
         img
     }
 
+    /// The scanner's view gain scales the scanned light and nothing else,
+    /// and a gain that is not above zero is refused.
+    #[test]
+    fn the_view_gain_scales_the_scan() {
+        let mut look = look().without_spatial_effects().without_grain();
+        look.encoding = crate::Encoding::Linear;
+        look.output_gamut = None;
+        let pixel = [0.2, 0.15, 0.1];
+        let plain = plan(&look).pixel(pixel);
+        look.scanner.view_gain = 1.5;
+        let brighter = plan(&look).pixel(pixel);
+        for (a, b) in plain.iter().zip(brighter) {
+            assert!((b - 1.5 * a).abs() < 1e-12 * a.abs().max(1.0), "{a} {b}");
+        }
+        look.scanner.view_gain = 0.0;
+        let table = SpectralTable::load(&flat_npy(), DESCRIPTOR.as_bytes()).unwrap();
+        assert!(look.plan(&table, &EnlargerFilters::default()).is_err());
+    }
+
     /// Bands and regions give the whole frame's pixels, to the recursive
     /// blurs' cut-off tails (about 1e-5). Grain draws have soft steps, so
     /// such a tiny difference stays tiny with grain too.

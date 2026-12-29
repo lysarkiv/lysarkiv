@@ -3,7 +3,7 @@ import { DevelopSlider, SliderValue } from "develop-slider.slint";
 import { Dropdown } from "dropdown.slint";
 import { Commands } from "commands.slint";
 import { Metrics, Palette } from "theme.slint";
-import { OptionNote } from "toggles.slint";
+import { Checkbox, OptionNote } from "toggles.slint";
 import { FilmBrowser } from "film-browser.slint";
 
 export struct FilmPackRow {
@@ -33,6 +33,8 @@ export global FilmState {
     in property <bool> has-stocks;
     in property <bool> has-tables;
     in property <bool> can-choose-paper;
+    in property <bool> scans-slide;
+    in property <bool> slide-view-gain;
     in property <string> stock-name;
     in property <string> route;
     in property <bool> missing;
@@ -161,6 +163,18 @@ export component FilmControls inherits VerticalLayout {
             enabled: root.enabled && FilmState.enabled && row.adjustable;
         }
         OptionNote { text: "Diffusion softens detail and adds a glow around bright areas."; }
+        if FilmState.scans-slide: Checkbox {
+            text: "Brighten like a slide scanner";
+            accessible-id: "develop.film.slide_view_gain";
+            enabled: root.enabled && FilmState.enabled;
+            checked: FilmState.slide-view-gain;
+            toggled(on) => {
+                Commands.run("develop.film.set", "{\"slide_view_gain\":" + (on ? "true" : "false") + "}");
+            }
+        }
+        if FilmState.scans-slide: OptionNote {
+            text: "Shows the slide about half a stop brighter, as a scanner does, so skies and highlights keep their colour.";
+        }
         if FilmState.status != "": Text {
             text: FilmState.status;
             color: Palette.muted;

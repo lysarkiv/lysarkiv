@@ -30,6 +30,7 @@ use film_model::data::filter::{FilterCurve, Scale};
 use film_model::data::presets::{CouplerPresets, NeutralFilters};
 use film_model::data::profile::{ChannelModel, Polarity, Profile, Stage};
 use film_model::data::table::SpectralTable;
+use film_model::look::Scanner;
 use film_model::{ColourSpace, EnlargerFilters, Look, Output, Plan, StockData};
 use lightroom_import::delta_e::ciede2000;
 use serde_json::{Value, json};
@@ -56,6 +57,7 @@ pub struct Options {
     only: Option<String>,
     fotufilm: Option<PathBuf>,
     unmix: Option<Unmix>,
+    slide_gain: bool,
     out: PathBuf,
 }
 
@@ -77,6 +79,7 @@ impl Options {
         let mut only = None;
         let mut fotufilm = None;
         let mut unmix = None;
+        let mut slide_gain = true;
         let mut out = PathBuf::from("target/film-check/summary.json");
         while let Some(arg) = arguments.next() {
             let mut value = |name: &str| {
@@ -89,6 +92,7 @@ impl Options {
                 "--only" => only = Some(value("--only")?),
                 "--fotufilm" => fotufilm = Some(PathBuf::from(value("--fotufilm")?)),
                 "--out" => out = PathBuf::from(value("--out")?),
+                "--no-slide-gain" => slide_gain = false,
                 "--unmix-status-a" => {
                     unmix = Some(match value("--unmix-status-a")?.as_str() {
                         "pixel" => Unmix::Pixel,
@@ -111,6 +115,7 @@ impl Options {
             only,
             fotufilm,
             unmix,
+            slide_gain,
             out,
         })
     }
@@ -169,15 +174,7 @@ pub fn run(options: Options) -> Result<(), Box<dyn Error>> {
             {
                 continue;
             }
-            let result = match measure(
-                pack,
-                film,
-                &packs,
-                &table,
-                &options.table,
-                &chart,
-                options.unmix,
-            ) {
+            let result = match measure(pack, film, &packs, &table, &chart, &options) {
                 Ok(result) => result,
                 Err(error) => {
                     println!("{:<28} {:<36} skipped: {error}", pack.name, film.info.stock);
@@ -490,12 +487,13 @@ fn measure(
     film: &Profile,
     packs: &[Pack],
     table: &SpectralTable,
-    table_name: &str,
     chart: &[(String, [f64; 3])],
-    unmix: Option<Unmix>,
+    options: &Options,
 ) -> Result<Measured, Box<dyn Error>> {
     let print = film.info.polarity == Polarity::Negative;
-    let unmix = unmix.filter(|_| !print && film.info.channel_model == ChannelModel::Colour);
+    let unmix = options
+        .unmix
+        .filter(|_| !print && film.info.channel_model == ChannelModel::Colour);
     let (output, route) = if print {
         let (paper_pack, paper) =
             usual_paper(film, pack, packs).ok_or("its usual paper is not installed")?;
@@ -520,11 +518,14 @@ fn measure(
         .without_spatial_effects()
         .without_grain();
     look.input_space = ColourSpace::Srgb;
+    if options.slide_gain && !print {
+        look.scanner.view_gain = Scanner::SLIDE_VIEW_GAIN;
+    }
     look.enlarger.illuminant = pack.illuminant.clone();
     look.apply_neutral_filters(pack.data.neutral_filters.as_ref());
     if print
         && film.info.channel_model == ChannelModel::Colour
-        && pack.neutral_solved_for.as_deref() != Some(table_name)
+        && pack.neutral_solved_for.as_deref() != Some(options.table.as_str())
     {
         let shifts = look.solve_neutral_filter_shifts(table, &filters)?;
         look.enlarger.neutral_filters[1] += shifts.m_filter_shift;

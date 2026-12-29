@@ -18,7 +18,9 @@ releases), as for `look-drift`'s `FILM_PACKS`.
 through `film-model` at the Film panel's defaults (sRGB scene-linear in,
 the stock's own couplers, the pack's neutral print filters, re-solved when
 they were solved for another table), without grain or spatial effects. A
-slide is scanned, a negative printed on its usual paper. Mid-grey is matched
+slide is scanned with the slide view gain new looks have
+(`--no-slide-gain` for spektrafilm's plain view), a negative printed on
+its usual paper. Mid-grey is matched
 to the chart's: Camera exposure for a slide, Print exposure for a print, as
 the Film panel's brightness match does. The table is Arctic 2026 unless
 `--table` names another.
@@ -69,9 +71,13 @@ carry. It is for finding out where colour goes, not a fix.
   `grey` almost nothing changes, so the curves alone cannot fix it.
   spektrafilm's own slides already carry dye amounts and should not be
   unmixed.
-- Every slide's white comes out about 10 L* darker than Fotufilm's (about
-  81 against 92), spektrafilm's own Provia included, so our slide
-  highlights are compressed in the engine, not only in the conversions.
+- Without the slide view gain, every slide's white comes out about 10 L*
+  darker than Fotufilm's (about 81 against 92), spektrafilm's own Provia
+  included: the match has to over-expose a slide shown as it is. With the
+  gain, the greys come within about 1 to 4 L* of Fotufilm's and every
+  slide is more saturated (Velvia 50 0.91, Provia 1.05), but Astia 100F
+  (1.08) now passes Provia, against its data sheet. Velvia 50 still fails
+  the order: the gain fixes the tone, not the conversion's colour.
 
 **Adding a rule.** Add it to `order` in `xtask/film-check.json` with a
 source a reader can follow. A rule we cannot source does not belong here:
