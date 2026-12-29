@@ -141,6 +141,34 @@ fn prefetched_neighbour_is_promoted_with_its_draft_and_no_new_decode() {
     pool.shutdown();
 }
 
+/// Only the shown photo's file read goes first: a prefetched neighbour
+/// reads below it, and stepping to the neighbour moves the priority with
+/// the photo.
+#[test]
+fn only_the_shown_photo_reads_first() {
+    require_raw_fixtures!(&PHOTOS[..2]);
+    let Some(mut pool) = pool(PoolConfig::default()) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let now = Instant::now();
+    pool.show(request(0), vec![request(1)], now);
+    pool.pump(now);
+    assert!(pool.current().is_some_and(|view| view.on_screen()));
+    let process = ProcessVersion::LATEST;
+    pump_until(&mut pool, |pool| {
+        pool.is_prefetched(&fixture(PHOTOS[1]), &edits(process)) && pool.stats().decoding == 0
+    });
+    assert_eq!(pool.stats().on_screen, 1, "the neighbour reads below");
+
+    let later = now + Duration::from_secs(5);
+    pool.show(request(1), vec![request(0)], later);
+    pool.pump(later);
+    assert!(pool.current().is_some_and(|view| view.on_screen()));
+    assert_eq!(pool.stats().on_screen, 1, "the photo left reads below");
+    pool.shutdown();
+}
+
 /// One version of a photo: its own id and edits (#526).
 fn version(index: usize, id: &str, stops: f32) -> PhotoRequest {
     let edits =

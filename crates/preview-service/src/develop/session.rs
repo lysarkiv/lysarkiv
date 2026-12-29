@@ -655,6 +655,15 @@ impl DevelopView {
         self.service.open_finished()
     }
 
+    /// See [`DevelopService::set_on_screen`].
+    pub fn set_on_screen(&mut self, on_screen: bool) {
+        self.service.set_on_screen(on_screen);
+    }
+
+    pub fn on_screen(&self) -> bool {
+        self.service.on_screen()
+    }
+
     /// Whether the binned draft plane is resident on the GPU, so a frame
     /// can be composed right away.
     pub fn has_draft(&self) -> bool {

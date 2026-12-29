@@ -238,6 +238,9 @@ pub struct PoolStats {
     pub prefetch_wasted: u64,
     /// A compare companion is shown beside the visible photo.
     pub companion: bool,
+    /// Live views whose file read goes first (see
+    /// [`DevelopView::set_on_screen`]): the shown photos only.
+    pub on_screen: usize,
 }
 
 /// What [`DevelopPool::pump`] collected for the visible photo.
@@ -904,6 +907,7 @@ impl DevelopPool {
         }
         self.retiring.retain(|view| !view.open_finished());
         result.started = self.schedule(now);
+        self.mark_on_screen();
         result
     }
 
@@ -925,6 +929,24 @@ impl DevelopPool {
             pumped.opened = None;
         }
         Some(pumped)
+    }
+
+    /// Puts the shown photos' file reads ahead of every other read of
+    /// originals, and the neighbours' behind them.
+    fn mark_on_screen(&mut self) {
+        for slot in [&mut self.current, &mut self.companion] {
+            if let Some(view) = slot.as_mut().and_then(|entry| entry.view.as_mut()) {
+                view.set_on_screen(true);
+            }
+        }
+        for entry in &mut self.parked {
+            if let Some(view) = &mut entry.view {
+                view.set_on_screen(false);
+            }
+        }
+        for view in &mut self.retiring {
+            view.set_on_screen(false);
+        }
     }
 
     /// Starts at most one decode. Returns whether it was the visible one.
@@ -1065,6 +1087,7 @@ impl DevelopPool {
             .chain(&self.retiring);
         let views: Vec<&DevelopView> = views.collect();
         let gpu_bytes = views.iter().map(|view| view.resident_bytes().1).sum();
+        let on_screen = views.iter().filter(|view| view.on_screen()).count();
         PoolStats {
             parked: self.parked.len(),
             mosaic_bytes: mosaic_bytes(views.into_iter()),
@@ -1072,6 +1095,7 @@ impl DevelopPool {
             retiring: self.retiring.len(),
             gpu_bytes,
             companion: self.companion.is_some(),
+            on_screen,
             ..self.stats
         }
     }
