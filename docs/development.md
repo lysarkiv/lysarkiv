@@ -262,9 +262,9 @@ message, or null.
 
 The README's screenshots in [`docs/img`](img) were taken this way, by
 [`docs/tools/readme-shots/readme_shots.py`](tools/readme-shots/readme_shots.py).
-They show 12 sample RAFs from a Fujifilm XF10, which will be published as
-CC0 files in the `photos-1` release of `lysarkiv/sample-raws` (not public
-yet): `DSCF9887` (forest path), `DSCF9909` (dune grass), `DSCF9936`
+They show 12 sample RAFs from a Fujifilm XF10, published as CC0 files in
+the `photos-1` release of
+[`lysarkiv/sample-raws`](https://github.com/lysarkiv/sample-raws/releases/tag/photos-1): `DSCF9887` (forest path), `DSCF9909` (dune grass), `DSCF9936`
 (jellyfish in seaweed), `DSCF9953` (backlit shells), `DSCF9957` (sun over
 wet ripples), `DSCF9970` (smooth sea), `DSCF0289` (mosaic door),
 `DSCF0299` (shuttered window), `DSCF0338` (scooter), `DSCF0347` (lane),
