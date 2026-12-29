@@ -69,6 +69,12 @@ later ones. Swapping stages like this shows which part of the model makes
 a film look the way it does. Continuing from our own trace gives our own
 render back exactly.
 
+**Extra patches.** `--extra-patches FILE` adds patches after the
+ColorChecker (`{"patches": [[name, [r, g, b]], ...]}`, sRGB on 0 to 255),
+for checks against other published charts. They are rendered, traced and
+written to the summary like the rest; the exposure match, saturation and
+the mean difference to Fotufilm still use the ColorChecker alone.
+
 **What it found first (December 2026).**
 
 - spektrafilm's own stocks and the starter pack pass the rules. Velvia 50
