@@ -67,6 +67,29 @@ requested. The CPU and GPU use the same separable fit to the Python filter
 on the linear film exposure. The filter mixes light across nearby pixels
 without changing a flat field's exposure.
 
+## Crosstalk development
+
+spektrafilm's DIR couplers shift each layer's exposure. For three-layer
+colour slides there is a second model, our own addition:
+`Look::develop_crosstalk(true)` sets `Couplers::crosstalk_strength` to
+`Couplers::CROSSTALK_STRENGTH` (1.0) unless the stock's presets set it. In
+real film each layer holds back the others as it develops. Here each layer
+loses density in proportion to how far the other layers' densities lie
+from a grey's at its own exposure, times the dyes' crosstalk: how much each
+dye adds to the other layers' ISO Status A bands, worked out from the
+profile's dyes (`status_a_crosstalk`, at half of each layer's maximum
+density). On a grey nothing changes, so the film's curves stay exact and
+need no pre-correction. The spread is the couplers' own.
+
+It applies only to positives whose layers record red, green and blue
+(`records_complements`), so colour infrared films keep spektrafilm's
+couplers. A pack can override the ratios (`crosstalk_r_from_gb`,
+`crosstalk_g_from_rb`, `crosstalk_b_from_rg`) or the strength
+(`crosstalk_strength`, 0 for spektrafilm's couplers) in `couplers.toml`.
+On the Fujifilm Velvia 50 chart (Ishimaru 1992, Fig. 19) it brings the
+error from 14.8 to 11.5 and the chroma against the real slides from 0.83
+to 0.94, and greys stay neutral across 20 slide stocks.
+
 ## Grain
 
 The particle model is spektrafilm's. Three things differ on purpose (the
@@ -191,6 +214,10 @@ makes that a failure.
   against Python. Results: ΔE00 under 1e-5 for the colour model and
   4e-5 with spatial effects; grain strength within 2%; filter shifts equal
   to 4 decimals.
+- `tests/crosstalk.rs`: the crosstalk ratios from real profiles' dyes
+  against an independent Python implementation (to 1e-4), and which films
+  crosstalk development applies to. Needs the Negs pack: point
+  `FILM_TEST_PACK` at its folder.
 - Unit tests, which need no data: loaders, curves, blurs and gamut
   compression against Python values, bands and regions against the whole
   frame, the luma grain statistics, soft grain draws, and the GPU

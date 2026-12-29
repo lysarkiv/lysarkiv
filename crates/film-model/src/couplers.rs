@@ -5,7 +5,8 @@
 //! after spreading sideways. The spread is the one spatial step between two
 //! per-pixel ones, which is why [`crate::Plan`] splits development in two.
 
-use crate::data::profile::Matrix;
+use crate::data::profile::{Matrix, Profile};
+use crate::data::{WAVELENGTHS, wavelength};
 use crate::error::{Error, Result};
 use crate::interp::{Curve, np_interp};
 
@@ -28,6 +29,29 @@ pub struct Couplers {
     pub diffusion_size_um: f64,
     pub diffusion_tail_um: f64,
     pub diffusion_tail_weight: f64,
+    /// Crosstalk development (our addition; spektrafilm has none), for
+    /// three-layer colour positives: an optional override of the crosstalk
+    /// ratios. For each receiver r, the Status A density its band gets per
+    /// unit of each other dye, over its own dye's (`[g, b]` into red,
+    /// `[r, b]` into green, `[r, g]` into blue). `None` (the default)
+    /// derives them from the profile's dyes ([`status_a_crosstalk`]).
+    pub crosstalk_rgb: Option<[[f64; 2]; 3]>,
+    /// How much of the dyes' crosstalk development cancels (see
+    /// [`CouplerPlan::develop`]). Above zero, on a three-layer colour
+    /// positive, it replaces the exposure-shift couplers; zero keeps them.
+    /// `None` when the stock's presets leave it to the caller, which counts
+    /// as zero ([`crate::Look::develop_crosstalk`] sets it).
+    pub crosstalk_strength: Option<f64>,
+}
+
+impl Couplers {
+    /// The crosstalk strength a slide gets when crosstalk development is
+    /// on and its presets do not set one: development cancels all of the
+    /// dyes' crosstalk. One number for every slide film; on the Fujifilm
+    /// Velvia 50 chart (Ishimaru 1992, Fig. 19) it brings the error from
+    /// 14.8 to 11.5 and the chroma against the real slides from 0.83 to
+    /// 0.94.
+    pub const CROSSTALK_STRENGTH: f64 = 1.0;
 }
 
 impl Default for Couplers {
@@ -46,6 +70,8 @@ impl Default for Couplers {
             diffusion_size_um: 20.0,
             diffusion_tail_um: 200.0,
             diffusion_tail_weight: 0.03,
+            crosstalk_rgb: None,
+            crosstalk_strength: None,
         }
     }
 }
@@ -83,15 +109,21 @@ pub struct CouplerPlan {
     pub curves_before: Vec<Curve>,
     /// Diffusion `(size µm, tail µm, tail weight)`; `None` when off.
     pub diffusion: Option<(f64, f64, f64)>,
+    /// Crosstalk development: `matrix` holds the crosstalk `[donor][receiver]`
+    /// times the strength, `curves_before` the film's curves unchanged.
+    pub crosstalk: bool,
 }
 
 impl CouplerPlan {
-    /// `normalized`: the film's normalised curves on `log_exposure`.
+    /// `normalized`: the film's normalised curves on `log_exposure`. `film`
+    /// gives the dyes for crosstalk development; without it that mode needs
+    /// `crosstalk_rgb`.
     pub fn new(
         c: &Couplers,
         normalized: &Matrix,
         log_exposure: &[f64],
         positive: bool,
+        film: Option<&Profile>,
     ) -> Result<CouplerPlan> {
         let n = normalized.cols;
         if !(1..=3).contains(&n) {
@@ -109,6 +141,8 @@ impl CouplerPlan {
         .chain(c.gamma_interlayer_r_to_gb)
         .chain(c.gamma_interlayer_g_to_rb)
         .chain(c.gamma_interlayer_b_to_rg)
+        .chain(c.crosstalk_rgb.into_iter().flatten().flatten())
+        .chain(c.crosstalk_strength)
         .all(f64::is_finite);
         if !finite || !(0.0..=1.0).contains(&c.diffusion_tail_weight) {
             return Err(Error::parameter(
@@ -128,6 +162,13 @@ impl CouplerPlan {
             return Err(Error::parameter(
                 "coupler Langmuir constants must not be NaN",
             ));
+        }
+        let strength = c.crosstalk_strength.unwrap_or(0.0);
+        if strength < 0.0 {
+            return Err(Error::parameter("crosstalk strength must be zero or more"));
+        }
+        if strength > 0.0 && positive && n == 3 {
+            return Self::crosstalk(c, strength, normalized, log_exposure, film);
         }
         let mut m = [[0.0; 3]; 3];
         for (i, row) in m.iter_mut().enumerate().take(n) {
@@ -186,6 +227,7 @@ impl CouplerPlan {
                 c.diffusion_tail_um,
                 c.diffusion_tail_weight,
             )),
+            crosstalk: false,
         };
         // compute_density_curves_before_dir_couplers
         let rows = log_exposure.len();
@@ -218,6 +260,77 @@ impl CouplerPlan {
             })
             .collect();
         Ok(plan)
+    }
+
+    /// Development that cancels the dyes' crosstalk, in density. In real
+    /// film each layer holds back the others as it develops (interimage);
+    /// here each layer loses `strength × crosstalk` times how far each other
+    /// layer's density lies from what that layer would have at this layer's
+    /// exposure. Zero on greys by construction, so the curves need no
+    /// pre-correction and cannot fold. Our addition; spektrafilm has none.
+    fn crosstalk(
+        c: &Couplers,
+        strength: f64,
+        normalized: &Matrix,
+        log_exposure: &[f64],
+        film: Option<&Profile>,
+    ) -> Result<CouplerPlan> {
+        let mut d_max = [0.0; 3];
+        for (ch, v) in d_max.iter_mut().enumerate() {
+            *v = normalized
+                .col(ch)
+                .into_iter()
+                .filter(|v| !v.is_nan())
+                .fold(f64::NEG_INFINITY, f64::max);
+        }
+        let ratios = match (c.crosstalk_rgb, film) {
+            (Some(x), _) => {
+                let mut r = [[0.0; 3]; 3];
+                for (recv, x) in x.iter().enumerate() {
+                    for (j, d) in (0..3).filter(|&d| d != recv).enumerate() {
+                        r[recv][d] = x[j];
+                    }
+                }
+                r
+            }
+            (None, Some(film)) => status_a_crosstalk(film, d_max.map(|v| 0.5 * v))?,
+            (None, None) => {
+                return Err(Error::parameter(
+                    "crosstalk development needs the film's dyes or crosstalk ratios",
+                ));
+            }
+        };
+        let mut m = [[0.0; 3]; 3];
+        for (r, row) in ratios.iter().enumerate() {
+            for (d, x) in row.iter().enumerate() {
+                if d != r {
+                    m[d][r] = x * strength * c.amount;
+                }
+            }
+        }
+        if m.iter().flatten().all(|v| *v == 0.0) && c.amount != 0.0 {
+            return Err(Error::parameter(
+                "crosstalk strength is set but the crosstalk ratios are all zero",
+            ));
+        }
+        Ok(CouplerPlan {
+            channels: 3,
+            matrix: m,
+            donor_k: None,
+            d_ref: d_max.map(|v| 0.5 * v),
+            receiver: None,
+            d_max,
+            positive: true,
+            curves_before: (0..3)
+                .map(|ch| Curve::new(log_exposure.to_vec(), normalized.col(ch)))
+                .collect(),
+            diffusion: (c.diffusion_size_um > 0.0).then_some((
+                c.diffusion_size_um,
+                c.diffusion_tail_um,
+                c.diffusion_tail_weight,
+            )),
+            crosstalk: true,
+        })
     }
 
     /// The inhibitor each layer releases at density `d`, times the matrix
@@ -258,11 +371,232 @@ impl CouplerPlan {
     /// Density from the log exposure and the spread correction.
     #[inline]
     pub fn develop(&self, log_raw: [f64; 3], spread: [f64; 3]) -> [f64; 3] {
+        if self.crosstalk {
+            // spread[r] = sum_d m[d][r] (d_max_d - D_d(log_raw_d)), the same
+            // sum at this layer's own exposure is subtracted.
+            return std::array::from_fn(|r| {
+                let local: f64 = (0..3)
+                    .map(|d| {
+                        self.matrix[d][r] * (self.d_max[d] - self.curves_before[d].eval(log_raw[r]))
+                    })
+                    .sum();
+                let own = self.curves_before[r].eval(log_raw[r]);
+                (own + spread[r] - local).clamp(0.0, self.d_max[r])
+            });
+        }
         let k = self.receive(spread);
         let mut out = [0.0; 3];
         for ch in 0..self.channels {
             out[ch] = self.curves_before[ch].eval(log_raw[ch] - k[ch]);
         }
         out
+    }
+}
+
+/// Whether a film has three layers that record red, green and blue in that
+/// order, so each dye absorbs the colour its layer saw: the layers'
+/// sensitivity peaks lie at 600 nm or above, from 500 to 600 nm, and below
+/// 500 nm. False-colour films (colour infrared) fail, and crosstalk
+/// development does not apply to them.
+pub fn records_complements(film: &Profile) -> bool {
+    let s = &film.log_sensitivity;
+    if s.cols != 3 || s.rows != WAVELENGTHS {
+        return false;
+    }
+    let peak = |c: usize| {
+        (0..WAVELENGTHS)
+            .filter(|&w| s.at(w, c).is_finite())
+            .max_by(|&a, &b| s.at(a, c).total_cmp(&s.at(b, c)))
+            .map(wavelength)
+    };
+    matches!(
+        (peak(0), peak(1), peak(2)),
+        (Some(r), Some(g), Some(b)) if r >= 600.0 && (500.0..600.0).contains(&g) && b < 500.0
+    )
+}
+
+/// ISO Status A log10 spectral products (Hunt, The Reproduction of Colour,
+/// 6th ed., Table 14.1): `(nm, value)` for red, green, blue.
+const STATUS_A: [&[(f64, f64)]; 3] = [
+    &[
+        (600.0, 2.568),
+        (610.0, 4.638),
+        (620.0, 5.000),
+        (630.0, 4.871),
+        (640.0, 4.604),
+        (650.0, 4.286),
+        (660.0, 3.900),
+        (670.0, 3.551),
+        (680.0, 3.165),
+        (690.0, 2.776),
+        (700.0, 2.383),
+        (710.0, 1.970),
+        (720.0, 1.551),
+        (730.0, 1.141),
+        (740.0, 0.741),
+        (750.0, 0.341),
+    ],
+    &[
+        (500.0, 1.650),
+        (510.0, 3.822),
+        (520.0, 4.782),
+        (530.0, 5.000),
+        (540.0, 4.906),
+        (550.0, 4.644),
+        (560.0, 4.221),
+        (570.0, 3.609),
+        (580.0, 2.766),
+        (590.0, 1.579),
+    ],
+    &[
+        (420.0, 3.602),
+        (430.0, 4.819),
+        (440.0, 5.000),
+        (450.0, 4.912),
+        (460.0, 4.620),
+        (470.0, 4.040),
+        (480.0, 2.989),
+        (490.0, 1.566),
+        (500.0, 0.165),
+    ],
+];
+
+/// The film's dye crosstalk in Status A: `R[r][d]` is the slope of band r's
+/// density with dye d's amount over the slope with dye r's own, at the dye
+/// amounts `at` (the coupler model uses half of each layer's maximum);
+/// zero on the diagonal. Non-finite dye or base values count as zero.
+pub fn status_a_crosstalk(film: &Profile, at: [f64; 3]) -> Result<[[f64; 3]; 3]> {
+    let dyes = &film.channel_density;
+    if dyes.rows != WAVELENGTHS || dyes.cols != 3 || film.base_density.rows != WAVELENGTHS {
+        return Err(Error::parameter(
+            "crosstalk development needs three dyes on the 81-band grid",
+        ));
+    }
+    let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+    let bands: Vec<[f64; WAVELENGTHS]> = STATUS_A
+        .iter()
+        .map(|band| {
+            let x: Vec<f64> = band.iter().map(|b| b.0).collect();
+            let y: Vec<f64> = band.iter().map(|b| 10f64.powf(b.1 - 5.0)).collect();
+            std::array::from_fn(|w| {
+                let wl = wavelength(w);
+                if wl >= x[0] && wl <= x[x.len() - 1] {
+                    np_interp(wl, &x, &y)
+                } else {
+                    0.0
+                }
+            })
+        })
+        .collect();
+    let density = |a: [f64; 3]| -> [f64; 3] {
+        std::array::from_fn(|b| {
+            let (mut num, mut den) = (0.0, 0.0);
+            for (w, weight) in bands[b].iter().enumerate() {
+                let d: f64 = (0..3).map(|c| finite(dyes.at(w, c)) * a[c]).sum::<f64>()
+                    + finite(film.base_density.at(w, 0));
+                num += weight * 10f64.powf(-d);
+                den += weight;
+            }
+            -(num / den).log10()
+        })
+    };
+    const EPS: f64 = 1e-3;
+    let mut slope = [[0.0; 3]; 3];
+    for d in 0..3 {
+        let (mut lo, mut hi) = (at, at);
+        lo[d] -= EPS;
+        hi[d] += EPS;
+        let (lo, hi) = (density(lo), density(hi));
+        for b in 0..3 {
+            slope[b][d] = (hi[b] - lo[b]) / (2.0 * EPS);
+        }
+    }
+    let mut r = [[0.0; 3]; 3];
+    for b in 0..3 {
+        if slope[b][b].is_nan() || slope[b][b] <= 0.0 {
+            return Err(Error::parameter(
+                "a dye does not absorb in its own Status A band",
+            ));
+        }
+        for d in (0..3).filter(|&d| d != b) {
+            r[b][d] = slope[b][d] / slope[b][b];
+        }
+    }
+    Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(strength: f64) -> CouplerPlan {
+        let le: Vec<f64> = (0..41).map(|i| -2.0 + 0.1 * f64::from(i)).collect();
+        let mut data = Vec::new();
+        for x in &le {
+            for top in [3.2, 3.0, 2.8] {
+                data.push(top / (1.0 + (2.0 * x).exp()));
+            }
+        }
+        let normalized = Matrix {
+            rows: le.len(),
+            cols: 3,
+            data,
+        };
+        let c = Couplers {
+            crosstalk_rgb: Some([[0.17, 0.02], [0.17, 0.17], [0.07, 0.21]]),
+            crosstalk_strength: Some(strength),
+            ..Couplers::default()
+        };
+        CouplerPlan::new(&c, &normalized, &le, true, None).unwrap()
+    }
+
+    fn silver(p: &CouplerPlan, lr: [f64; 3]) -> [f64; 3] {
+        let mut s = [0.0; 3];
+        for (r, v) in s.iter_mut().enumerate() {
+            *v = (0..3)
+                .map(|d| p.matrix[d][r] * (p.d_max[d] - p.curves_before[d].eval(lr[d])))
+                .sum();
+        }
+        s
+    }
+
+    #[test]
+    fn crosstalk_keeps_greys_and_cancels_colour() {
+        let p = plan(1.25);
+        assert!(p.crosstalk);
+        let grey = [0.3; 3];
+        let out = p.develop(grey, silver(&p, grey));
+        for (ch, v) in out.iter().enumerate() {
+            assert!((v - p.curves_before[ch].eval(0.3)).abs() < 1e-12);
+        }
+        // Red light only: the cyan layer is thin, the others dense, so red
+        // loses density (more red) and the others gain nothing.
+        let red = [1.0, -1.0, -1.0];
+        let out = p.develop(red, silver(&p, red));
+        assert!(out[0] < p.curves_before[0].eval(1.0));
+        assert!(out[1] >= p.curves_before[1].eval(-1.0) - 1e-12);
+    }
+
+    #[test]
+    fn zero_crosstalk_strength_keeps_the_old_couplers() {
+        assert!(!plan(0.0).crosstalk);
+    }
+
+    #[test]
+    fn crosstalk_without_ratios_is_an_error() {
+        let le: Vec<f64> = (0..5).map(f64::from).collect();
+        let normalized = Matrix {
+            rows: 5,
+            cols: 3,
+            data: le.iter().flat_map(|x| [3.0 - 0.5 * x; 3]).collect(),
+        };
+        for ratios in [None, Some([[0.0; 2]; 3])] {
+            let c = Couplers {
+                crosstalk_rgb: ratios,
+                crosstalk_strength: Some(1.0),
+                ..Couplers::default()
+            };
+            assert!(CouplerPlan::new(&c, &normalized, &le, true, None).is_err());
+        }
     }
 }

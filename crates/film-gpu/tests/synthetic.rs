@@ -9,7 +9,7 @@ mod support;
 
 use film_gpu::FilmGpu;
 use film_model::{Region, RenderOptions, colour};
-use support::{no_device, plan, scene};
+use support::{no_device, plan, scene, slide_plan};
 
 fn max_delta_e(a: &[f32], b: &[f32]) -> f64 {
     a.chunks_exact(3)
@@ -65,6 +65,31 @@ fn synthetic_film_matches_the_cpu_and_tiles_match_the_whole_frame() {
         let limit = if grain { 0.5 } else { 0.01 };
         assert!(vs_cpu < limit && bands < limit && part < limit);
     }
+}
+
+/// Crosstalk development (a slide) on the GPU against the CPU.
+#[test]
+fn crosstalk_slide_matches_the_cpu() {
+    let Some((device, queue)) = film_gpu::headless_device() else {
+        no_device("no GPU adapter");
+        return;
+    };
+    let mut gpu = FilmGpu::new(device, queue).unwrap();
+    let (w, h) = (200, 150);
+    let img = scene(w, h);
+    let opts = RenderOptions {
+        pixel_pitch_um: 8.0,
+        seed: 3,
+    };
+    let p = slide_plan();
+    assert!(p.couplers.as_ref().is_some_and(|c| c.crosstalk));
+    gpu.set_plan(&p).unwrap();
+    let vs_cpu = max_delta_e(
+        &gpu.render(&img, w, h, &opts).unwrap(),
+        &p.render(&img, w, h, &opts).unwrap(),
+    );
+    println!("crosstalk slide: GPU vs CPU ΔE00 max {vs_cpu:.1e}");
+    assert!(vs_cpu < 0.01);
 }
 
 /// The app's device asks for wgpu's default limits (8 storage buffers a
