@@ -33,9 +33,16 @@ archive file, so you can always change your mind.
   an update never silently changes an edited photo.
 - **Local.** No account, no cloud, no telemetry.
 
-| Develop | Film |
-|---|---|
-| ![Develop: an edited photo with the histogram and the develop panel](docs/img/develop.jpg) | ![Film: a photo with a Kodak Portra 400 look printed on paper, and the Film panel](docs/img/film.jpg) |
+<table>
+  <tr>
+    <th width="50%">Develop</th>
+    <th width="50%">Film</th>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/img/develop.jpg" width="100%" alt="Develop: an edited photo with the histogram and the develop panel"></td>
+    <td width="50%"><img src="docs/img/film.jpg" width="100%" alt="Film: a photo with a Kodak Portra 400 look printed on paper, and the Film panel"></td>
+  </tr>
+</table>
 
 ## Why this exists
 
