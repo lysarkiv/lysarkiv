@@ -6,6 +6,7 @@ mod bundle;
 mod control_demo;
 mod docs_tables;
 mod fetch_fixtures;
+mod film_check;
 mod format_drift;
 mod help;
 mod icon;
@@ -125,6 +126,15 @@ Commands:
       Prints byte equality and mean and max CIEDE2000 as JSON. Use a
       release build for full-size renders:
       cargo run --release --locked -p xtask -- look-drift OLD NEW
+  film-check [PACKS] [--table NAME] [--only TEXT] [--fotufilm BIN] [--out FILE]
+      Check every film stock in a folder of film packs (PACKS, or
+      $FILM_PACKS) on the ColorChecker chart in xtask/film-check.json, with
+      mid-grey matched: grey stays neutral, and the sourced saturation order
+      holds (for example Velvia 50 above Provia 100F). --table picks the
+      spectral table (default arctic2026beta04); --fotufilm BIN also renders
+      the stocks that came from Fotufilm through Fotufilm's own command line
+      and compares. Prints a table and writes target/film-check/summary.json
+      (or --out FILE); fails if a check fails.
   control DIR METHOD [PARAMS-JSON]
       Send one request to the running app whose control directory is DIR,
       e.g. `cargo xtask control target/control-demo ui.inspect` or
@@ -178,6 +188,7 @@ fn run(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         Some("control-demo") => control_demo::run(control_demo::Options::parse(arguments)?),
         Some("control") => control_demo::request(arguments),
         Some("docs-tables") => docs_tables::run(arguments),
+        Some("film-check") => film_check::run(film_check::Options::parse(arguments)?),
         Some("look-drift") => look_drift::run(arguments),
         Some("fetch-fixtures") => fetch_fixtures::run(arguments),
         Some("raw-corpus") => raw_corpus::run(arguments),

@@ -79,6 +79,7 @@ shows its first 400 photos at once, and the low-priority thumbnails
   - <a name="film-grain-265"></a>[Film grain (#265)](tech/film-grain.md#film-grain-265)
   - <a name="film-look-the-edit-model-478"></a>[Film look: the edit model (#478)](tech/film-look.md#film-look-the-edit-model-478)
   - <a name="film-stage-rendering-a-film-look-479"></a>[Film stage: rendering a film look (#479)](tech/film-stage.md#film-stage-rendering-a-film-look-479)
+  - <a name="film-check-stock-data-against-sourced-rules"></a>[Film check: stock data against sourced rules](tech/film-check.md#film-check-stock-data-against-sourced-rules)
   - <a name="masked-local-adjustments-198"></a>[Masked local adjustments (#198)](tech/masked-local-adjustments.md#masked-local-adjustments-198)
   - <a name="the-masks-tool-198-step-2"></a>[The Masks tool (#198, step 2)](tech/the-masks-tool.md#the-masks-tool-198-step-2)
   - <a name="local-temp-and-tint-198-step-3"></a>[Local Temp and Tint (#198, step 3)](tech/local-temp-and-tint.md#local-temp-and-tint-198-step-3)
