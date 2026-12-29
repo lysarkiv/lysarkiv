@@ -69,6 +69,12 @@ complete at Fit and then fades into it (#196).
   still has tiles to develop. While the user steps rapidly (steps less than
   250 ms apart, a held arrow key), the open photo's decode waits until it
   has stayed selected for 150 ms, so a held key does not queue a decode per
+  photo. Each view's open thread reads at the utility QoS class; while
+  its photo is shown (the open photo or the compare companion) the pool
+  raises it to user-initiated with a QoS override, also when a prefetch
+  still reading becomes the shown photo. On a network share its read then
+  goes ahead of library scans, a prefetch already under way, and the
+  Library's on-screen thumbnails (the filmstrip's too).
   photo. A view abandoned mid-decode is told to stop and counts as running
   until its decode thread ends.
 - **When the RAW is read (#526).** Develop on a local disk reads the open

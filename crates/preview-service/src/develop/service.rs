@@ -9,6 +9,14 @@
 //! Workers pack tiles to RGBA16F, keep them in a byte-bounded CPU cache and
 //! upload them as GPU planes, so the UI thread only composes.
 //!
+//! The open thread reads at the utility QoS class, below Develop and the
+//! Library's on-screen thumbnails, so a prefetched neighbour never holds up
+//! what is shown. While its photo is on screen
+//! ([`DevelopService::set_on_screen`]) a QoS override raises the read to
+//! user-initiated, above everything else that reads originals, also when a
+//! prefetch already under way becomes the shown photo. On a network share
+//! this decides whose reads go first.
+//!
 //! Every plane and tile is keyed by the white balance it is developed under
 //! ([`DevelopKey`], #59); the open thread bins the first planes under the
 //! white balance the view opened with, and later ones are requested like
@@ -348,7 +356,10 @@ impl Shared {
 pub struct DevelopService {
     shared: Arc<Shared>,
     events: Receiver<DevelopEvent>,
+    /// The open thread first, then the tile workers.
     threads: Vec<JoinHandle<()>>,
+    on_screen: bool,
+    boost: Option<ReadBoost>,
 }
 
 impl DevelopService {
@@ -411,6 +422,8 @@ impl DevelopService {
             shared: Arc::clone(&shared),
             events,
             threads: Vec::new(),
+            on_screen: false,
+            boost: None,
         };
         let open = Arc::clone(&shared);
         service.threads.push(
@@ -546,6 +559,22 @@ impl DevelopService {
         }
     }
 
+    /// Whether this photo is on screen: its file read then goes ahead of
+    /// every other read of originals (a QoS override of the open thread to
+    /// user-initiated); off, it reads at utility like a prefetch.
+    pub fn set_on_screen(&mut self, on_screen: bool) {
+        self.on_screen = on_screen;
+        if !on_screen {
+            self.boost = None;
+        } else if self.boost.is_none() && !self.open_finished() {
+            self.boost = self.threads.first().and_then(ReadBoost::start);
+        }
+    }
+
+    pub fn on_screen(&self) -> bool {
+        self.on_screen
+    }
+
     pub fn request_shutdown(&self) {
         if let Ok(mut state) = self.shared.lock() {
             state.shutdown = true;
@@ -565,11 +594,13 @@ impl DevelopService {
     /// nothing, so the caller may wait for them or leave them running.
     pub fn stop_threads(mut self) -> Vec<JoinHandle<()>> {
         self.request_shutdown();
+        self.boost = None;
         std::mem::take(&mut self.threads)
     }
 
     fn join(&mut self) {
         self.request_shutdown();
+        self.boost = None;
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
@@ -579,9 +610,73 @@ impl DevelopService {
 impl Drop for DevelopService {
     fn drop(&mut self) {
         self.request_shutdown();
+        // Ended while the threads are still held, so the thread it names
+        // is still valid.
+        self.boost = None;
         // Detach: a decode in progress cannot be interrupted, and dropping
         // must not block the UI thread. Threads exit at their next check.
         self.threads.clear();
+    }
+}
+
+/// A QoS override raising the open thread to user-initiated, ended when
+/// dropped.
+struct ReadBoost(#[cfg(target_os = "macos")] *mut libc::c_void);
+
+// SAFETY: the override object is only passed to
+// pthread_override_qos_class_end_np, which any thread may call.
+unsafe impl Send for ReadBoost {}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    // <pthread/qos.h>; not in the libc crate.
+    fn pthread_override_qos_class_start_np(
+        thread: libc::pthread_t,
+        class: libc::qos_class_t,
+        relative_priority: libc::c_int,
+    ) -> *mut libc::c_void;
+    fn pthread_override_qos_class_end_np(boost: *mut libc::c_void) -> libc::c_int;
+}
+
+impl ReadBoost {
+    #[cfg(target_os = "macos")]
+    fn start(thread: &JoinHandle<()>) -> Option<Self> {
+        use std::os::unix::thread::JoinHandleExt;
+        // SAFETY: the handle is held, so its thread is valid even if it
+        // has returned; the override is ended exactly once, in drop.
+        let boost = unsafe {
+            pthread_override_qos_class_start_np(
+                thread.as_pthread_t(),
+                libc::qos_class_t::QOS_CLASS_USER_INITIATED,
+                0,
+            )
+        };
+        (!boost.is_null()).then_some(Self(boost))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn start(_thread: &JoinHandle<()>) -> Option<Self> {
+        None
+    }
+}
+
+impl Drop for ReadBoost {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        // SAFETY: an override from pthread_override_qos_class_start_np,
+        // ended once.
+        unsafe {
+            pthread_override_qos_class_end_np(self.0);
+        }
+    }
+}
+
+/// Runs the open thread at the utility QoS class (see the module docs).
+fn read_below_the_screen() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: changes only the calling thread's own QoS class.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
     }
 }
 
@@ -593,6 +688,7 @@ fn open_image(
     config: DevelopConfig,
     decoded: Option<Arc<MosaicSource>>,
 ) {
+    read_below_the_screen();
     let _finished = OpenFinished(shared);
     if let Err(error) = try_open_image(shared, path, variant, white_balance, config, decoded) {
         shared.fail(error);

@@ -17,6 +17,11 @@ raw-loader = { path = "../raw-loader" }
 viewport-renderer = { path = "../viewport-renderer" }
 wgpu.workspace = true
 
+# The open thread's QoS class and the override that puts the photo on
+# screen first; already in the graph.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 lysarkiv-env.workspace = true
 # The stage benchmark's developed thumbnail edit (#108); in the workspace.
