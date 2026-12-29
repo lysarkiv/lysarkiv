@@ -302,6 +302,11 @@ fn log_raw(v: f32) -> f32 {
 }
 
 fn langmuir(x: f32, k: f32, reference: f32) -> f32 {
+    // No inhibitor has no effect (`couplers::langmuir`): with every coupler
+    // strength at zero this would be 0 / 0.
+    if x == 0.0 {
+        return 0.0;
+    }
     return x * (k + reference) / (k + x);
 }
 
