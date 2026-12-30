@@ -926,7 +926,7 @@ impl DevelopController {
         let weak = Rc::downgrade(self);
         timer.start(slint::TimerMode::Repeated, PUMP_INTERVAL, move || {
             if let Some(this) = weak.upgrade() {
-                this.tick();
+                crate::slow_turns::timed("Develop's frames", || this.tick());
             }
         });
         Ok(timer)
