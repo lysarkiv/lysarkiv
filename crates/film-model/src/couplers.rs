@@ -508,6 +508,33 @@ pub fn status_a(spectral_density: &[f64]) -> [f64; 3] {
     })
 }
 
+/// The ISO visual spectral product on the 81-band grid: CIE illuminant A
+/// times V(lambda) (the CIE 1931 y-bar), as ISO 5-3 defines it.
+fn iso_visual_band() -> &'static [f64; WAVELENGTHS] {
+    static BAND: std::sync::OnceLock<[f64; WAVELENGTHS]> = std::sync::OnceLock::new();
+    BAND.get_or_init(|| {
+        let a = crate::colour::tables::ILLUMINANTS
+            .iter()
+            .find(|(name, _)| *name == "A")
+            .expect("illuminant A is in the table")
+            .1;
+        std::array::from_fn(|w| a[w] * crate::spectral::cmfs(w, 1))
+    })
+}
+
+/// ISO standard visual density (ISO 5-3: V(lambda) times CIE illuminant A)
+/// of a spectral density on the 81-band grid, as a visual densitometer
+/// reads it. Non-finite bands count as zero, as in [`status_a`].
+pub fn iso_visual(spectral_density: &[f64]) -> f64 {
+    let (mut num, mut den) = (0.0, 0.0);
+    for (weight, &d) in iso_visual_band().iter().zip(spectral_density) {
+        let d = if d.is_finite() { d } else { 0.0 };
+        num += weight * 10f64.powf(-d);
+        den += weight;
+    }
+    -(num / den).log10()
+}
+
 /// The film's dye crosstalk in Status A: `R[r][d]` is the slope of band r's
 /// density with dye d's amount over the slope with dye r's own, at the dye
 /// amounts `at` (the coupler model uses half of each layer's maximum);
@@ -570,6 +597,26 @@ mod tests {
         let mut gap = [0.7; WAVELENGTHS];
         gap[0] = f64::NAN;
         assert!(status_a(&gap).iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn iso_visual_reads_a_flat_density_as_itself() {
+        let d = iso_visual(&[0.7; WAVELENGTHS]);
+        assert!((d - 0.7).abs() < 1e-12, "{d}");
+        let mut gap = [0.7; WAVELENGTHS];
+        gap[0] = f64::NAN;
+        assert!(iso_visual(&gap).is_finite());
+        // V(lambda) times illuminant A peaks in the yellow-green.
+        let band = iso_visual_band();
+        let peak = (0..WAVELENGTHS)
+            .max_by(|&a, &b| band[a].total_cmp(&band[b]))
+            .map(wavelength)
+            .unwrap();
+        assert!((555.0..=575.0).contains(&peak), "{peak}");
+        // A density only outside the visible range barely reads.
+        let mut uv = [0.0; WAVELENGTHS];
+        uv[..4].fill(3.0);
+        assert!(iso_visual(&uv) < 1e-3);
     }
 
     fn plan(strength: f64) -> CouplerPlan {

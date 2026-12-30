@@ -24,7 +24,10 @@
   `Look::develop_crosstalk`) is our addition, not spektrafilm's, is off
   by default and is only used in the lab. It and the helpers `couplers::status_a` and
   `Plan::neutral_status_a` use the Status A response from Hunt's table
-  (The Reproduction of Colour, 6th ed., Table 14.1).
+  (The Reproduction of Colour, 6th ed., Table 14.1). The helpers
+  `couplers::iso_visual` and `Plan::neutral_visual` are ours too; they
+  weight by CIE illuminant A and the CIE 1931 y-bar the crate already
+  carries, as ISO 5-3 defines visual density.
 - The integer hash in `src/grain.rs` is Chris Wellons's `lowbias32`
   (public domain). The recursive Gaussian is Young and van Vliet's, as
   spektrafilm uses it.
