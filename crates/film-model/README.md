@@ -118,10 +118,19 @@ its exposure; that policy is not film-model's):
 
 - `couplers::status_a(spectral_density)`: the Status A density (red,
   green, blue) of a spectral density, as a densitometer reads it.
-- `Plan::neutral_status_a(log_e)`: the developed film's Status A density
-  where every layer has the same log exposure (a large neutral patch);
-  `None` for black and white. Sampled over `log_e`, it is the film's
-  neutral curve.
+- `couplers::iso_visual(spectral_density)`: the ISO visual density of a
+  spectral density (ISO 5-3: the CIE 1931 y-bar, V(lambda), times CIE
+  illuminant A, both already in the crate), the density ISO 2240 reads a
+  slide's speed from. A band with an unknown (NaN) density reads as zero.
+- `Plan::neutral_density(log_e)`: the developed film's spectral density
+  (base included) where every layer has the same log exposure (a large
+  neutral patch); `None` for black and white. A dye or base value the
+  profile leaves unknown (NaN) adds no density here, so a densitometer
+  reading sees the rest of the film. The renderer instead treats such a
+  band as opaque, as spektrafilm does.
+- `Plan::neutral_status_a(log_e)` and `Plan::neutral_visual(log_e)`: that
+  density read in Status A (red, green, blue) or as ISO visual density.
+  Sampled over `log_e`, they are the film's neutral curves.
 
 ## Grain
 

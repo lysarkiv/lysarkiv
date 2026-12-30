@@ -671,21 +671,39 @@ impl Plan {
         }
     }
 
-    /// The developed film's Status A density (base included) where every
+    /// The developed film's spectral density (base included) where every
     /// layer has log exposure `log_e`: a large even neutral patch, so the
     /// couplers' spread is their own correction. `None` for a B&W film.
-    pub fn neutral_status_a(&self, log_e: f64) -> Option<[f64; 3]> {
+    /// A dye or base value the profile leaves unknown (NaN) adds no
+    /// density, as in [`crate::couplers::status_a_crosstalk`], so a
+    /// densitometer reading over the band sees the rest of the film.
+    pub fn neutral_density(&self, log_e: f64) -> Option<[f64; WL]> {
         if self.film_channels != 3 {
             return None;
         }
         let log_raw = [log_e; 3];
         let (density, correction) = self.develop_start(log_raw);
         let film = self.develop_finish(log_raw, density, correction);
-        Some(crate::couplers::status_a(&spectral_density(
-            &self.film_base_density,
-            &self.film_channel_density,
-            &film,
-        )))
+        let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+        Some(std::array::from_fn(|w| {
+            finite(self.film_base_density[w])
+                + (0..3)
+                    .map(|c| film[c] * finite(self.film_channel_density[c * WL + w]))
+                    .sum::<f64>()
+        }))
+    }
+
+    /// [`Plan::neutral_density`] read in Status A (red, green, blue).
+    pub fn neutral_status_a(&self, log_e: f64) -> Option<[f64; 3]> {
+        self.neutral_density(log_e)
+            .map(|d| crate::couplers::status_a(&d))
+    }
+
+    /// [`Plan::neutral_density`] read as ISO visual density
+    /// ([`crate::couplers::iso_visual`]).
+    pub fn neutral_visual(&self, log_e: f64) -> Option<f64> {
+        self.neutral_density(log_e)
+            .map(|d| crate::couplers::iso_visual(&d))
     }
 
     /// Print (if any) and scan one film density to linear output RGB, with
