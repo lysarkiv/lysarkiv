@@ -374,8 +374,9 @@ it is never out of date.
   take *has any* and name matches (*name contains*, which also reads
   the keywords above and synonyms, as Lightroom's keyword text rule does); rating also takes
   *is not*; capture date also takes *is on* and *is not in the last*.
-- **Counts** run on a worker thread with its own archive connection
-  (`apps/desktop/src/library/smart.rs`): every smart collection's count, and every set's with one below it, at most
+- **Counts** run on a worker thread at the utility QoS class, with its
+  own archive connection (`apps/desktop/src/library/smart.rs`): every
+  smart collection's count, and every set's with one below it, at most
   twice a second after a change (the UI's own writes say so at once,
   other connections' changes to what rules read show in
   `catalog_changes.rule_inputs`, polled every 250 ms; a scan marking
