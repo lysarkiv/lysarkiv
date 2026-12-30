@@ -2283,8 +2283,10 @@ pub fn install(
             // before drain reopens editing after the write.
             editor.refuse_paused_edit();
         }
-        let finished = lightroom.borrow_mut().drain();
-        let developed = finish(&lightroom, &catalog_library, finished);
+        let developed = crate::slow_turns::timed("the Lightroom import's results", || {
+            let finished = lightroom.borrow_mut().drain();
+            finish(&lightroom, &catalog_library, finished)
+        });
         if let Some(editor) = editor.upgrade()
             && !developed.is_empty()
         {

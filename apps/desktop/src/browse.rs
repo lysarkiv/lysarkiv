@@ -115,7 +115,9 @@ pub fn install_callbacks(
     });
 
     let controller = Rc::clone(library);
-    state.on_wake(move || controller.borrow_mut().drain());
+    state.on_wake(move || {
+        crate::slow_turns::timed("the Library's results", || controller.borrow_mut().drain());
+    });
 
     // A developed tile done while the Loupe waits to read its photo shows
     // the edits, so the RAW need not be read (#526). The tile shows the

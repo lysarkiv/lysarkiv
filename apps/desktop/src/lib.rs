@@ -44,6 +44,7 @@ pub mod quit_event;
 pub mod ruler;
 pub mod session;
 pub mod settings_sync;
+mod slow_turns;
 pub mod spots;
 pub mod state;
 pub mod survey;

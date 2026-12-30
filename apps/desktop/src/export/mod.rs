@@ -1630,7 +1630,7 @@ pub fn install(
     state.on_dismiss_status(move || export.borrow_mut().dismiss_status());
     let export = Rc::clone(&controller);
     state.on_wake(move || {
-        export.borrow_mut().drain();
+        crate::slow_turns::timed("the export's progress", || export.borrow_mut().drain());
     });
     controller
 }
