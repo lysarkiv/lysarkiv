@@ -6,11 +6,20 @@
 //! made from Lightroom's previews, every batch made the app count every
 //! smart collection again. Library v20 adds `catalog_changes`, one row
 //! whose `rule_inputs` triggers raise on every insert, update or delete
-//! in the tables rules read ([`RULE_INPUT_TABLES`]). Previews, thumbnails,
-//! scans and the like write none of them.
+//! in the tables rules read ([`RULE_INPUT_TABLES`]). Previews, thumbnails
+//! and the like write none of them.
 //!
-//! A migration that rebuilds one of these tables must create its
-//! triggers again ([`create_triggers`]); a test checks every one is there.
+//! A scan does write `photos`: for every file it finds again, unchanged,
+//! it marks the photo seen (`seen_scan`), and each scan opens its folder
+//! again (`library_roots.last_opened_unix_ms`), so a rescan of 100,000 photos
+//! counted every smart collection again for as long as it ran. Library v22
+//! leaves the counter alone when an update changes only such scan
+//! bookkeeping ([`SCAN_BOOKKEEPING`]), which no rule reads.
+//!
+//! A migration that rebuilds one of these tables, or adds a column to
+//! one with scan bookkeeping, must create its triggers again
+//! ([`create_triggers`]); tests check every trigger is there and watches
+//! every column.
 
 use rusqlite::Transaction;
 
@@ -31,6 +40,15 @@ pub const RULE_INPUT_TABLES: [&str; 13] = [
     "develop_state",
     "versions",
     "lightroom_links",
+];
+
+/// Columns a scan writes for files it finds unchanged, which no rule reads:
+/// an update changing only these leaves the counter alone. Every other
+/// column of the table is watched, so a column added later counts until
+/// it is listed here.
+pub const SCAN_BOOKKEEPING: [(&str, &[&str]); 2] = [
+    ("photos", &["seen_scan"]),
+    ("library_roots", &["last_opened_unix_ms"]),
 ];
 
 /// Library v20: the counter and its triggers. It may run again over them
@@ -56,13 +74,46 @@ pub(crate) fn create_triggers(
     table: &str,
 ) -> Result<(), CatalogError> {
     for event in ["INSERT", "UPDATE", "DELETE"] {
+        let when = match event {
+            "UPDATE" => watched_change(transaction, table)?,
+            _ => String::new(),
+        };
         transaction.execute_batch(&format!(
             "DROP TRIGGER IF EXISTS {name};
-             CREATE TRIGGER {name} AFTER {event} ON {table} BEGIN
+             CREATE TRIGGER {name} AFTER {event} ON {table}{when} BEGIN
                  UPDATE catalog_changes SET rule_inputs = rule_inputs + 1 WHERE id = 1;
              END;",
             name = trigger_name(table, event)
         ))?;
+    }
+    Ok(())
+}
+
+/// For a table with scan bookkeeping, a `WHEN` clause that holds if any
+/// other column changed; otherwise nothing, so every update counts.
+fn watched_change(transaction: &Transaction<'_>, table: &str) -> Result<String, CatalogError> {
+    let Some((_, ignored)) = SCAN_BOOKKEEPING.iter().find(|(name, _)| *name == table) else {
+        return Ok(String::new());
+    };
+    let columns: Vec<String> = transaction
+        .prepare("SELECT name FROM pragma_table_info(?1)")?
+        .query_map([table], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let changed: Vec<String> = columns
+        .iter()
+        .filter(|column| !ignored.contains(&column.as_str()))
+        .map(|column| format!("OLD.\"{column}\" IS NOT NEW.\"{column}\""))
+        .collect();
+    Ok(format!(
+        "\n                 WHEN {}",
+        changed.join("\n                   OR ")
+    ))
+}
+
+/// Library v22: the update triggers skip scan bookkeeping.
+pub(crate) fn migrate_scan_bookkeeping(transaction: &Transaction<'_>) -> Result<(), CatalogError> {
+    for (table, _) in SCAN_BOOKKEEPING {
+        create_triggers(transaction, table)?;
     }
     Ok(())
 }

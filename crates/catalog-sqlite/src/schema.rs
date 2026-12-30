@@ -126,6 +126,11 @@
 //! - `library` v21: drives on the old trial default, *Selected*, move to
 //!   *As viewed*, the default for new drives since #526. *None* and *All*
 //!   stay. Data only.
+//! - `library` v22: the `photos` and `library_roots` update triggers of
+//!   v20 leave `rule_inputs` alone when an update changes only scan
+//!   bookkeeping (`seen_scan`, `last_opened_unix_ms`), so rescanning unchanged files no longer recounts every
+//!   smart collection. See [`crate::rule_inputs::SCAN_BOOKKEEPING`].
+//!   Schema only.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -140,7 +145,7 @@ use crate::{CatalogError, unix_time_ms};
 /// The version of the `develop` component schema written by this build.
 pub const DEVELOP_COMPONENT_VERSION: i64 = 1;
 /// The version of the `library` component schema written by this build.
-pub const LIBRARY_COMPONENT_VERSION: i64 = 21;
+pub const LIBRARY_COMPONENT_VERSION: i64 = 22;
 /// How many pre-migration backups are kept next to a catalog.
 pub const RETAINED_BACKUPS: usize = 5;
 
@@ -287,6 +292,12 @@ const MIGRATIONS: &[Migration] = &[
         component: LIBRARY_COMPONENT,
         version: 21,
         apply: library_v21_viewed_previews,
+        rebuilds_tables: false,
+    },
+    Migration {
+        component: LIBRARY_COMPONENT,
+        version: 22,
+        apply: crate::rule_inputs::migrate_scan_bookkeeping,
         rebuilds_tables: false,
     },
 ];

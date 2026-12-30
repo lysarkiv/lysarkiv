@@ -700,8 +700,11 @@ fn a_library_v20_catalog_moves_selected_drives_to_as_viewed() {
     drop(raw);
 
     let mut library = Library::open(&workspace.catalog()).expect("migrate");
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 21);
-    assert_eq!(library.library_component_version().unwrap(), 21);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 22);
+    assert_eq!(
+        library.library_component_version().unwrap(),
+        LIBRARY_COMPONENT_VERSION
+    );
     assert!(
         catalog_sqlite::catalog_backups(&workspace.catalog())
             .unwrap()

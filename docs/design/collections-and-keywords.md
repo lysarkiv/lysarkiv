@@ -375,10 +375,11 @@ it is never out of date.
   the keywords above and synonyms, as Lightroom's keyword text rule does); rating also takes
   *is not*; capture date also takes *is on* and *is not in the last*.
 - **Counts** run on a worker thread with its own archive connection
-  (`apps/desktop/src/library/smart.rs`): every smart collection's count,
-  and every set's with one below it, at most twice a second after a
-  change (the UI's own writes say so at once, other connections' commits
-  show in `PRAGMA data_version`, polled every 250 ms). The worker also
+  (`apps/desktop/src/library/smart.rs`): every smart collection's count, and every set's with one below it, at most
+  twice a second after a change (the UI's own writes say so at once,
+  other connections' changes to what rules read show in
+  `catalog_changes.rule_inputs`, polled every 250 ms; a scan marking
+  unchanged files seen does not count). The worker also
   lists the photos of a smart source in the grid after each recount, so
   the grid follows its rules, and counts the editor's rules 150 ms after
   the last change. The UI thread never waits for a count.
