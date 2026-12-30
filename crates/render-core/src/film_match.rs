@@ -242,8 +242,9 @@ const SPEED_CONSTANT: f64 = 10.0;
 /// The log exposures [`SlideSpeed::of`] samples the film's curve at.
 const CURVE_LOG_E: (f64, f64, f64) = (-4.0, 4.0, 0.01);
 
-/// A slide film's speed points (ISO 2240), on its neutral green Status A
-/// curve, in the model's log exposure: `H_x` where the density is
+/// A slide film's speed points (ISO 2240), on its neutral ISO visual
+/// density curve (ISO 5-3, V(lambda) times illuminant A, as ISO 2240 asks),
+/// in the model's log exposure under the profile's reference light: `H_x` where the density is
 /// `D_min + 0.2` (the highlights) and `H_s` where it is `D_min + 2.0` (the
 /// shadows). The model's exposure has no lux-seconds, so only where a
 /// meter puts the scene relative to them is known: no speed in ISO.
@@ -285,7 +286,7 @@ impl SlideSpeed {
         let curve: Option<Vec<(f64, f64)>> = (0..=steps)
             .map(|i| {
                 let log_e = low + step * i as f64;
-                plan.neutral_status_a(log_e).map(|d| (log_e, d[1]))
+                plan.neutral_visual(log_e).map(|d| (log_e, d))
             })
             .collect();
         Self::from_curve(&curve?)
