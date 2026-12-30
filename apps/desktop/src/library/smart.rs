@@ -3,14 +3,16 @@
 //!
 //! A smart collection's photos are whatever its rules match now
 //! (`catalog_sqlite::CollectionRules`), so its count changes as photos are
-//! rated, flagged, keyworded or catalogued. A [`Counter`] thread with its
-//! own catalog connection counts every smart collection (and every set
-//! with one below it), at most twice a second, whenever what rules read
-//! changes: the UI's own writes say so at once, others' show in the
-//! catalog's `rule_inputs` counter, polled. Writes rules never read, such
-//! as the thumbnails made from Lightroom's previews, leave it (#518). It also lists the photos of the smart source the
-//! grid shows, so the grid follows its rules, and counts the editor's rules
-//! as they change (debounced), so typing never waits for a query.
+//! rated, flagged, keyworded or catalogued. A [`Counter`] thread at the
+//! utility QoS class, with its own catalog connection, counts every smart
+//! collection (and every set with one below it), at most twice a second,
+//! whenever what rules read changes: the UI's own writes say so at once,
+//! others' show in the catalog's `rule_inputs` counter, polled. Writes
+//! rules never read, such as the thumbnails made from Lightroom's previews
+//! or a scan marking unchanged files seen, leave it (#518). It also lists
+//! the photos of the smart source the grid shows, so the grid follows its
+//! rules, and counts the editor's rules as they change (debounced), so
+//! typing never waits for a query.
 //!
 //! The editor (`ui/smart.slint`) shows one row per rule, with groups one
 //! level deep. What is typed stays text here ([`DraftRule`]) until it is
@@ -92,7 +94,12 @@ impl Counter {
         let (outbox, answers) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("smart-counts".into())
-            .spawn(move || count_loop(&catalog, &inbox, &outbox, &notify))
+            .spawn(move || {
+                // Below the photo on screen and Develop: a count of a large
+                // catalog reads much of it.
+                crate::export::lower_priority();
+                count_loop(&catalog, &inbox, &outbox, &notify);
+            })
             .map_err(|error| eprintln!("library: could not start the smart counter: {error}"))
             .ok();
         Self {
