@@ -1531,9 +1531,12 @@ fn stops(a: f64, b: f64) -> f64 {
     (a / b).log2().abs()
 }
 
-/// A day shot: a slide scan needs about two stops more than the film's
-/// own 0 EV (the photo sits under mid grey, and the film replaces the base
-/// curve's lift), and then reads as bright as the photo. A print matches
+/// A day shot: a slide scan needs about one and a half stops more than the
+/// film's own 0 EV (the photo sits under mid grey, and the film replaces the
+/// base curve's lift), and then reads as bright as the photo. Without the
+/// slide scanner's brightening (`slide_view_gain`, on for new looks) it
+/// needed about two stops; the gain of 1.5 on the scanned light takes about
+/// 0.4 stop off the match (Provia 100F about 1.3 to 1.4 EV). A print matches
 /// with its Print exposure and keeps the Camera exposure.
 #[test]
 fn the_film_matches_the_brightness_of_a_day_shot() {
@@ -1542,7 +1545,7 @@ fn the_film_matches_the_brightness_of_a_day_shot() {
     let Some(pack) = starter() else { return };
     let provia = scanned(&pack, "fujifilm_provia_100f");
     let (frame, scan) = matched(&pack, &provia, 0.0);
-    assert!((1.7..2.5).contains(&scan.exposure_ev), "{scan:?}");
+    assert!((1.1..2.0).contains(&scan.exposure_ev), "{scan:?}");
     let shown = frame.brightness(&scan, scan.exposure_ev).unwrap();
     assert!(
         stops(shown, frame.target()) < 0.05,
