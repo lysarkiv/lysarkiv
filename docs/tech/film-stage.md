@@ -57,9 +57,13 @@ white films and black photos have no slide speed: `metered` returns `None`
 and they are matched. On the sunny park test photo, Velvia 50 comes out
 0.84 EV below the match and Kodachrome 64 0.91 EV below, which agrees with
 real rolls; a snowy scene comes out about 1.1 EV below, as it would on film.
-Some ISO 2240 details (the 0.2 and 2.0 densities above `D_min` and the
-constant 10) are written from memory of the standard rather than checked
-against its text. The model's exposure has no lux-seconds, so only the
+The 0.2 and 2.0 densities above `D_min`, the geometric mean and `10 / H_m`
+are checked against the published preview of ISO 2240:2003 (sections
+5.6.3 and 6.1.1). The 1982 edition took `H_s` at a tangent point instead.
+Two differences remain: the standard reads ISO visual density, not green
+Status A, and it expects the slope between the two points to fall between
+-1.4 and -1.8. K and q are from ISO 2720 and are not checked against its
+text. The model's exposure has no lux-seconds, so only the
 placement relative to the speed points is used, never a speed in ISO.
 
 The old switch, `develop.film.match`, is read once: `on` becomes `meter`
