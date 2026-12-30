@@ -44,7 +44,7 @@ slide scan as a careful photographer with a light meter would,
   `H_x` where the density is `D_min + 0.2` and `H_s` where it is
   `D_min + 2.0`; the speed point `H_m` is their geometric mean, and the
   speed is `10 / H_m` (`SlideSpeed`).
-- A reflected-light meter (ISO 2720, K 12.5, lens factor q 0.65) set to
+- A reflected-light meter (ISO 2720, K 12.5; lens factor q 0.65 from ISO 12232) set to
   that speed puts the scene's average at `q K / S = 0.8125 H_m`, 0.09
   below `log H_m`.
 - The scene's average is the centre-weighted mean of the film's linear
@@ -62,8 +62,12 @@ are checked against the published preview of ISO 2240:2003 (sections
 5.6.3 and 6.1.1). The 1982 edition took `H_s` at a tangent point instead.
 Two differences remain: the standard reads ISO visual density, not green
 Status A, and it expects the slope between the two points to fall between
--1.4 and -1.8. K and q are from ISO 2720 and are not checked against its
-text. The model's exposure has no lux-seconds, so only the
+-1.4 and -1.8. K 12.5 is the common choice within ISO 2720's range of
+10.6 to 13.4 (Canon, Nikon and Sekonic use 12.5, Minolta and Kenko 14),
+and q 0.65 is the typical value from ISO 12232. Both come from
+Wikipedia's Light meter and Film speed articles rather than the standards'
+text. Across that range of K, the placement moves by -0.24 to +0.16 EV.
+The model's exposure has no lux-seconds, so only the
 placement relative to the speed points is used, never a speed in ISO.
 
 The old switch, `develop.film.match`, is read once: `on` becomes `meter`
