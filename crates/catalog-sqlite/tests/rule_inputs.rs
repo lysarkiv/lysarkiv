@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use catalog_sqlite::{
     CacheEntry, FileIdentity, LIBRARY_COMPONENT_VERSION, Library, PhotoId, PreviewKind,
-    PreviewOrigin, RULE_INPUT_TABLES, ScanOutcome, SourceFile, Storage, catalog_backups,
-    rule_input_trigger,
+    PreviewOrigin, RULE_INPUT_TABLES, SCAN_BOOKKEEPING, ScanOutcome, SourceFile, Storage,
+    catalog_backups, rule_input_trigger,
 };
 use rusqlite::Connection;
 
@@ -38,13 +38,9 @@ impl Drop for Workspace {
     }
 }
 
-/// A catalog with two photos.
-fn catalog_with_photos(workspace: &Workspace) -> (Library, Vec<PhotoId>) {
-    let mut library = Library::open(&workspace.catalog()).expect("catalog");
+fn files(workspace: &Workspace) -> Vec<SourceFile> {
     let photos = workspace.0.join("photos");
-    let root = library.open_root(&photos).expect("root");
-    let scan = library.begin_scan(root.id).expect("scan");
-    let files: Vec<SourceFile> = ["a.raf", "b.raf"]
+    ["a.raf", "b.raf"]
         .iter()
         .map(|name| SourceFile {
             path: photos.join(name),
@@ -54,9 +50,17 @@ fn catalog_with_photos(workspace: &Workspace) -> (Library, Vec<PhotoId>) {
                 change_token: "ctime".to_owned(),
             },
         })
-        .collect();
+        .collect()
+}
+
+/// Scans the photos folder, finding `files`.
+fn rescan(library: &mut Library, workspace: &Workspace, files: &[SourceFile]) -> Vec<PhotoId> {
+    let root = library
+        .open_root(&workspace.0.join("photos"))
+        .expect("root");
+    let scan = library.begin_scan(root.id).expect("scan");
     let ids = library
-        .register(scan, &files)
+        .register(scan, files)
         .expect("register")
         .into_iter()
         .map(|registered| registered.photo.id)
@@ -64,6 +68,13 @@ fn catalog_with_photos(workspace: &Workspace) -> (Library, Vec<PhotoId>) {
     library
         .finish_scan(scan, ScanOutcome::Completed)
         .expect("finish");
+    ids
+}
+
+/// A catalog with two photos.
+fn catalog_with_photos(workspace: &Workspace) -> (Library, Vec<PhotoId>) {
+    let mut library = Library::open(&workspace.catalog()).expect("catalog");
+    let ids = rescan(&mut library, workspace, &files(workspace));
     (library, ids)
 }
 
@@ -120,6 +131,98 @@ fn thumbnails_leave_the_counter_and_a_rating_moves_it() {
 }
 
 #[test]
+fn rescanning_unchanged_files_leaves_the_counter_and_a_missing_one_moves_it() {
+    let workspace = Workspace::new("rescan");
+    let (mut library, _) = catalog_with_photos(&workspace);
+    let watcher = Library::open(&workspace.catalog()).expect("watcher");
+    let start = watcher.rule_input_changes().expect("counter");
+    let files = files(&workspace);
+    rescan(&mut library, &workspace, &files);
+    rescan(&mut library, &workspace, &files);
+    assert_eq!(watcher.rule_input_changes().expect("counter"), start);
+    // b.raf is gone: rules on availability see it.
+    rescan(&mut library, &workspace, &files[..1]);
+    let missing = watcher.rule_input_changes().expect("counter");
+    assert!(missing > start);
+    // Back again, online.
+    rescan(&mut library, &workspace, &files);
+    assert!(watcher.rule_input_changes().expect("counter") > missing);
+}
+
+/// The columns of `table`, and the SQL of its update trigger.
+fn update_trigger(raw: &Connection, table: &str) -> (Vec<String>, String) {
+    let columns = raw
+        .prepare("SELECT name FROM pragma_table_info(?1)")
+        .expect("columns")
+        .query_map([table], |row| row.get(0))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("columns");
+    let sql = raw
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = ?1",
+            [rule_input_trigger(table, "UPDATE")],
+            |row| row.get(0),
+        )
+        .expect("trigger");
+    (columns, sql)
+}
+
+/// A column added to a table with scan bookkeeping must be watched too:
+/// its migration has to create the triggers again, or list it.
+#[test]
+fn update_triggers_watch_every_column_but_scan_bookkeeping() {
+    let workspace = Workspace::new("columns");
+    drop(Library::open(&workspace.catalog()).expect("catalog"));
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    for (table, ignored) in SCAN_BOOKKEEPING {
+        let (columns, sql) = update_trigger(&raw, table);
+        for column in &columns {
+            let watched = sql.contains(&format!("OLD.\"{column}\" IS NOT NEW.\"{column}\""));
+            assert_eq!(
+                watched,
+                !ignored.contains(&column.as_str()),
+                "{table}.{column} in {sql}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_v21_archive_migrates_to_v22_and_rescans_leave_the_counter() {
+    let workspace = Workspace::new("v21");
+    let (library, _) = catalog_with_photos(&workspace);
+    drop(library);
+    // Back to v21: every update to photos counts.
+    let raw = Connection::open(workspace.catalog()).expect("raw");
+    let name = rule_input_trigger("photos", "UPDATE");
+    raw.execute_batch(&format!(
+        "DROP TRIGGER {name};
+         CREATE TRIGGER {name} AFTER UPDATE ON photos BEGIN
+             UPDATE catalog_changes SET rule_inputs = rule_inputs + 1 WHERE id = 1;
+         END;
+         UPDATE catalog_components SET version = 21 WHERE component = 'library';"
+    ))
+    .expect("downgrade");
+    drop(raw);
+
+    let mut library = Library::open(&workspace.catalog()).expect("migrate");
+    assert_eq!(
+        library.library_component_version().expect("version"),
+        LIBRARY_COMPONENT_VERSION
+    );
+    assert!(
+        catalog_backups(&workspace.catalog())
+            .expect("backups")
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with("-before-library-v22"))
+    );
+    let start = library.rule_input_changes().expect("counter");
+    rescan(&mut library, &workspace, &files(&workspace));
+    assert_eq!(library.rule_input_changes().expect("counter"), start);
+}
+
+#[test]
 fn a_v19_archive_migrates_to_v20_keeping_its_photos() {
     let workspace = Workspace::new("v19");
     let (mut library, ids) = catalog_with_photos(&workspace);
@@ -158,7 +261,7 @@ fn a_v19_archive_migrates_to_v20_keeping_its_photos() {
         library.library_component_version().expect("version"),
         LIBRARY_COMPONENT_VERSION
     );
-    assert_eq!(LIBRARY_COMPONENT_VERSION, 21);
+    assert_eq!(LIBRARY_COMPONENT_VERSION, 22);
     assert!(
         catalog_backups(&workspace.catalog())
             .expect("backups")

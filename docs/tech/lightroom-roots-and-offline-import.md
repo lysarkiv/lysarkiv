@@ -114,7 +114,12 @@ slow. What changed:
   rules read (`catalog_sqlite::RULE_INPUT_TABLES`). The counter polls
   that instead. A rebuild of one of those tables in a later migration
   must call `rule_inputs::create_triggers` again; a test checks every
-  table has its triggers.
+  table has its triggers. Library v22 leaves the counter alone when an
+  update changes only scan bookkeeping (`catalog_sqlite::SCAN_BOOKKEEPING`:
+  `photos.seen_scan`, `library_roots.last_opened_unix_ms`), so rescanning
+  unchanged files no longer recounts; a test checks the update triggers
+  watch every other column, so a column added later must be listed there
+  or have its triggers created again.
 - **Opening a folder.** `Library::first_photos_in_folder` reads the
   first 400 photos in path order through the `photos_source` index
   (6 ms); the grid shows them at once. A worker (`folder_load.rs`)

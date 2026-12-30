@@ -125,7 +125,7 @@ pub use relink::{
     DestinationRow, MoveAlternative, MoveProposal, RelinkRecord, RelinkSource, RelinkSubject,
     RelinkTarget, RemovalSummary, RemovedPhotos, Restored,
 };
-pub use rule_inputs::{RULE_INPUT_TABLES, trigger_name as rule_input_trigger};
+pub use rule_inputs::{RULE_INPUT_TABLES, SCAN_BOOKKEEPING, trigger_name as rule_input_trigger};
 pub use schema::{
     DEVELOP_COMPONENT_VERSION, LIBRARY_COMPONENT_VERSION, RETAINED_BACKUPS, catalog_backups,
 };
