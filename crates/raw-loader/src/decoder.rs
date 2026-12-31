@@ -50,6 +50,9 @@ pub struct CameraRaw {
     /// `None` while a re-decode is unfinished (it was cancelled or failed),
     /// when the samples are a mix of both.
     jpeg_xl_decoding: Option<JpegXlDecoding>,
+    /// A three-colour DNG's own camera colour (balance and calibration
+    /// folded in), which process 19 develops with; `None` for other files.
+    pub(crate) dng_colour: Option<crate::dng::DngColour>,
 }
 
 impl CameraRaw {
@@ -334,6 +337,11 @@ impl RawDecoder {
             None
         };
 
+        let dng_colour = if raw.cpp == 3 || !linear {
+            crate::dng::dng_colour(file.buf())
+        } else {
+            None
+        };
         let width = u32::try_from(raw.width).map_err(|_| DomainError::DimensionsTooLarge)?;
         let height = u32::try_from(raw.height).map_err(|_| DomainError::DimensionsTooLarge)?;
         let metadata = CameraMetadata {
@@ -402,6 +410,7 @@ impl RawDecoder {
             chromatic_corrected: false,
             jpeg_xl_decoding: decoded_as,
             jpeg_xl: frame,
+            dng_colour,
         };
         // A frame `rawler` decoded (not XYB, or not patched into a proxy) is
         // decoded so, or takes the metadata of that decoding, here.

@@ -13,6 +13,11 @@ const AS_SHOT_WHITE_XY: u16 = 0xc629;
 const COMPRESSION: u16 = 0x0103;
 /// JPEG XL (DNG 1.7).
 const JPEG_XL: i64 = 52546;
+const COLOR_MATRIX: [u16; 2] = [0xc621, 0xc622];
+const CAMERA_CALIBRATION: [u16; 2] = [0xc623, 0xc624];
+const CALIBRATION_ILLUMINANT: [u16; 2] = [0xc65a, 0xc65b];
+const CAMERA_CALIBRATION_SIGNATURE: u16 = 0xc6f3;
+const PROFILE_CALIBRATION_SIGNATURE: u16 = 0xc6f4;
 
 /// Whether the file is a DNG: a TIFF whose IFD0 has `DNGVersion`, which is
 /// also how `rawler` picks its DNG decoder.
@@ -67,7 +72,8 @@ pub(crate) fn analog_balance(file: &[u8]) -> Option<[f32; 3]> {
 /// Folds `balance` into a DNG `ColorMatrix` (XYZ to camera, a row per
 /// camera channel), as the DNG specification's `AB · CC · CM` does: the
 /// rawler 0.7 colour matrices leave it out. `CameraCalibration` is not
-/// applied.
+/// applied here; process 19 develops with [`DngColour`], which applies
+/// both.
 pub(crate) fn apply_analog_balance(matrix: &mut [f32], balance: [f32; 3]) {
     for (row, gain) in matrix.chunks_exact_mut(3).zip(balance) {
         for value in row {
@@ -104,6 +110,101 @@ pub(crate) fn fold_analog_balance<'a>(
         }
     }
     true
+}
+
+/// A three-colour DNG's own camera colour, read from IFD0 for process 19
+/// (see [`crate::CameraColour::DualIlluminant`]): each calibration's
+/// `ColorMatrix` with the file's `AnalogBalance` and that calibration's
+/// `CameraCalibration` folded in, `AB · CC · CM`, as the DNG SDK folds
+/// them before it interpolates between calibrations. rawler 0.7 reads the
+/// colour matrices but neither balance nor calibration.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DngColour {
+    /// `(CalibrationIlluminant, AB · CC · CM)` per calibration, in the
+    /// file's order: the first, then the second when the file has one.
+    pub(crate) calibrations: Vec<(u16, image_domain::Matrix3)>,
+    /// `AsShotWhiteXY` when the file records the as-shot white that way
+    /// (and no `AsShotNeutral`): its as-shot multipliers then come from
+    /// the whole model, balance and calibration included.
+    pub(crate) as_shot_white: Option<image_domain::Chromaticity>,
+}
+
+/// IFD0's [`DngColour`]; `None` for a file that is not a DNG, or whose
+/// `ColorMatrix1` is missing or not 3×3 (a four-colour camera).
+///
+/// `CameraCalibration` is used, as the specification and the DNG SDK use
+/// it, only when it is 3×3 and the file's `CameraCalibrationSignature`
+/// equals its `ProfileCalibrationSignature` (both missing counts as equal):
+/// a calibration measured for one camera body is not applied to a profile
+/// made for another. A missing or unusable `AnalogBalance` is unity.
+pub(crate) fn dng_colour(file: &[u8]) -> Option<DngColour> {
+    let ifd = Tiff::parse(file)?.first_ifd()?;
+    ifd.entry(DNG_VERSION)?;
+    let matrix = |tag: u16| -> Option<[[f64; 3]; 3]> {
+        let entry = ifd.entry(tag)?;
+        if entry.rational(9).is_some() {
+            return None;
+        }
+        let mut matrix = [[0.0; 3]; 3];
+        for (index, value) in matrix.iter_mut().flatten().enumerate() {
+            *value = entry.rational(index)?;
+        }
+        Some(matrix)
+    };
+    let signature = |tag: u16| ifd.entry(tag).and_then(|entry| entry.text());
+    let calibrated =
+        signature(CAMERA_CALIBRATION_SIGNATURE) == signature(PROFILE_CALIBRATION_SIGNATURE);
+    let balance = analog_balance(file).map_or([1.0; 3], |gains| gains.map(f64::from));
+    let mut calibrations = Vec::new();
+    for index in 0..2 {
+        let Some(color) = matrix(COLOR_MATRIX[index]) else {
+            break;
+        };
+        let illuminant = ifd
+            .entry(CALIBRATION_ILLUMINANT[index])
+            .and_then(|entry| entry.uint16())
+            .unwrap_or(0);
+        let camera = calibrated
+            .then(|| matrix(CAMERA_CALIBRATION[index]))
+            .flatten();
+        calibrations.push((illuminant, fold_colour(balance, camera, &color)));
+    }
+    if calibrations.is_empty() {
+        return None;
+    }
+    let as_shot_white = if ifd.entry(AS_SHOT_NEUTRAL).is_none() {
+        ifd.entry(AS_SHOT_WHITE_XY).and_then(|entry| {
+            let (x, y) = (entry.rational(0)?, entry.rational(1)?);
+            (x > 0.0 && y > 0.0 && x + y < 1.0).then(|| image_domain::Chromaticity::new(x, y))
+        })
+    } else {
+        None
+    };
+    Some(DngColour {
+        calibrations,
+        as_shot_white,
+    })
+}
+
+/// `AB · CC · CM` (CC the identity when `None`), in `f64`, narrowed once.
+fn fold_colour(
+    balance: [f64; 3],
+    calibration: Option<[[f64; 3]; 3]>,
+    color: &[[f64; 3]; 3],
+) -> image_domain::Matrix3 {
+    let calibrated = match calibration {
+        Some(camera) => std::array::from_fn(|row| {
+            std::array::from_fn(|column| {
+                (0..3)
+                    .map(|k| camera[row][k] * color[k][column])
+                    .sum::<f64>()
+            })
+        }),
+        None => *color,
+    };
+    std::array::from_fn(|row| {
+        std::array::from_fn(|column| (balance[row] * calibrated[row][column]) as f32)
+    })
 }
 
 /// The camera profile a DNG embeds in IFD0, for rendering (#284; see
@@ -247,5 +348,128 @@ mod tests {
         let mut unchanged = matrix.clone();
         assert!(!fold_analog_balance(&plain, [&mut unchanged], &mut as_shot));
         assert_eq!(unchanged, matrix);
+    }
+
+    fn rationals(values: &[f64]) -> Vec<(i64, i64)> {
+        values
+            .iter()
+            .map(|value| ((value * 10000.0).round() as i64, 10000))
+            .collect()
+    }
+
+    const CM_A: [f64; 9] = [0.65, -0.12, -0.05, -0.38, 1.12, 0.29, -0.05, 0.17, 0.62];
+    const CM_D65: [f64; 9] = [0.86, -0.32, -0.04, -0.42, 1.26, 0.18, -0.08, 0.21, 0.60];
+    const CC_1: [f64; 9] = [1.05, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.95];
+    const CC_2: [f64; 9] = [0.98, 0.01, 0.0, 0.0, 1.0, 0.0, 0.0, -0.02, 1.04];
+
+    fn calibrated_dng(writer: &Writer, signatures: (Option<&str>, Option<&str>)) -> Vec<u8> {
+        let mut fields = vec![
+            writer.field_bytes(DNG_VERSION, 1, &[1, 6, 0, 0]),
+            writer.field_rationals(COLOR_MATRIX[0], true, &rationals(&CM_A)),
+            writer.field_rationals(COLOR_MATRIX[1], true, &rationals(&CM_D65)),
+            writer.field_rationals(CAMERA_CALIBRATION[0], true, &rationals(&CC_1)),
+            writer.field_rationals(CAMERA_CALIBRATION[1], true, &rationals(&CC_2)),
+            writer.field_u16(CALIBRATION_ILLUMINANT[0], &[17]),
+            writer.field_u16(CALIBRATION_ILLUMINANT[1], &[21]),
+            writer.field_rationals(ANALOG_BALANCE, false, &[(2, 1), (1, 1), (3, 2)]),
+            writer.field_rationals(AS_SHOT_WHITE_XY, false, &[(3457, 10000), (3585, 10000)]),
+        ];
+        if let Some(text) = signatures.0 {
+            fields.push(writer.field_ascii(CAMERA_CALIBRATION_SIGNATURE, text));
+        }
+        if let Some(text) = signatures.1 {
+            fields.push(writer.field_ascii(PROFILE_CALIBRATION_SIGNATURE, text));
+        }
+        writer.tiff(fields)
+    }
+
+    /// `AB · CC · CM`, written out by hand.
+    fn folded(balance: [f64; 3], calibration: &[f64; 9], color: &[f64; 9]) -> [[f32; 3]; 3] {
+        std::array::from_fn(|row| {
+            std::array::from_fn(|column| {
+                let sum: f64 = (0..3)
+                    .map(|k| calibration[row * 3 + k] * color[k * 3 + column])
+                    .sum();
+                (balance[row] * sum) as f32
+            })
+        })
+    }
+
+    #[test]
+    fn folds_the_balance_and_each_calibration_into_its_colour_matrix() {
+        let writer = Writer {
+            little_endian: false,
+        };
+        let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let balance = [2.0, 1.0, 1.5];
+        for (signatures, applied) in [
+            ((None, None), true),
+            (
+                (Some("com.example camera"), Some("com.example camera")),
+                true,
+            ),
+            ((Some("com.example camera"), None), false),
+            ((Some("com.example camera"), Some("another body")), false),
+        ] {
+            let colour = dng_colour(&calibrated_dng(&writer, signatures)).expect("colour");
+            let (cc_1, cc_2) = if applied {
+                (CC_1, CC_2)
+            } else {
+                (identity, identity)
+            };
+            assert_eq!(colour.calibrations.len(), 2);
+            assert_eq!(colour.calibrations[0].0, 17);
+            assert_eq!(colour.calibrations[1].0, 21);
+            for (actual, expected) in [
+                (colour.calibrations[0].1, folded(balance, &cc_1, &CM_A)),
+                (colour.calibrations[1].1, folded(balance, &cc_2, &CM_D65)),
+            ] {
+                for (a, e) in actual.iter().flatten().zip(expected.iter().flatten()) {
+                    assert!(
+                        (a - e).abs() < 1e-6,
+                        "{signatures:?}: {actual:?} vs {expected:?}"
+                    );
+                }
+            }
+            let white = colour.as_shot_white.expect("as-shot white");
+            assert!((white.x - 0.3457).abs() < 1e-9 && (white.y - 0.3585).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn colour_is_read_only_from_a_three_colour_dng() {
+        let writer = Writer {
+            little_endian: true,
+        };
+        let four_colour = writer.tiff(vec![
+            writer.field_bytes(DNG_VERSION, 1, &[1, 4, 0, 0]),
+            writer.field_rationals(COLOR_MATRIX[0], true, &rationals(&[0.5; 12])),
+        ]);
+        assert_eq!(dng_colour(&four_colour), None);
+        let not_dng = writer.tiff(vec![writer.field_rationals(
+            COLOR_MATRIX[0],
+            true,
+            &rationals(&CM_D65),
+        )]);
+        assert_eq!(dng_colour(&not_dng), None);
+        let single = writer.tiff(vec![
+            writer.field_bytes(DNG_VERSION, 1, &[1, 4, 0, 0]),
+            writer.field_rationals(COLOR_MATRIX[0], true, &rationals(&CM_D65)),
+            writer.field_rationals(AS_SHOT_NEUTRAL, false, &[(1, 2), (1, 1), (1, 2)]),
+            writer.field_rationals(AS_SHOT_WHITE_XY, false, &[(3127, 10000), (3290, 10000)]),
+        ]);
+        let colour = dng_colour(&single).expect("colour");
+        assert_eq!(
+            colour.calibrations,
+            [(
+                0,
+                folded(
+                    [1.0; 3],
+                    &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                    &CM_D65
+                )
+            )]
+        );
+        assert_eq!(colour.as_shot_white, None);
     }
 }

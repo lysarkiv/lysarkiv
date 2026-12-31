@@ -571,16 +571,42 @@ impl WorkingCalibration {
     /// This calibration under `colour`: for
     /// [`CameraColour::DualIlluminant`], the camera's colour matrices
     /// (when it has usable three-colour ones), with the camera-to-working
-    /// matrix for the as-shot white balance.
-    fn with_colour(
+    /// matrix for the as-shot white balance. A DNG's are its own, with its
+    /// `AnalogBalance` and `CameraCalibration` folded in
+    /// ([`crate::dng::DngColour`]), and an as-shot white recorded as
+    /// `AsShotWhiteXY` is turned into multipliers through them.
+    fn with_colour(self, camera: &CameraRaw, colour: CameraColour) -> Result<Self, DevelopError> {
+        self.with_model(colour, camera.dng_colour.as_ref(), &camera.raw.color_matrix)
+    }
+
+    /// [`Self::with_colour`] for a camera with the DNG colour `dng` (when
+    /// it is a DNG) and `rawler`'s colour `matrices`.
+    fn with_model(
         mut self,
-        camera: &CameraRaw,
         colour: CameraColour,
+        dng: Option<&crate::dng::DngColour>,
+        matrices: &HashMap<Illuminant, Vec<f32>>,
     ) -> Result<Self, DevelopError> {
         self.colour = colour;
         if colour == CameraColour::DualIlluminant {
-            self.calibrations = camera_calibrations(&camera.raw.color_matrix);
+            self.calibrations = match dng {
+                Some(dng) => image_domain::CameraCalibrations::new(&dng.calibrations),
+                None => camera_calibrations(matrices),
+            };
             if let Some(calibrations) = &self.calibrations {
+                if let Some(white) = dng.and_then(|dng| dng.as_shot_white) {
+                    let neutral = calibrations.neutral_for_white(white);
+                    if neutral
+                        .iter()
+                        .all(|value| value.is_finite() && *value > 0.0)
+                    {
+                        let green = f64::from(self.white_balance[1]) * neutral[1];
+                        for (multiplier, value) in self.white_balance.iter_mut().zip(neutral) {
+                            *multiplier = (green / value) as f32;
+                        }
+                        self.as_shot = self.white_balance;
+                    }
+                }
                 let neutral = self.white_balance_neutral();
                 let matrix = calibrations.balanced_to_working(neutral).ok_or_else(|| {
                     DevelopError::Development("camera colour matrices are singular".into())
@@ -1030,6 +1056,85 @@ mod tests {
             worst_dual = worst_dual.max(error(mul(&dual, balanced)));
         }
         (worst_single, worst_dual)
+    }
+
+    /// A DNG whose camera applied an analogue balance and whose body has a
+    /// calibration (X-T3 D65 matrix as `ColorMatrix1`): process 19 develops
+    /// scene colours to their own values, while the bare colour matrix (as
+    /// rawler reads it) is off by the balance and calibration.
+    #[test]
+    fn a_dng_develops_through_its_balance_and_calibration() {
+        let cm: [[f64; 3]; 3] = std::array::from_fn(|r| {
+            std::array::from_fn(|c| f64::from(x_t3()[&Illuminant::D65][r * 3 + c]))
+        });
+        let balance = [1.6, 1.0, 1.3];
+        let calibration = [[1.08, 0.0, 0.01], [0.0, 1.0, 0.0], [-0.02, 0.0, 0.93]];
+        let response: [[f64; 3]; 3] = std::array::from_fn(|r| {
+            std::array::from_fn(|c| {
+                balance[r] * (0..3).map(|k| calibration[r][k] * cm[k][c]).sum::<f64>()
+            })
+        });
+        let dng = crate::dng::DngColour {
+            calibrations: vec![(21, response.map(|row| row.map(|value| value as f32)))],
+            as_shot_white: None,
+        };
+        let d65 = [0.95047, 1.0, 1.08883];
+        let neutral = mul(&response, d65);
+        let multipliers = neutral.map(|value| (neutral[1] / value) as f32);
+        let wb = [multipliers[0], multipliers[1], multipliers[2], f32::NAN];
+        let matrix = &x_t3()[&Illuminant::D65];
+        let develop = |dng: Option<&crate::dng::DngColour>| {
+            WorkingCalibration::new(matrix, wb, HighlightMode::Unclipped, "test")
+                .unwrap()
+                .with_model(CameraColour::DualIlluminant, dng, &x_t3())
+                .unwrap()
+                .camera_to_working()
+                .map(|row| row.map(f64::from))
+        };
+        let (with_dng, bare) = (develop(Some(&dng)), develop(None));
+        let (mut worst_dng, mut worst_bare) = (0.0_f64, 0.0_f64);
+        for colour in [
+            [0.40, 0.05, 0.04],
+            [0.04, 0.06, 0.35],
+            [0.42, 0.26, 0.18],
+            [0.03, 0.30, 0.38],
+        ] {
+            let camera = mul(&response, mul(&SRGB_TO_XYZ, colour));
+            let balanced: [f64; 3] = std::array::from_fn(|c| camera[c] * f64::from(multipliers[c]));
+            // The develop puts the white at the neutral's green, not at 1.
+            let error = |developed: [f64; 3]| {
+                (0..3)
+                    .map(|c| (developed[c] / neutral[1] - colour[c]).abs())
+                    .fold(0.0, f64::max)
+            };
+            worst_dng = worst_dng.max(error(mul(&with_dng, balanced)));
+            worst_bare = worst_bare.max(error(mul(&bare, balanced)));
+        }
+        assert!(worst_dng < 2e-3, "with balance and calibration {worst_dng}");
+        assert!(worst_bare > 2e-2, "bare matrix {worst_bare}");
+
+        // An as-shot white recorded as AsShotWhiteXY becomes the multipliers
+        // of that white through the whole model.
+        let from_white = crate::dng::DngColour {
+            as_shot_white: Some(image_domain::Chromaticity::new(0.31271, 0.32902)),
+            ..dng
+        };
+        let as_shot = WorkingCalibration::new(
+            matrix,
+            [1.0, 1.0, 1.0, f32::NAN],
+            HighlightMode::Unclipped,
+            "test",
+        )
+        .unwrap()
+        .with_model(CameraColour::DualIlluminant, Some(&from_white), &x_t3())
+        .unwrap()
+        .as_shot_multipliers();
+        for c in 0..3 {
+            assert!(
+                (as_shot[c] - multipliers[c]).abs() < 2e-3,
+                "{as_shot:?} vs {multipliers:?}"
+            );
+        }
     }
 
     #[test]
