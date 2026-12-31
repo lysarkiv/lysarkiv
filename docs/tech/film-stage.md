@@ -88,9 +88,9 @@ gain does not move it, and grey-referenced couplers keep greys on the
 film's published curves, so they don't move it either. Prints, negatives,
 black and white films and black photos have no slide speed: `metered`
 returns `None` and they are matched. On the sunny park test photo, Velvia
-50 is metered at +0.28 EV, 0.92 EV below the match (+1.20), and Kodachrome
-64 at -0.08 EV, 1.20 EV below the match (+1.12). Velvia agrees with real
-rolls; Kodachrome 64 comes out about 0.1 EV darker than real rolls
+50 is metered at +0.24 EV, 0.92 EV below the match (+1.16), and Kodachrome
+64 at -0.13 EV, 1.21 EV below the match (+1.08). Velvia agrees with real
+rolls; Kodachrome 64 comes out about 0.15 EV darker than real rolls
 suggest. A snowy scene comes out darker still, as it would on film.
 Differences of up to about 0.3 EV between two careful placements are a
 photographer's taste, and the Exposure slider covers them.
