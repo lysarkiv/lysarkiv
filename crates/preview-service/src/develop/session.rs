@@ -2782,6 +2782,8 @@ impl DevelopView {
             grading: self.params.final_pass.grading,
             vignettes,
             profile: self.params.final_pass.profile,
+            // The Develop view draws sRGB.
+            output: image_domain::OutputSpace::Srgb,
         }
     }
 
@@ -3491,6 +3493,7 @@ mod tests {
             grading: None,
             vignettes: Vignettes::OFF,
             profile: None,
+            output: image_domain::OutputSpace::Srgb,
         };
         let small = reduced(&view, 3);
         assert_eq!((small.width, small.height), (1707, 960));

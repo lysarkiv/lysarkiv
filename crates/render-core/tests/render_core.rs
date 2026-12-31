@@ -1248,6 +1248,7 @@ fn renders_sample_the_framing_map_of(settings: &DevelopSettings, window: PixelRe
         grading: None,
         vignettes,
         profile: None,
+        output: render_core::OutputSpace::Srgb,
     };
     let mut worst = 0_u8;
     for y in 0..window.height {

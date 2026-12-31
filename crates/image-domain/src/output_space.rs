@@ -129,7 +129,7 @@ fn in_display_gamut(rgb: [f32; 3]) -> bool {
 /// their lightness and hue) come back exactly as
 /// [`OutputSpace::from_rec709`] gives them. Lightness at or above white
 /// gives white, at or below black gives black. The CPU twin of
-/// `compress_gamut` in the viewport renderer's `display.wgsl` (sRGB).
+/// `compress_gamut` in the viewport renderer's `display.wgsl`.
 pub fn compress_display_gamut(rgb: [f32; 3], output: OutputSpace) -> [f32; 3] {
     let lab = rows(&LMS_TO_OKLAB, rows(&REC709_TO_LMS, rgb).map(signed_cbrt));
     if lab[0] >= 1.0 {

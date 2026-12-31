@@ -102,8 +102,10 @@ strong colours. Under process 19:
   Display P3) in OkLab at the same lightness and hue
   (`image_domain::compress_display_gamut`, `compress_gamut` in
   `display.wgsl`). Colours below 0.95 of the gamut edge's chroma are
-  unchanged; above it a soft knee reaches the edge. The GPU preview
-  compresses into sRGB, an export into its own output space.
+  unchanged; above it a soft knee reaches the edge. The GPU final pass
+  compresses into the output space its `ComposeView::output` names, as
+  the CPU export does, so a GPU render in Display P3 matches a P3 export.
+  The Develop view itself draws sRGB.
 - A film look reads the signed colour instead of colour clipped to
   non-negative (`before_film_at`, film mode 1 in `tiled.wgsl`).
 
