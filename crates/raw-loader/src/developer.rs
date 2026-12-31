@@ -590,7 +590,7 @@ impl WorkingCalibration {
         self.colour = colour;
         if colour == CameraColour::DualIlluminant {
             self.calibrations = match dng {
-                Some(dng) => image_domain::CameraCalibrations::new(&dng.calibrations),
+                Some(dng) => image_domain::CameraCalibrations::from_dng(&dng.calibrations),
                 None => camera_calibrations(matrices),
             };
             if let Some(calibrations) = &self.calibrations {
@@ -1075,7 +1075,11 @@ mod tests {
             })
         });
         let dng = crate::dng::DngColour {
-            calibrations: vec![(21, response.map(|row| row.map(|value| value as f32)))],
+            calibrations: vec![image_domain::IlluminantCalibration {
+                illuminant: 21,
+                white: None,
+                color_matrix: response.map(|row| row.map(|value| value as f32)),
+            }],
             as_shot_white: None,
         };
         let d65 = [0.95047, 1.0, 1.08883];

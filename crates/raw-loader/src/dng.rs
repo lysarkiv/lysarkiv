@@ -13,9 +13,11 @@ const AS_SHOT_WHITE_XY: u16 = 0xc629;
 const COMPRESSION: u16 = 0x0103;
 /// JPEG XL (DNG 1.7).
 const JPEG_XL: i64 = 52546;
-const COLOR_MATRIX: [u16; 2] = [0xc621, 0xc622];
-const CAMERA_CALIBRATION: [u16; 2] = [0xc623, 0xc624];
-const CALIBRATION_ILLUMINANT: [u16; 2] = [0xc65a, 0xc65b];
+const COLOR_MATRIX: [u16; 3] = [0xc621, 0xc622, 0xcd33];
+const CAMERA_CALIBRATION: [u16; 3] = [0xc623, 0xc624, 0xcd32];
+const CALIBRATION_ILLUMINANT: [u16; 3] = [0xc65a, 0xc65b, 0xcd31];
+/// DNG 1.6: the white of an illuminant whose code is 255 ("other").
+const ILLUMINANT_DATA: [u16; 3] = [0xcd35, 0xcd36, 0xcd37];
 const CAMERA_CALIBRATION_SIGNATURE: u16 = 0xc6f3;
 const PROFILE_CALIBRATION_SIGNATURE: u16 = 0xc6f4;
 
@@ -70,7 +72,7 @@ pub(crate) fn analog_balance(file: &[u8]) -> Option<[f32; 3]> {
 }
 
 /// Folds `balance` into a DNG `ColorMatrix` (XYZ to camera, a row per
-/// camera channel), as the DNG specification's `AB · CC · CM` does: the
+/// camera channel), as the DNG specification's `AB * CC * CM` does: the
 /// rawler 0.7 colour matrices leave it out. `CameraCalibration` is not
 /// applied here; process 19 develops with [`DngColour`], which applies
 /// both.
@@ -115,14 +117,16 @@ pub(crate) fn fold_analog_balance<'a>(
 /// A three-colour DNG's own camera colour, read from IFD0 for process 19
 /// (see [`crate::CameraColour::DualIlluminant`]): each calibration's
 /// `ColorMatrix` with the file's `AnalogBalance` and that calibration's
-/// `CameraCalibration` folded in, `AB · CC · CM`, as the DNG SDK folds
+/// `CameraCalibration` folded in, `AB * CC * CM`, as the DNG SDK folds
 /// them before it interpolates between calibrations. rawler 0.7 reads the
-/// colour matrices but neither balance nor calibration.
+/// first two colour matrices but neither balance nor calibration, nor
+/// DNG 1.6's third calibration and `IlluminantData`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DngColour {
-    /// `(CalibrationIlluminant, AB · CC · CM)` per calibration, in the
-    /// file's order: the first, then the second when the file has one.
-    pub(crate) calibrations: Vec<(u16, image_domain::Matrix3)>,
+    /// The illuminant, its `IlluminantData` white and `AB * CC * CM` per
+    /// calibration, in the file's order: the first, then the second and
+    /// the third (DNG 1.6) when the file has them.
+    pub(crate) calibrations: Vec<image_domain::IlluminantCalibration>,
     /// `AsShotWhiteXY` when the file records the as-shot white that way
     /// (and no `AsShotNeutral`): its as-shot multipliers then come from
     /// the whole model, balance and calibration included.
@@ -156,7 +160,7 @@ pub(crate) fn dng_colour(file: &[u8]) -> Option<DngColour> {
         signature(CAMERA_CALIBRATION_SIGNATURE) == signature(PROFILE_CALIBRATION_SIGNATURE);
     let balance = analog_balance(file).map_or([1.0; 3], |gains| gains.map(f64::from));
     let mut calibrations = Vec::new();
-    for index in 0..2 {
+    for index in 0..3 {
         let Some(color) = matrix(COLOR_MATRIX[index]) else {
             break;
         };
@@ -167,7 +171,13 @@ pub(crate) fn dng_colour(file: &[u8]) -> Option<DngColour> {
         let camera = calibrated
             .then(|| matrix(CAMERA_CALIBRATION[index]))
             .flatten();
-        calibrations.push((illuminant, fold_colour(balance, camera, &color)));
+        calibrations.push(image_domain::IlluminantCalibration {
+            illuminant,
+            white: ifd
+                .entry(ILLUMINANT_DATA[index])
+                .and_then(|entry| illuminant_white(&entry)),
+            color_matrix: fold_colour(balance, camera, &color),
+        });
     }
     if calibrations.is_empty() {
         return None;
@@ -186,7 +196,24 @@ pub(crate) fn dng_colour(file: &[u8]) -> Option<DngColour> {
     })
 }
 
-/// `AB · CC · CM` (CC the identity when `None`), in `f64`, narrowed once.
+/// The white an `IlluminantData` tag records as an `x`, `y` chromaticity
+/// (data type 0). A spectral power distribution (data type 1) is `None`:
+/// turning it into a white needs the CIE 1931 observer, which this crate
+/// does not carry, so such an illuminant counts as unknown.
+fn illuminant_white(entry: &crate::details::tiff::Entry<'_>) -> Option<image_domain::Chromaticity> {
+    let data = entry.as_tiff();
+    if data.u16_at(0)? != 0 {
+        return None;
+    }
+    let rational = |at: usize| {
+        let (numerator, denominator) = (data.u32_at(at)?, data.u32_at(at + 4)?);
+        (denominator != 0).then(|| f64::from(numerator) / f64::from(denominator))
+    };
+    let (x, y) = (rational(2)?, rational(10)?);
+    (x > 0.0 && y > 0.0 && x + y < 1.0).then(|| image_domain::Chromaticity::new(x, y))
+}
+
+/// `AB * CC * CM` (CC the identity when `None`), in `f64`, narrowed once.
 fn fold_colour(
     balance: [f64; 3],
     calibration: Option<[[f64; 3]; 3]>,
@@ -383,7 +410,7 @@ mod tests {
         writer.tiff(fields)
     }
 
-    /// `AB · CC · CM`, written out by hand.
+    /// `AB * CC * CM`, written out by hand.
     fn folded(balance: [f64; 3], calibration: &[f64; 9], color: &[f64; 9]) -> [[f32; 3]; 3] {
         std::array::from_fn(|row| {
             std::array::from_fn(|column| {
@@ -418,11 +445,17 @@ mod tests {
                 (identity, identity)
             };
             assert_eq!(colour.calibrations.len(), 2);
-            assert_eq!(colour.calibrations[0].0, 17);
-            assert_eq!(colour.calibrations[1].0, 21);
+            assert_eq!(colour.calibrations[0].illuminant, 17);
+            assert_eq!(colour.calibrations[1].illuminant, 21);
             for (actual, expected) in [
-                (colour.calibrations[0].1, folded(balance, &cc_1, &CM_A)),
-                (colour.calibrations[1].1, folded(balance, &cc_2, &CM_D65)),
+                (
+                    colour.calibrations[0].color_matrix,
+                    folded(balance, &cc_1, &CM_A),
+                ),
+                (
+                    colour.calibrations[1].color_matrix,
+                    folded(balance, &cc_2, &CM_D65),
+                ),
             ] {
                 for (a, e) in actual.iter().flatten().zip(expected.iter().flatten()) {
                     assert!(
@@ -461,15 +494,69 @@ mod tests {
         let colour = dng_colour(&single).expect("colour");
         assert_eq!(
             colour.calibrations,
-            [(
-                0,
-                folded(
+            [image_domain::IlluminantCalibration {
+                illuminant: 0,
+                white: None,
+                color_matrix: folded(
                     [1.0; 3],
                     &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
                     &CM_D65
-                )
-            )]
+                ),
+            }]
         );
         assert_eq!(colour.as_shot_white, None);
+    }
+
+    /// IlluminantData: data type 0, then `x` and `y` as RATIONALs, in the
+    /// file's byte order.
+    fn illuminant_data(writer: &Writer, data_type: u16, xy: (u32, u32)) -> Vec<u8> {
+        let mut bytes = writer.u16(data_type).to_vec();
+        for numerator in [xy.0, xy.1] {
+            bytes.extend(writer.u32(numerator));
+            bytes.extend(writer.u32(10000));
+        }
+        bytes
+    }
+
+    #[test]
+    fn reads_a_third_calibration_and_an_other_illuminants_white() {
+        for little_endian in [true, false] {
+            let writer = Writer { little_endian };
+            let cm_f2: [f64; 9] = [0.72, -0.20, -0.06, -0.40, 1.18, 0.24, -0.07, 0.19, 0.58];
+            let file = writer.tiff(vec![
+                writer.field_bytes(DNG_VERSION, 1, &[1, 6, 0, 0]),
+                writer.field_rationals(COLOR_MATRIX[0], true, &rationals(&CM_A)),
+                writer.field_rationals(COLOR_MATRIX[1], true, &rationals(&CM_D65)),
+                writer.field_rationals(COLOR_MATRIX[2], true, &rationals(&cm_f2)),
+                writer.field_rationals(CAMERA_CALIBRATION[2], true, &rationals(&CC_2)),
+                writer.field_u16(CALIBRATION_ILLUMINANT[0], &[17]),
+                writer.field_u16(CALIBRATION_ILLUMINANT[1], &[255]),
+                writer.field_u16(CALIBRATION_ILLUMINANT[2], &[255]),
+                writer.field_bytes(
+                    ILLUMINANT_DATA[1],
+                    7,
+                    &illuminant_data(&writer, 0, (3127, 3290)),
+                ),
+                writer.field_bytes(
+                    ILLUMINANT_DATA[2],
+                    7,
+                    &illuminant_data(&writer, 1, (3727, 3753)),
+                ),
+            ]);
+            let colour = dng_colour(&file).expect("colour");
+            let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+            assert_eq!(colour.calibrations.len(), 3);
+            let [first, second, third] = colour.calibrations[..] else {
+                unreachable!()
+            };
+            assert_eq!((first.illuminant, first.white), (17, None));
+            let white = second.white.expect("an x-y white");
+            assert_eq!(second.illuminant, 255);
+            assert!((white.x - 0.3127).abs() < 1e-9 && (white.y - 0.3290).abs() < 1e-9);
+            // A spectral IlluminantData is not read.
+            assert_eq!((third.illuminant, third.white), (255, None));
+            assert_eq!(third.color_matrix, folded([1.0; 3], &CC_2, &cm_f2));
+            assert_eq!(second.color_matrix, folded([1.0; 3], &identity, &CM_D65));
+        }
     }
 }
