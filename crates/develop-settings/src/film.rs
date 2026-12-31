@@ -191,6 +191,15 @@ pub struct FilmLook {
     /// ignore it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub slide_view_gain: bool,
+    /// A colour slide film develops with grey-referenced couplers
+    /// (`film_model::Look::develop_grey_referenced`): each layer holds back
+    /// the others by how far their exposures differ, so greys stay on the
+    /// published curves, with a strength that follows the film's dyes. New
+    /// looks have it on; looks saved before it existed load with it off and
+    /// render as they did. Negatives, black and white and colour infrared
+    /// films ignore it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub grey_referenced_couplers: bool,
 }
 
 fn hundred() -> f32 {
@@ -261,6 +270,7 @@ impl FilmLook {
             grain_size: 100.0,
             development_time: None,
             slide_view_gain: true,
+            grey_referenced_couplers: true,
         }
     }
 

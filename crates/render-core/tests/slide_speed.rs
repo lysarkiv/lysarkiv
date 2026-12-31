@@ -14,7 +14,7 @@ use film_model::data::table::SpectralTable;
 use film_model::{ColourSpace, EnlargerFilters, Look, Output, Plan, StockData};
 use render_core::film_match::SlideSpeed;
 
-/// A new scan look's plan, as the app builds it.
+/// A new scan look's plan, grey-referenced couplers on, as the app builds it.
 fn plan(pack: &Path, table: &SpectralTable, stock: &str) -> Plan {
     let read = |path: &str| fs::read(pack.join(path)).unwrap();
     let data = StockData {
@@ -27,6 +27,7 @@ fn plan(pack: &Path, table: &SpectralTable, stock: &str) -> Plan {
     let profile = Profile::load(&read(&format!("profiles/{stock}.json"))).unwrap();
     let mut look = Look::new(profile, Output::Scan, &data).unwrap();
     look.input_space = ColourSpace::Srgb;
+    look.develop_grey_referenced(true).unwrap();
     look.plan(table, &EnlargerFilters::default()).unwrap()
 }
 

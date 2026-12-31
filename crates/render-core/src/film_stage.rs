@@ -231,6 +231,9 @@ impl FilmAdapter {
         // Crosstalk development is a lab model: off even where a pack's
         // couplers.toml sets a strength.
         model.develop_crosstalk(false);
+        model
+            .develop_grey_referenced(look.grey_referenced_couplers)
+            .map_err(|e| e.to_string())?;
         model.plan(&table, &pack.filters).map_err(|e| e.to_string())
     }
 
