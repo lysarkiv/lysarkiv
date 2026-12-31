@@ -1,5 +1,6 @@
 //! As-shot RAW development into the project's unbounded working-space image.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use rawler::cfa::CFA;
@@ -354,6 +355,31 @@ fn develop_xtrans_as_shot(
     WorkingLinearRgb::new(dimensions, developed).map_err(DevelopError::InvalidDomain)
 }
 
+/// The D65 colour matrix, or without one the matrix whose illuminant is
+/// nearest D65 in reciprocal colour temperature (mired). Illuminants with no
+/// known temperature come last; ties go to the lower EXIF LightSource code.
+///
+/// rawler keeps the matrices in a `HashMap`, whose iteration order changes
+/// from one run to the next, so taking its first value would not pick the
+/// same matrix every time.
+pub(crate) fn daylight_or_nearest_matrix(
+    matrices: &HashMap<Illuminant, Vec<f32>>,
+) -> Option<&Vec<f32>> {
+    const D65_MIRED: f64 = 1.0e6 / 6504.0;
+    if let Some(matrix) = matrices.get(&Illuminant::D65) {
+        return Some(matrix);
+    }
+    let rank = |illuminant: Illuminant| {
+        let distance = image_domain::illuminant_temperature(illuminant as u16)
+            .map_or(f64::INFINITY, |kelvin| (1.0e6 / kelvin - D65_MIRED).abs());
+        (distance, illuminant as u16)
+    };
+    matrices
+        .iter()
+        .min_by(|(a, _), (b, _)| rank(**a).partial_cmp(&rank(**b)).expect("not NaN"))
+        .map(|(_, matrix)| matrix)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct WorkingCalibration {
     camera_to_rgb: [[f32; 4]; 3],
@@ -368,11 +394,7 @@ impl WorkingCalibration {
         camera: &CameraRaw,
         highlights: HighlightMode,
     ) -> Result<Self, DevelopError> {
-        let matrix = camera
-            .raw
-            .color_matrix
-            .get(&Illuminant::D65)
-            .or_else(|| camera.raw.color_matrix.values().next())
+        let matrix = daylight_or_nearest_matrix(&camera.raw.color_matrix)
             .ok_or_else(|| DevelopError::Development("camera color matrix is missing".into()))?;
         Self::new(matrix, camera.raw.wb_coeffs, highlights, "Bayer")
     }
@@ -406,11 +428,7 @@ impl WorkingCalibration {
             rawler::rawimage::RawImageData::Float(_) => HighlightMode::Unclipped,
         };
         if camera.raw.cpp == 3
-            && let Some(matrix) = camera
-                .raw
-                .color_matrix
-                .get(&Illuminant::D65)
-                .or_else(|| camera.raw.color_matrix.values().next())
+            && let Some(matrix) = daylight_or_nearest_matrix(&camera.raw.color_matrix)
         {
             return Self::new(matrix, camera.raw.wb_coeffs, highlights, "LinearRaw");
         }
@@ -721,5 +739,52 @@ impl std::error::Error for DevelopError {
 impl From<DomainError> for DevelopError {
     fn from(source: DomainError) -> Self {
         Self::InvalidDomain(source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fallback_matrix_is_the_same_whatever_the_map_order() {
+        // Each `HashMap` gets its own random seed, so the order its values
+        // come out in varies between maps and between runs.
+        let entries = [
+            (Illuminant::A, vec![1.0; 9]),
+            (Illuminant::D50, vec![2.0; 9]),
+            (Illuminant::Unknown, vec![3.0; 9]),
+            (Illuminant::D75, vec![4.0; 9]),
+        ];
+        for round in 0..64 {
+            let mut matrices = HashMap::new();
+            for index in 0..entries.len() {
+                let (illuminant, matrix) = &entries[(index + round) % entries.len()];
+                matrices.insert(*illuminant, matrix.clone());
+            }
+            // D75 (133 mired) is nearer D65 (154) than D50 (200).
+            assert_eq!(daylight_or_nearest_matrix(&matrices), Some(&vec![4.0; 9]));
+            matrices.remove(&Illuminant::D75);
+            assert_eq!(daylight_or_nearest_matrix(&matrices), Some(&vec![2.0; 9]));
+            matrices.remove(&Illuminant::D50);
+            assert_eq!(daylight_or_nearest_matrix(&matrices), Some(&vec![1.0; 9]));
+            matrices.remove(&Illuminant::A);
+            assert_eq!(daylight_or_nearest_matrix(&matrices), Some(&vec![3.0; 9]));
+            matrices.insert(Illuminant::D65, vec![5.0; 9]);
+            assert_eq!(daylight_or_nearest_matrix(&matrices), Some(&vec![5.0; 9]));
+        }
+    }
+
+    #[test]
+    fn equally_near_illuminants_resolve_to_the_lower_code() {
+        // Daylight (1), Flash (4) and FineWeather (9) are all 5500 K.
+        for _ in 0..64 {
+            let matrices = HashMap::from([
+                (Illuminant::FineWeather, vec![9.0; 9]),
+                (Illuminant::Flash, vec![4.0; 9]),
+                (Illuminant::Daylight, vec![1.0; 9]),
+            ]);
+            assert_eq!(daylight_or_nearest_matrix(&matrices), Some(&vec![1.0; 9]));
+        }
     }
 }
