@@ -60,6 +60,78 @@ impl Couplers {
     /// 14.8 to 11.5 and the chroma against the real slides from 0.83 to
     /// 0.94.
     pub const CROSSTALK_STRENGTH: f64 = 1.0;
+
+    /// The coupler level of grey-referenced couplers when a slide's presets
+    /// do not give their own strengths ([`grey_referenced_gammas`]). Fitted
+    /// on Fujifilm's published colour differences between Provia 100F,
+    /// Velvia 50, Velvia 100 and Astia 100F.
+    pub const GREY_REFERENCED_LEVEL: f64 = 1.52;
+
+    /// spektrafilm's coupler gammas for colour positives (the
+    /// `[defaults.color.positive]` table of its presets at 28bf883): same
+    /// layer red, green, blue, then red into green and blue, green into red
+    /// and blue, blue into red and green.
+    pub const POSITIVE_GAMMAS: [f64; 9] = [
+        0.2291, 0.1029, 0.2651, 0.1449, 0.1560, 0.0496, 0.0874, 0.0571, 0.2462,
+    ];
+
+    /// The side absorption ([`side_absorption`]) of Fujifilm Provia 100F's
+    /// dyes, the film [`Couplers::GREY_REFERENCED_LEVEL`] is measured
+    /// against, from the lab's Provia 100F profile (template dyes).
+    pub const REFERENCE_SIDE_ABSORPTION: f64 = 0.147_390_884_841_407;
+
+    /// The nine gammas in [`Couplers::POSITIVE_GAMMAS`] order.
+    pub fn gammas(&self) -> [f64; 9] {
+        let (s, r, g, b) = (
+            self.gamma_samelayer_rgb,
+            self.gamma_interlayer_r_to_gb,
+            self.gamma_interlayer_g_to_rb,
+            self.gamma_interlayer_b_to_rg,
+        );
+        [s[0], s[1], s[2], r[0], r[1], g[0], g[1], b[0], b[1]]
+    }
+
+    /// Sets the nine gammas, in [`Couplers::POSITIVE_GAMMAS`] order.
+    pub fn set_gammas(&mut self, v: [f64; 9]) {
+        self.gamma_samelayer_rgb = [v[0], v[1], v[2]];
+        self.gamma_interlayer_r_to_gb = [v[3], v[4]];
+        self.gamma_interlayer_g_to_rb = [v[5], v[6]];
+        self.gamma_interlayer_b_to_rg = [v[7], v[8]];
+    }
+}
+
+/// How much a film's dyes absorb outside their own band: the mean of the
+/// six ratios of [`status_a_crosstalk`] at half of each layer's maximum on
+/// the published curves (normal development).
+pub fn side_absorption(film: &Profile) -> Result<f64> {
+    let curves = crate::curves::morphed_curves(film, &crate::curves::Chemistry::default())?.total;
+    if curves.cols != 3 {
+        return Err(Error::parameter("side absorption needs three layers"));
+    }
+    let half = std::array::from_fn(|c| {
+        let (lo, hi) = curves
+            .col(c)
+            .into_iter()
+            .filter(|v| !v.is_nan())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+        0.5 * (hi - lo)
+    });
+    let r = status_a_crosstalk(film, half)?;
+    Ok(r.iter().flatten().sum::<f64>() / 6.0)
+}
+
+/// Grey-referenced coupler gammas for a colour slide whose presets do not
+/// give them: spektrafilm's positive gammas times
+/// [`Couplers::GREY_REFERENCED_LEVEL`] times the film's side absorption over
+/// Provia 100F's. Films whose dyes absorb more outside their own band need
+/// more interimage to reach the same colour, so the strength follows the
+/// dyes.
+pub fn grey_referenced_gammas(film: &Profile) -> Result<[f64; 9]> {
+    let k = Couplers::GREY_REFERENCED_LEVEL * side_absorption(film)?
+        / Couplers::REFERENCE_SIDE_ABSORPTION;
+    Ok(Couplers::POSITIVE_GAMMAS.map(|g| g * k))
 }
 
 impl Default for Couplers {

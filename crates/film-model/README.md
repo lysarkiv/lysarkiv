@@ -102,7 +102,8 @@ parity tests are unchanged. The parameters:
   turns it on to compare.
 - `couplers::crosstalk_applies(film)`: the same check as a plain function
   (a positive whose layers pass `records_complements`), for a caller that
-  wants to know where it can change the result.
+  wants to know where it can change the result. Grey-referenced couplers
+  use it too.
 
 Adding `crosstalk_strength` to `Couplers` means code that builds a
 `Couplers` as a struct literal without `..Couplers::default()` must add
@@ -137,6 +138,22 @@ areas and stays as an edge effect through the spread. When it is on it is
 the only interimage: `crosstalk_strength` is ignored, so the two models of
 the same chemistry never add up. Off (the default) keeps spektrafilm's
 couplers. CPU and GPU.
+
+The caller turns it on with `Look::develop_grey_referenced(on)`. Off
+always turns it off, even where the presets turn it on. On, for a film
+where `crosstalk_applies`, it keeps the presets' gammas when they turn it
+on for this stock, and otherwise sets the gammas from the film's own dyes
+with `couplers::grey_referenced_gammas`: `Couplers::POSITIVE_GAMMAS`
+(spektrafilm's colour positive defaults) times
+`Couplers::GREY_REFERENCED_LEVEL` (1.52) times `side_absorption(film)`
+over `Couplers::REFERENCE_SIDE_ABSORPTION` (Provia 100F's).
+`side_absorption` is the mean of the six `status_a_crosstalk` ratios at
+half of each layer's maximum on the published curves. Dyes that absorb
+more outside their own band need more interimage for the same colour, so
+the strength follows them. The level was fitted on Fujifilm's published
+colour differences between Provia 100F, Velvia 50, Velvia 100 and Astia
+100F. Other films keep what the presets say. `Couplers::gammas` and
+`set_gammas` read and write the nine gammas in one array.
 
 Adding `grey_referenced` to `Couplers` means code that builds a
 `Couplers` as a struct literal without `..Couplers::default()` must add
@@ -293,7 +310,9 @@ makes that a failure.
 - `tests/grey_referenced.rs`: grey-referenced couplers on every colour
   positive of a pack at 1, 2 and 4 times the default strength: greys on
   the published curves (to 1e-9) and every layer monotone in its own
-  exposure. Point `FILM_TEST_PACK` at a pack folder.
+  exposure; and `develop_grey_referenced` setting each slide's strength
+  from its dyes, against the Python values. Point `FILM_TEST_PACK` at a
+  pack folder.
 - Unit tests, which need no data: loaders, curves, blurs and gamut
   compression against Python values, bands and regions against the whole
   frame, the luma grain statistics, soft grain draws, and the GPU
