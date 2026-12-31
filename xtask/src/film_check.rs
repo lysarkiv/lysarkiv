@@ -61,6 +61,7 @@ pub struct Options {
     unmix: Option<Unmix>,
     slide_gain: bool,
     crosstalk: bool,
+    grey_referenced: bool,
     out: PathBuf,
     trace: Option<PathBuf>,
     continue_from: Option<(TraceStage, PathBuf)>,
@@ -94,6 +95,7 @@ impl Options {
         let mut unmix = None;
         let mut slide_gain = true;
         let mut crosstalk = false;
+        let mut grey_referenced = true;
         let mut out = PathBuf::from("target/film-check/summary.json");
         let mut trace = None;
         let mut continue_from = None;
@@ -111,6 +113,7 @@ impl Options {
                 "--out" => out = PathBuf::from(value("--out")?),
                 "--no-slide-gain" => slide_gain = false,
                 "--crosstalk" => crosstalk = true,
+                "--no-grey-referenced" => grey_referenced = false,
                 "--trace" => trace = Some(PathBuf::from(value("--trace")?)),
                 "--extra-patches" => extra_patches = Some(PathBuf::from(value("--extra-patches")?)),
                 "--continue" => {
@@ -153,6 +156,7 @@ impl Options {
             unmix,
             slide_gain,
             crosstalk,
+            grey_referenced,
             out,
             trace,
             continue_from,
@@ -573,6 +577,7 @@ fn measure(
         look.scanner.view_gain = Scanner::SLIDE_VIEW_GAIN;
     }
     look.develop_crosstalk(options.crosstalk);
+    look.develop_grey_referenced(options.grey_referenced)?;
     look.enlarger.illuminant = pack.illuminant.clone();
     look.apply_neutral_filters(pack.data.neutral_filters.as_ref());
     if print
