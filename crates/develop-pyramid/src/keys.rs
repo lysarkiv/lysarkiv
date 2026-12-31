@@ -631,7 +631,8 @@ impl StageParams {
             // only the decode of a JPEG XL LinearRaw DNG (#290) and process
             // 16 only a CRW's ISO, which the source's metadata carries
             // (#288). Process 17 adds Noise Reduction's controls (#321) to
-            // the spatial stage's look.
+            // the spatial stage's look. Process 19 changes the base curve to
+            // one that carries signed colour.
             ProcessVersion::V10
             | ProcessVersion::V11
             | ProcessVersion::V12
@@ -655,7 +656,7 @@ impl StageParams {
                     ),
                     final_pass: FinalParams {
                         exposure_scale: edits.exposure.scale(),
-                        tone_curve: Some(ToneCurve::BASE_V4),
+                        tone_curve: ToneCurve::for_process(edits.process),
                         tone: edits.tone,
                         lut: edits.lut.filter(LookLut::is_active),
                         curves: edits.curves.active(),
@@ -1402,8 +1403,8 @@ mod tests {
 
     #[test]
     fn white_balance_is_linear_stage_and_keeps_the_source_key() {
-        let as_shot = params(0.0);
         let edits = EditParameters::new(ExposureEv::new(0.0).expect("ev"));
+        let as_shot = StageParams::from_edits(edits);
         let warm = StageParams::from_edits(
             edits.with_white_balance(WhiteBalance::Custom(TemperatureTint::new(3200.0, 8.0))),
         );

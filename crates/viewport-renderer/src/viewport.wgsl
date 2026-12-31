@@ -64,9 +64,10 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(14.0 / 255.0, 15.0 / 255.0, 13.0 / 255.0, 1.0);
     }
     let exposed = sample_nearest(uv) * params.exposure.x;
-    let calibrated = calibrate(exposed, params.colour);
-    let grey = black_white(calibrated, params.bw_a, params.bw_b, params.bw_c);
-    let mixed = colour_mix(grey, params.colour);
-    let adjusted = adjust(mixed, params.tone_a, params.tone_b);
+    let signed = params.curve_b.w > 0.5;
+    let calibrated = calibrate(exposed, params.colour, signed);
+    let grey = black_white(calibrated, params.bw_a, params.bw_b, params.bw_c, signed);
+    let mixed = colour_mix(grey, params.colour, signed);
+    let adjusted = adjust(mixed, params.tone_a, params.tone_b, signed);
     return vec4<f32>(display(adjusted, params.curve_a, params.curve_b), 1.0);
 }

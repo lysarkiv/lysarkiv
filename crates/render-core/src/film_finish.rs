@@ -126,7 +126,7 @@ impl FilmFinish {
             output_space,
             output,
             to_frame,
-            tone: final_pass.tone.prepare(),
+            tone: final_pass.tone.prepare_for(final_pass.tone_curve),
             before: before_film(vignettes),
             input: Mutex::new(vec![0.0; pixels * 3]),
             stored: vignettes

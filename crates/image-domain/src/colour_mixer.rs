@@ -69,7 +69,7 @@
 //! operation order.
 
 use crate::black_white::{MIX_CENTRES, hue};
-use crate::tone::{LUMINANCE, TONE_INPUT_MAX};
+use crate::tone::{LUMINANCE, TONE_INPUT_MAX, stage_input};
 use crate::tone_adjustments::{MID_GREY, SHADOWS};
 
 /// The share of the gap to the neighbouring band that a band's centre moves
@@ -147,13 +147,7 @@ fn within_gamut(factor: f32, luminance: f32, low: f32) -> f32 {
 
 /// NaN to 0 and the tone input range, like the other final-pass stages.
 fn sanitise(rgb: [f32; 3]) -> [f32; 3] {
-    rgb.map(|value| {
-        if value.is_nan() {
-            0.0
-        } else {
-            value.clamp(0.0, TONE_INPUT_MAX)
-        }
-    })
+    stage_input(rgb, false)
 }
 
 /// The width of each band's segment, from its centre to the next one's.
@@ -308,7 +302,7 @@ impl ColourMixer {
         if self.is_neutral() {
             return rgb;
         }
-        mix_with(&self.uniform(), rgb)
+        mix_with(&self.uniform(), rgb, false)
     }
 
     /// Each band's share of a pixel's adjustment (the target adjustment
@@ -331,8 +325,17 @@ impl ColourMixer {
 }
 
 /// The mixer from its uniform (see [`ColourMixer::uniform`]).
-pub(crate) fn mix_with(uniform: &[f32; COLOUR_MIXER_UNIFORM_LEN], rgb: [f32; 3]) -> [f32; 3] {
-    let x = sanitise(rgb);
+///
+/// With `signed` colour (process 19) a pixel keeps its negative channels:
+/// a boost leaves an out-of-gamut colour's saturation as it is, nothing is
+/// clipped to 0, and the luminance weight reads the chroma against the
+/// largest channel or the chroma, whichever is larger.
+pub(crate) fn mix_with(
+    uniform: &[f32; COLOUR_MIXER_UNIFORM_LEN],
+    rgb: [f32; 3],
+    signed: bool,
+) -> [f32; 3] {
+    let x = stage_input(rgb, signed);
     let high = x[0].max(x[1]).max(x[2]);
     let low = x[0].min(x[1]).min(x[2]);
     if high <= low {
@@ -370,15 +373,25 @@ pub(crate) fn mix_with(uniform: &[f32; COLOUR_MIXER_UNIFORM_LEN], rgb: [f32; 3])
         let luminance = dot(y, LUMINANCE);
         let low = y[0].min(y[1]).min(y[2]);
         let factor = within_gamut(factor, luminance, low);
-        y = y.map(|value| (luminance + (value - luminance) * factor).max(0.0));
+        y = y.map(|value| luminance + (value - luminance) * factor);
+        if !signed {
+            y = y.map(|value| value.max(0.0));
+        }
     }
     if uniform[34] != 0.0 {
         let stops = uniform[24 + index] * (1.0 - w) + uniform[24 + next] * w;
-        let weight = smoothstep((high - low) / high / MIXER_LUMINANCE_CHROMA);
+        let chroma = high - low;
+        let weight = smoothstep(chroma / high.max(chroma) / MIXER_LUMINANCE_CHROMA);
         let gain = (stops * weight).exp2();
         y = y.map(|value| value * gain);
     }
-    y.map(|value| value.min(TONE_INPUT_MAX))
+    y.map(|value| {
+        if signed {
+            value.clamp(-TONE_INPUT_MAX, TONE_INPUT_MAX)
+        } else {
+            value.min(TONE_INPUT_MAX)
+        }
+    })
 }
 
 /// The camera calibration: each primary's hue and saturation, and the
@@ -498,13 +511,20 @@ impl Calibration {
         if self.is_neutral() {
             return rgb;
         }
-        calibrate_with(&self.uniform(), rgb)
+        calibrate_with(&self.uniform(), rgb, false)
     }
 }
 
 /// The calibration from its uniform (see [`Calibration::uniform`]).
-pub(crate) fn calibrate_with(uniform: &[f32; CALIBRATION_UNIFORM_LEN], rgb: [f32; 3]) -> [f32; 3] {
-    let mut y = sanitise(rgb);
+///
+/// With `signed` colour (process 19) the matrix's negative channels are
+/// kept instead of being pulled towards grey.
+pub(crate) fn calibrate_with(
+    uniform: &[f32; CALIBRATION_UNIFORM_LEN],
+    rgb: [f32; 3],
+    signed: bool,
+) -> [f32; 3] {
+    let mut y = stage_input(rgb, signed);
     if uniform[3] != 0.0 {
         let x = y;
         y = std::array::from_fn(|row| {
@@ -518,7 +538,7 @@ pub(crate) fn calibrate_with(uniform: &[f32; CALIBRATION_UNIFORM_LEN], rgb: [f32
         // clipping the channel would change both.
         let luminance = dot(y, LUMINANCE).max(0.0);
         let low = y[0].min(y[1]).min(y[2]);
-        if low < 0.0 {
+        if low < 0.0 && !signed {
             let scale = luminance / (luminance - low);
             y = y.map(|value| (luminance + (value - luminance) * scale).max(0.0));
         }
@@ -538,7 +558,13 @@ pub(crate) fn calibrate_with(uniform: &[f32; CALIBRATION_UNIFORM_LEN], rgb: [f32
             y = tinted.map(|value| value * ratio);
         }
     }
-    y.map(|value| value.min(TONE_INPUT_MAX))
+    y.map(|value| {
+        if signed {
+            value.clamp(-TONE_INPUT_MAX, TONE_INPUT_MAX)
+        } else {
+            value.min(TONE_INPUT_MAX)
+        }
+    })
 }
 
 /// The stage's constants as the shaders read them: the mixer's nine

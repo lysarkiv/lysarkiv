@@ -60,7 +60,7 @@ use crate::colour_mixer::{
     CALIBRATION_UNIFORM_LEN, COLOUR_MIXER_UNIFORM_LEN, COLOUR_UNIFORM_LEN, Calibration,
     ColourMixer, calibrate_with, colour_uniform, mix_with,
 };
-use crate::tone::{LUMINANCE, TONE_INPUT_MAX};
+use crate::tone::{LUMINANCE, TONE_INPUT_MAX, ToneCurve, stage_input};
 
 /// Scene-linear mid grey, the contrast pivot.
 pub const MID_GREY: f32 = 0.18;
@@ -218,10 +218,20 @@ impl ToneAdjustments {
     pub fn prepare(&self) -> PreparedTone {
         PreparedTone {
             adjustments: *self,
+            signed: false,
             calibration: (!self.calibration.is_neutral()).then(|| self.calibration.uniform()),
             mixer: (!self.black_white.enabled && !self.colour_mixer.is_neutral())
                 .then(|| self.colour_mixer.uniform()),
             controls: (!self.controls_are_neutral()).then(|| self.uniform()),
+        }
+    }
+
+    /// [`Self::prepare`] for a final pass with the process's tone `curve`,
+    /// which says whether colour is signed ([`ToneCurve::is_signed`]).
+    pub fn prepare_for(&self, curve: Option<ToneCurve>) -> PreparedTone {
+        PreparedTone {
+            signed: ToneCurve::is_signed(curve),
+            ..self.prepare()
         }
     }
 }
@@ -232,6 +242,7 @@ impl ToneAdjustments {
 #[derive(Clone, Copy, Debug)]
 pub struct PreparedTone {
     adjustments: ToneAdjustments,
+    signed: bool,
     calibration: Option<[f32; CALIBRATION_UNIFORM_LEN]>,
     mixer: Option<[f32; COLOUR_MIXER_UNIFORM_LEN]>,
     controls: Option<[f32; 8]>,
@@ -243,23 +254,29 @@ impl PreparedTone {
         &self.adjustments
     }
 
+    /// Whether colour keeps its sign through these stages (process 19,
+    /// [`ToneCurve::signed`]).
+    pub fn is_signed(&self) -> bool {
+        self.signed
+    }
+
     /// The adjustments on one exposed scene-linear pixel (see
     /// [`ToneAdjustments::apply`]).
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
         let rgb = match &self.calibration {
-            Some(uniform) => calibrate_with(uniform, rgb),
+            Some(uniform) => calibrate_with(uniform, rgb, self.signed),
             None => rgb,
         };
         let rgb = if self.adjustments.black_white.enabled {
-            self.adjustments.black_white.apply(rgb)
+            self.adjustments.black_white.apply_with(rgb, self.signed)
         } else {
             match &self.mixer {
-                Some(uniform) => mix_with(uniform, rgb),
+                Some(uniform) => mix_with(uniform, rgb, self.signed),
                 None => rgb,
             }
         };
         match &self.controls {
-            Some(constants) => adjust_with(constants, rgb),
+            Some(constants) => adjust_with(constants, rgb, self.signed),
             None => rgb,
         }
     }
@@ -294,15 +311,12 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn adjust_with(constants: &[f32; 8], rgb: [f32; 3]) -> [f32; 3] {
+/// With `signed` colour (process 19) a pixel's negative channels are kept:
+/// the gain and the saturation act on them as on the others, and nothing
+/// is clipped to 0.
+fn adjust_with(constants: &[f32; 8], rgb: [f32; 3], signed: bool) -> [f32; 3] {
     // NaN maps to 0, like the GPU's clamp in practice.
-    let x = rgb.map(|value| {
-        if value.is_nan() {
-            0.0
-        } else {
-            value.clamp(0.0, TONE_INPUT_MAX)
-        }
-    });
+    let x = stage_input(rgb, signed);
     let high = x[0].max(x[1]).max(x[2]);
     let intensity = 0.5 * (dot(x, LUMINANCE) + high);
 
@@ -314,12 +328,18 @@ fn adjust_with(constants: &[f32; 8], rgb: [f32; 3]) -> [f32; 3] {
     toned += constants[2] * mask((SHADOWS.centre - toned) / SHADOWS.width);
     toned += constants[3] * mask((toned - WHITES.centre) / WHITES.width);
     let gain = (toned - stops).exp2();
-    let mut y = x.map(|value| (value * gain).min(TONE_INPUT_MAX));
+    let mut y = x.map(|value| {
+        if signed {
+            (value * gain).clamp(-TONE_INPUT_MAX, TONE_INPUT_MAX)
+        } else {
+            (value * gain).min(TONE_INPUT_MAX)
+        }
+    });
     let level = intensity * gain;
 
     // 2. Blacks.
     let blacks = constants[4];
-    let reach = BLACKS_REACH * (-level / BLACKS_REACH).exp();
+    let reach = BLACKS_REACH * (-level.max(0.0) / BLACKS_REACH).exp();
     if blacks > 0.0 {
         let lift = 0.5 * blacks * reach;
         y = y.map(|value| value + lift);
@@ -334,7 +354,11 @@ fn adjust_with(constants: &[f32; 8], rgb: [f32; 3]) -> [f32; 3] {
         return y;
     }
     let low = y[0].min(y[1]).min(y[2]);
-    let saturation = (high - low) / high;
+    let saturation = if signed {
+        ((high - low) / high).min(1.0)
+    } else {
+        (high - low) / high
+    };
     let mut skin = 0.0;
     if y[0] >= y[1] && y[1] >= y[2] && y[0] > y[2] {
         let hue = (y[1] - y[2]) / (y[0] - y[2]);
@@ -343,7 +367,14 @@ fn adjust_with(constants: &[f32; 8], rgb: [f32; 3]) -> [f32; 3] {
     let weight = (1.0 - saturation) * (1.0 - saturation) * (1.0 - 0.5 * skin);
     let factor = constants[5] * (1.0 + constants[6] * weight);
     let luminance = dot(y, LUMINANCE);
-    y.map(|value| (luminance + (value - luminance) * factor).max(0.0))
+    y.map(|value| {
+        let saturated = luminance + (value - luminance) * factor;
+        if signed {
+            saturated
+        } else {
+            saturated.max(0.0)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -702,7 +733,7 @@ mod tests {
                 let expected = if tone.controls_are_neutral() {
                     mixed
                 } else {
-                    adjust_with(&tone.uniform(), mixed)
+                    adjust_with(&tone.uniform(), mixed, false)
                 };
                 assert_eq!(
                     bits(prepared.apply(pixel)),
@@ -726,5 +757,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn signed_colour_changes_nothing_without_negative_channels() {
+        // A Saturation or Vibrance boost can push a colour out of the gamut,
+        // which signed colour keeps; a cut cannot.
+        let mut tone = with(|t| {
+            t.contrast = 40.0;
+            t.highlights = -30.0;
+            t.shadows = 25.0;
+            t.blacks = -20.0;
+            t.saturation = -35.0;
+            t.colour_mixer.hue[0] = 30.0;
+            t.colour_mixer.saturation[4] = 60.0;
+            t.colour_mixer.luminance[2] = -40.0;
+        });
+        let pixels = [
+            [0.18; 3],
+            [0.6, 0.2, 0.05],
+            [0.02, 0.3, 0.9],
+            [4.0, 2.0, 0.0],
+            [0.0; 3],
+        ];
+        for black_white in [false, true] {
+            tone.black_white.enabled = black_white;
+            let (old, new) = (tone.prepare(), tone.prepare_for(Some(ToneCurve::BASE_V19)));
+            assert!(new.is_signed() && !old.is_signed());
+            for rgb in pixels {
+                assert_eq!(old.apply(rgb), new.apply(rgb), "{rgb:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn signed_colour_keeps_a_negative_channel_through_the_controls() {
+        let tone = with(|t| {
+            t.contrast = 40.0;
+            t.blacks = 30.0;
+            t.saturation = 30.0;
+            t.colour_mixer.luminance[5] = 40.0;
+        });
+        let rgb = [0.05, 0.15, 0.6].map(|v| v - 0.08);
+        let old = tone.prepare().apply(rgb);
+        let new = tone.prepare_for(Some(ToneCurve::BASE_V19)).apply(rgb);
+        assert!(old.iter().all(|v| *v >= 0.0), "{old:?}");
+        assert!(new[0] < 0.0, "{new:?}");
+        assert!(new[2] > new[1] && new[1] > new[0], "{new:?}");
     }
 }

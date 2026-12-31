@@ -1377,6 +1377,7 @@ impl DevelopView {
         let linear = profile.map_or(linear, |profile| profile.scene(linear));
         let adjusted = final_pass
             .tone
+            .prepare_for(final_pass.tone_curve)
             .apply(linear.map(|channel| channel * final_pass.exposure_scale));
         Ok(viewport_renderer::display_rgb(
             adjusted,

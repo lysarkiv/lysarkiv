@@ -687,11 +687,16 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let exposure = vec3<f32>(frame.vignette_b.w, frame.vignette_c.x, frame.vignette_c.z);
         exposed = exposed * local_exposure_gain(exposed, weight, exposure);
     }
-    let calibrated = calibrate(exposed, frame.colour);
-    let grey = black_white(calibrated, frame.bw_a, frame.bw_b, frame.bw_c);
-    let mixed = colour_mix(grey, frame.colour);
-    var adjusted = adjust(mixed, tone_a, tone_b);
+    let signed = frame.curve_b.w > 0.5;
+    let calibrated = calibrate(exposed, frame.colour, signed);
+    let grey = black_white(calibrated, frame.bw_a, frame.bw_b, frame.bw_c, signed);
+    let mixed = colour_mix(grey, frame.colour, signed);
+    var adjusted = adjust(mixed, tone_a, tone_b, signed);
     if frame.film[0].x == 1.0 {
+        // Process 19 hands the film the signed value.
+        if signed {
+            return vec4<f32>(adjusted, 1.0);
+        }
         return vec4<f32>(max(adjusted, vec3<f32>(0.0)), 1.0);
     }
     var encoded: vec3<f32>;

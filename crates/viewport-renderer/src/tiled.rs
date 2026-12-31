@@ -3486,7 +3486,7 @@ fn compose_reference_rows(
     rows: std::ops::Range<u32>,
 ) -> Vec<u8> {
     let mut output = Vec::with_capacity(view.width as usize * rows.len() * 4);
-    let prepared = view.tone.prepare();
+    let prepared = view.tone.prepare_for(view.tone_curve);
     let curves = view.curves.map(|curves| curves.table());
     let grading = view.grading.map(|grading| grading.prepare());
     let lut = view.lut.and_then(|lut| lut.prepare(view.tone_curve));

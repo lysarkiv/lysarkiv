@@ -51,6 +51,12 @@ pub struct ToneCurve {
     pub knee: f32,
     /// Display-linear level `d` where highlights start to desaturate.
     pub desaturation_start: f32,
+    /// Process 19: colour keeps its sign through the tone and colour
+    /// controls and this curve, and the display encoding compresses it
+    /// softly into the output gamut instead of clipping each channel
+    /// ([`crate::compress_display_gamut`]). Pixels with no negative channel
+    /// go through the curve exactly as before.
+    pub signed: bool,
 }
 
 impl ToneCurve {
@@ -64,6 +70,14 @@ impl ToneCurve {
         contrast: 1.2,
         knee: 0.03,
         desaturation_start: 0.8,
+        signed: false,
+    };
+
+    /// The base curve of [`ProcessVersion::V19`]: [`Self::BASE_V4`] with
+    /// signed colour ([`Self::signed`]).
+    pub const BASE_V19: Self = Self {
+        signed: true,
+        ..Self::BASE_V4
     };
 
     /// The tone curve a process applies in the final pass. Processes 1 to 3
@@ -87,14 +101,14 @@ impl ToneCurve {
             | ProcessVersion::V15
             | ProcessVersion::V16
             | ProcessVersion::V17
-            | ProcessVersion::V18
-            | ProcessVersion::V19 => Some(Self::BASE_V4),
+            | ProcessVersion::V18 => Some(Self::BASE_V4),
+            ProcessVersion::V19 => Some(Self::BASE_V19),
         }
     }
 
     /// The constants the shaders evaluate, as two `vec4<f32>`:
-    /// `[g, c − 1, k, 1 / (m + k)]` and `[d, 1 / (1 − d), 1, 0]` (the third
-    /// value marks the curve as enabled).
+    /// `[g, c − 1, k, 1 / (m + k)]` and `[d, 1 / (1 − d), 1, s]` (the third
+    /// value marks the curve as enabled, `s` is 1 for signed colour).
     pub fn uniform(self) -> [f32; 8] {
         [
             self.pivot_output / self.pivot,
@@ -104,8 +118,14 @@ impl ToneCurve {
             self.desaturation_start,
             1.0 / (1.0 - self.desaturation_start),
             1.0,
-            0.0,
+            if self.signed { 1.0 } else { 0.0 },
         ]
+    }
+
+    /// Whether a final pass with `curve` carries signed colour
+    /// ([`Self::signed`]); processes without a curve never do.
+    pub fn is_signed(curve: Option<Self>) -> bool {
+        curve.is_some_and(|curve| curve.signed)
     }
 
     /// The curve on one value, from exposed scene-linear to display-linear.
@@ -117,6 +137,16 @@ impl ToneCurve {
     /// display-linear RGB in `[0, 1)`.
     pub fn apply(self, rgb: [f32; 3]) -> [f32; 3] {
         let constants = self.uniform();
+        if self.signed {
+            let x = rgb.map(|value| value.clamp(-TONE_INPUT_MAX, TONE_INPUT_MAX));
+            let low = x[0].min(x[1]).min(x[2]);
+            if low < 0.0 {
+                let luminance = x[0] * LUMINANCE[0] + x[1] * LUMINANCE[1] + x[2] * LUMINANCE[2];
+                if luminance > 0.0 {
+                    return signed_with(&constants, x, low, luminance);
+                }
+            }
+        }
         let x = rgb.map(|value| value.clamp(0.0, TONE_INPUT_MAX));
         let high = x[0].max(x[1]).max(x[2]);
         let low = x[0].min(x[1]).min(x[2]);
@@ -141,6 +171,38 @@ impl ToneCurve {
     }
 }
 
+/// The curve on a pixel with a negative channel and positive luminance:
+/// the pixel is moved towards grey at the same luminance until its smallest
+/// channel is 0, that point goes through the curve as usual, and the part
+/// beyond it follows with the same slope, so the sign is kept.
+fn signed_with(constants: &[f32; 8], x: [f32; 3], low: f32, luminance: f32) -> [f32; 3] {
+    let scale = luminance / (luminance - low);
+    let inside = x.map(|value| luminance + (value - luminance) * scale);
+    let high = inside[0].max(inside[1]).max(inside[2]);
+    let tone_high = tone_with(constants, high);
+    let slope = tone_high / high;
+    let mapped = x.map(|value| value * slope);
+    if tone_high <= constants[4] {
+        return mapped;
+    }
+    let ramp = ((tone_with(constants, luminance) - constants[4]) * constants[5]).clamp(0.0, 1.0);
+    let weight = ramp * ramp;
+    mapped.map(|value| value * (1.0 - weight) + tone_high * weight)
+}
+
+/// A final-pass stage's input: NaN to 0, then the tone input range, down
+/// to 0 or, for signed colour ([`ToneCurve::signed`]), to its negative.
+pub(crate) fn stage_input(rgb: [f32; 3], signed: bool) -> [f32; 3] {
+    let floor = if signed { -TONE_INPUT_MAX } else { 0.0 };
+    rgb.map(|value| {
+        if value.is_nan() {
+            0.0
+        } else {
+            value.clamp(floor, TONE_INPUT_MAX)
+        }
+    })
+}
+
 fn tone_with(constants: &[f32; 8], value: f32) -> f32 {
     let lifted = constants[0] * value * ((value + constants[2]) * constants[3]).powf(constants[1]);
     let cubed = lifted * lifted * lifted;
@@ -160,7 +222,15 @@ mod tests {
     #[test]
     fn processes_four_and_later_have_the_base_curve() {
         for process in ProcessVersion::ALL {
-            let expected = (process >= ProcessVersion::V4).then_some(ToneCurve::BASE_V4);
+            let expected = match process {
+                _ if process < ProcessVersion::V4 => None,
+                ProcessVersion::V19 => Some(ToneCurve::BASE_V19),
+                _ => Some(ToneCurve::BASE_V4),
+            };
+            assert_eq!(
+                ToneCurve::is_signed(ToneCurve::for_process(process)),
+                process.has_signed_colour()
+            );
             assert_eq!(ToneCurve::for_process(process), expected, "{process}");
         }
     }
@@ -266,5 +336,43 @@ mod tests {
                 previous = output;
             }
         }
+    }
+
+    #[test]
+    fn the_signed_curve_matches_the_old_one_without_negative_channels() {
+        let signed = ToneCurve::BASE_V19;
+        for rgb in [
+            [0.18; 3],
+            [0.5, 0.2, 0.0],
+            [3.0, 1.0, 0.4],
+            [0.01, 0.02, 0.0],
+            [0.0; 3],
+        ] {
+            assert_eq!(signed.apply(rgb), CURVE.apply(rgb), "{rgb:?}");
+        }
+    }
+
+    #[test]
+    fn the_signed_curve_keeps_the_sign_and_the_hue_direction() {
+        let signed = ToneCurve::BASE_V19;
+        let rgb = [0.4, 0.1, -0.05];
+        let out = signed.apply(rgb);
+        assert!(out[2] < 0.0, "{out:?}");
+        // The old curve clips the negative channel, which moves the hue.
+        assert_eq!(CURVE.apply(rgb), CURVE.apply([0.4, 0.1, 0.0]));
+        // A pixel just inside the gamut and one just outside meet.
+        let inside = signed.apply([0.4, 0.1, 1e-6]);
+        let outside = signed.apply([0.4, 0.1, -1e-6]);
+        for i in 0..3 {
+            assert!(
+                (inside[i] - outside[i]).abs() < 1e-4,
+                "{inside:?} {outside:?}"
+            );
+        }
+        // Negative luminance falls back to the clip.
+        assert_eq!(
+            signed.apply([-0.5, 0.05, 0.0]),
+            CURVE.apply([-0.5, 0.05, 0.0])
+        );
     }
 }

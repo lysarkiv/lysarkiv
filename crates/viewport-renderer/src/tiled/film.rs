@@ -1333,7 +1333,7 @@ pub(super) fn compose_reference_film(
     threads: usize,
 ) -> Option<Vec<u8>> {
     let before = before_film_view(view, geometry);
-    let tone = view.tone.prepare();
+    let tone = view.tone.prepare_for(view.tone_curve);
     let width = before.width as usize;
     let input: Vec<f32> = in_bands(before.height as usize, threads, |rows| {
         let mut out = Vec::with_capacity(rows.len() * width * 3);

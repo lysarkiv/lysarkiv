@@ -4,6 +4,9 @@
 // encoding and the 3D LUT look (#81). Mirrors `image_domain::ToneCurve`
 // operation for operation; `curve_a` and `curve_b` hold
 // `ToneCurve::uniform()`, and `curve_b.z` is 0 when the process has no curve.
+// `curve_b.w` is 1 for signed colour (process 19, `ToneCurve::signed`): the
+// stages below then keep negative channels, and `display` compresses the
+// gamut softly instead of clipping each channel.
 
 const LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const TONE_INPUT_MAX: f32 = 65504.0;
@@ -14,7 +17,40 @@ fn tone(value: f32, curve_a: vec4<f32>) -> f32 {
     return lifted * pow(1.0 + cubed, -1.0 / 3.0);
 }
 
+// The floor of a stage's input: 0, or for signed colour its negative cap.
+fn stage_floor(signed: bool) -> vec3<f32> {
+    return vec3<f32>(select(0.0, -TONE_INPUT_MAX, signed));
+}
+
+// `image_domain::tone::signed_with`: a pixel with a negative channel and
+// positive luminance, moved towards grey until its smallest channel is 0,
+// through the curve, the rest following with the same slope.
+fn signed_curve(x: vec3<f32>, low: f32, luminance: f32, curve_a: vec4<f32>, curve_b: vec4<f32>) -> vec3<f32> {
+    let scale = luminance / (luminance - low);
+    let inside = vec3<f32>(luminance) + (x - vec3<f32>(luminance)) * scale;
+    let high = max(max(inside.r, inside.g), inside.b);
+    let tone_high = tone(high, curve_a);
+    let slope = tone_high / high;
+    let mapped = x * slope;
+    if tone_high <= curve_b.x {
+        return mapped;
+    }
+    let ramp = clamp((tone(luminance, curve_a) - curve_b.x) * curve_b.y, 0.0, 1.0);
+    let weight = ramp * ramp;
+    return mix(mapped, vec3<f32>(tone_high), weight);
+}
+
 fn base_curve(rgb: vec3<f32>, curve_a: vec4<f32>, curve_b: vec4<f32>) -> vec3<f32> {
+    if curve_b.w > 0.5 {
+        let signed = clamp(rgb, vec3<f32>(-TONE_INPUT_MAX), vec3<f32>(TONE_INPUT_MAX));
+        let low = min(min(signed.r, signed.g), signed.b);
+        if low < 0.0 {
+            let luminance = signed.r * LUMINANCE.r + signed.g * LUMINANCE.g + signed.b * LUMINANCE.b;
+            if luminance > 0.0 {
+                return signed_curve(signed, low, luminance, curve_a, curve_b);
+            }
+        }
+    }
     let x = clamp(rgb, vec3<f32>(0.0), vec3<f32>(TONE_INPUT_MAX));
     let high = max(max(x.r, x.g), x.b);
     let low = min(min(x.r, x.g), x.b);
@@ -55,11 +91,11 @@ fn tone_mask(t: f32) -> f32 {
     return 1.0 / (1.0 + exp(-clamp(t, -30.0, 30.0)));
 }
 
-fn adjust(rgb: vec3<f32>, tone_a: vec4<f32>, tone_b: vec4<f32>) -> vec3<f32> {
+fn adjust(rgb: vec3<f32>, tone_a: vec4<f32>, tone_b: vec4<f32>, signed: bool) -> vec3<f32> {
     if tone_b.w < 0.5 {
         return rgb;
     }
-    let x = min(max(rgb, vec3<f32>(0.0)), vec3<f32>(TONE_INPUT_MAX));
+    let x = min(max(rgb, stage_floor(signed)), vec3<f32>(TONE_INPUT_MAX));
     let high = max(max(x.r, x.g), x.b);
     let intensity = 0.5 * (dot(x, LUMINANCE) + high);
 
@@ -71,10 +107,13 @@ fn adjust(rgb: vec3<f32>, tone_a: vec4<f32>, tone_b: vec4<f32>) -> vec3<f32> {
     toned = toned + tone_a.w * tone_mask((toned - WHITES_CENTRE) / WHITES_WIDTH);
     let gain = exp2(toned - stops);
     var y = min(x * gain, vec3<f32>(TONE_INPUT_MAX));
+    if signed {
+        y = max(y, vec3<f32>(-TONE_INPUT_MAX));
+    }
     let level = intensity * gain;
 
     let blacks = tone_b.x;
-    let reach = BLACKS_REACH * exp(-level / BLACKS_REACH);
+    let reach = BLACKS_REACH * exp(-max(level, 0.0) / BLACKS_REACH);
     if blacks > 0.0 {
         y = y + vec3<f32>(0.5 * blacks * reach);
     } else if blacks < 0.0 && level > 0.0 {
@@ -87,7 +126,10 @@ fn adjust(rgb: vec3<f32>, tone_a: vec4<f32>, tone_b: vec4<f32>) -> vec3<f32> {
         return y;
     }
     let low = min(min(y.r, y.g), y.b);
-    let saturation = (top - low) / top;
+    var saturation = (top - low) / top;
+    if signed {
+        saturation = min(saturation, 1.0);
+    }
     var skin = 0.0;
     if y.r >= y.g && y.g >= y.b && y.r > y.b {
         let hue = (y.g - y.b) / (y.r - y.b);
@@ -96,7 +138,11 @@ fn adjust(rgb: vec3<f32>, tone_a: vec4<f32>, tone_b: vec4<f32>) -> vec3<f32> {
     let weight = (1.0 - saturation) * (1.0 - saturation) * (1.0 - 0.5 * skin);
     let factor = tone_b.y * (1.0 + tone_b.z * weight);
     let luminance = dot(y, LUMINANCE);
-    return max(vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * factor, vec3<f32>(0.0));
+    let saturated = vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * factor;
+    if signed {
+        return saturated;
+    }
+    return max(saturated, vec3<f32>(0.0));
 }
 
 // Black & white (#130), before the tone controls. Mirrors
@@ -105,15 +151,18 @@ fn adjust(rgb: vec3<f32>, tone_a: vec4<f32>, tone_b: vec4<f32>) -> vec3<f32> {
 // black & white is off (the pixel is then passed through untouched).
 const HALF_STEP: f32 = 0.21404114;
 
-fn black_white(rgb: vec3<f32>, bw_a: vec4<f32>, bw_b: vec4<f32>, bw_c: vec4<f32>) -> vec3<f32> {
+fn black_white(rgb: vec3<f32>, bw_a: vec4<f32>, bw_b: vec4<f32>, bw_c: vec4<f32>, signed: bool) -> vec3<f32> {
     if bw_c.x < 0.5 {
         return rgb;
     }
-    let x = clamp(rgb, vec3<f32>(0.0), vec3<f32>(TONE_INPUT_MAX));
+    let x = clamp(rgb, stage_floor(signed), vec3<f32>(TONE_INPUT_MAX));
     let high = max(max(x.r, x.g), x.b);
     let low = min(min(x.r, x.g), x.b);
     let luminance = x.r * LUMINANCE.r + x.g * LUMINANCE.g + x.b * LUMINANCE.b;
     if high <= low {
+        if signed {
+            return vec3<f32>(max(luminance, 0.0));
+        }
         return vec3<f32>(luminance);
     }
     // The hexcone hue, in sectors [0, 6).
@@ -171,12 +220,12 @@ struct Colour {
     calibration: array<vec4<f32>, 3>,
 }
 
-fn calibrate(rgb: vec3<f32>, colour: Colour) -> vec3<f32> {
+fn calibrate(rgb: vec3<f32>, colour: Colour, signed: bool) -> vec3<f32> {
     let rows = colour.calibration;
     if rows[0].w == 0.0 && rows[1].w == 0.0 {
         return rgb;
     }
-    var y = clamp(rgb, vec3<f32>(0.0), vec3<f32>(TONE_INPUT_MAX));
+    var y = clamp(rgb, stage_floor(signed), vec3<f32>(TONE_INPUT_MAX));
     if rows[0].w != 0.0 {
         let x = y;
         y = vec3<f32>(dot(rows[0].xyz, x), dot(rows[1].xyz, x), dot(rows[2].xyz, x));
@@ -184,7 +233,7 @@ fn calibrate(rgb: vec3<f32>, colour: Colour) -> vec3<f32> {
         // `calibrate_with` in image-domain).
         let luminance = max(dot(y, LUMINANCE), 0.0);
         let low = min(min(y.r, y.g), y.b);
-        if low < 0.0 {
+        if low < 0.0 && !signed {
             let scale = luminance / (luminance - low);
             y = max(vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * scale, vec3<f32>(0.0));
         }
@@ -201,6 +250,13 @@ fn calibrate(rgb: vec3<f32>, colour: Colour) -> vec3<f32> {
         if after > 0.0 {
             y = tinted * (luminance / after);
         }
+    }
+    return clamp_stage_output(y, signed);
+}
+
+fn clamp_stage_output(y: vec3<f32>, signed: bool) -> vec3<f32> {
+    if signed {
+        return clamp(y, vec3<f32>(-TONE_INPUT_MAX), vec3<f32>(TONE_INPUT_MAX));
     }
     return min(y, vec3<f32>(TONE_INPUT_MAX));
 }
@@ -232,13 +288,13 @@ fn pure_hue(shifted: f32) -> vec3<f32> {
     return vec3<f32>(1.0, 0.0, 1.0 - f);
 }
 
-fn colour_mix(rgb: vec3<f32>, colour: Colour) -> vec3<f32> {
+fn colour_mix(rgb: vec3<f32>, colour: Colour, signed: bool) -> vec3<f32> {
     var table = colour.mix;
     let flags = table[8];
     if all(flags.xyz == vec3<f32>(0.0)) {
         return rgb;
     }
-    let x = clamp(rgb, vec3<f32>(0.0), vec3<f32>(TONE_INPUT_MAX));
+    let x = clamp(rgb, stage_floor(signed), vec3<f32>(TONE_INPUT_MAX));
     let high = max(max(x.r, x.g), x.b);
     let low = min(min(x.r, x.g), x.b);
     if high <= low {
@@ -297,14 +353,17 @@ fn colour_mix(rgb: vec3<f32>, colour: Colour) -> vec3<f32> {
                 factor = 1.0 + room * (1.0 - exp(-(factor - 1.0) / room));
             }
         }
-        y = max(vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * factor, vec3<f32>(0.0));
+        y = vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * factor;
+        if !signed {
+            y = max(y, vec3<f32>(0.0));
+        }
     }
     if flags.z != 0.0 {
         let stops = mix_entry(&table, 24u + index) * (1.0 - w) + mix_entry(&table, 24u + next) * w;
-        let s = clamp(chroma / high / MIXER_LUMINANCE_CHROMA, 0.0, 1.0);
+        let s = clamp(chroma / max(high, chroma) / MIXER_LUMINANCE_CHROMA, 0.0, 1.0);
         y = y * exp2(stops * s * s * (3.0 - 2.0 * s));
     }
-    return min(y, vec3<f32>(TONE_INPUT_MAX));
+    return clamp_stage_output(y, signed);
 }
 
 fn linear_to_srgb(value: vec3<f32>) -> vec3<f32> {
@@ -314,10 +373,84 @@ fn linear_to_srgb(value: vec3<f32>) -> vec3<f32> {
     return select(nonlinear, linear, bounded <= vec3<f32>(0.0031308));
 }
 
-// Exposed scene-linear RGB to encoded sRGB, through the curve if enabled.
+// `image_domain::compress_display_gamut` for sRGB: OkLab chroma rolled
+// softly into the gamut at the same lightness and hue; colours well inside
+// come back untouched.
+const GAMUT_KNEE_START: f32 = 0.95;
+const GAMUT_KNEE_POWER: f32 = 1.6;
+const GAMUT_EDGE_STEPS: u32 = 20u;
+
+fn gamut_cbrt(v: vec3<f32>) -> vec3<f32> {
+    return sign(v) * pow(abs(v), vec3<f32>(1.0 / 3.0));
+}
+
+fn oklab_scaled(lab: vec3<f32>, scale: f32) -> vec3<f32> {
+    let a = lab.y * scale;
+    let b = lab.z * scale;
+    let l_ = lab.x + 0.39633778 * a + 0.21580376 * b;
+    let m_ = lab.x - 0.105561346 * a - 0.06385417 * b;
+    let s_ = lab.x - 0.08948418 * a - 1.2914855 * b;
+    let cones = vec3<f32>(l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    return vec3<f32>(
+        4.0767417 * cones.x - 3.3077116 * cones.y + 0.23096994 * cones.z,
+        -1.268438 * cones.x + 2.6097574 * cones.y - 0.3413194 * cones.z,
+        -0.0041960863 * cones.x - 0.7034186 * cones.y + 1.7076147 * cones.z,
+    );
+}
+
+fn in_display_gamut(rgb: vec3<f32>) -> bool {
+    return all(rgb >= vec3<f32>(0.0)) && all(rgb <= vec3<f32>(1.0));
+}
+
+fn compress_gamut(rgb: vec3<f32>) -> vec3<f32> {
+    let cones = gamut_cbrt(vec3<f32>(
+        0.41222146 * rgb.r + 0.53633255 * rgb.g + 0.051445995 * rgb.b,
+        0.2119035 * rgb.r + 0.6806995 * rgb.g + 0.10739696 * rgb.b,
+        0.08830246 * rgb.r + 0.28171885 * rgb.g + 0.6299787 * rgb.b,
+    ));
+    let lab = vec3<f32>(
+        0.21045426 * cones.x + 0.7936178 * cones.y - 0.004072047 * cones.z,
+        1.9779985 * cones.x - 2.4285922 * cones.y + 0.4505937 * cones.z,
+        0.025904037 * cones.x + 0.78277177 * cones.y - 0.80867577 * cones.z,
+    );
+    if lab.x >= 1.0 {
+        return vec3<f32>(1.0);
+    }
+    if !(lab.x > 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let reach = 1.0 / GAMUT_KNEE_START;
+    if in_display_gamut(oklab_scaled(lab, reach)) {
+        return rgb;
+    }
+    var inside = 0.0;
+    var outside = reach;
+    for (var step = 0u; step < GAMUT_EDGE_STEPS; step = step + 1u) {
+        let middle = 0.5 * (inside + outside);
+        if in_display_gamut(oklab_scaled(lab, middle)) {
+            inside = middle;
+        } else {
+            outside = middle;
+        }
+    }
+    if inside <= 0.0 {
+        return oklab_scaled(lab, 0.0);
+    }
+    let x = (1.0 / inside - GAMUT_KNEE_START) / (1.0 - GAMUT_KNEE_START);
+    let kneed = GAMUT_KNEE_START
+        + (1.0 - GAMUT_KNEE_START) * (x / pow(1.0 + pow(x, GAMUT_KNEE_POWER), 1.0 / GAMUT_KNEE_POWER));
+    return oklab_scaled(lab, kneed * inside);
+}
+
+// Exposed scene-linear RGB to encoded sRGB, through the curve if enabled
+// and, for signed colour, the soft gamut compression.
 fn display(exposed: vec3<f32>, curve_a: vec4<f32>, curve_b: vec4<f32>) -> vec3<f32> {
     if curve_b.z > 0.5 {
-        return linear_to_srgb(base_curve(exposed, curve_a, curve_b));
+        let curved = base_curve(exposed, curve_a, curve_b);
+        if curve_b.w > 0.5 {
+            return linear_to_srgb(compress_gamut(curved));
+        }
+        return linear_to_srgb(curved);
     }
     return linear_to_srgb(exposed);
 }

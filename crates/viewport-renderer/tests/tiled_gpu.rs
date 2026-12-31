@@ -2091,7 +2091,7 @@ fn black_white_matches_the_cpu_reference_at_every_hue() {
         .into_iter()
         .chain([extreme]);
     for black_white in cases {
-        for tone_curve in [None, Some(ToneCurve::BASE_V4)] {
+        for tone_curve in [None, Some(ToneCurve::BASE_V4), Some(ToneCurve::BASE_V19)] {
             let view = ComposeView {
                 width: 48,
                 height: 12,
@@ -2183,6 +2183,7 @@ fn colour_mixer_and_calibration_match_the_cpu_reference_at_every_hue() {
             (None, None),
             (Some(ToneCurve::BASE_V4), None),
             (Some(ToneCurve::BASE_V4), Some(preset_curves())),
+            (Some(ToneCurve::BASE_V19), None),
         ] {
             let view = ComposeView {
                 width: 48,
@@ -2210,6 +2211,93 @@ fn colour_mixer_and_calibration_match_the_cpu_reference_at_every_hue() {
                 &expected,
                 &format!("{colour_mixer:?} {calibration:?}"),
             );
+        }
+    }
+}
+
+/// Process 19's signed colour: a hue wheel pushed beyond the gamut (its
+/// smallest channels negative) through the colour stages, the tone
+/// controls, the signed base curve and the soft gamut compression.
+#[test]
+fn signed_colour_matches_the_cpu_reference_beyond_the_gamut() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel: Vec<[f32; 3]> = hue_wheel()
+        .into_iter()
+        .map(|rgb| {
+            let luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            rgb.map(|value| luminance + (value - luminance) * 1.7)
+        })
+        .collect();
+    assert!(wheel.iter().any(|rgb| rgb.iter().any(|value| *value < 0.0)));
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let mut tones: Vec<ToneAdjustments> = vec![ToneAdjustments::IDENTITY];
+    tones.extend(tone_cases());
+    tones.push(ToneAdjustments {
+        colour_mixer: mixer_249(),
+        calibration: calibration_249(),
+        ..ToneAdjustments::IDENTITY
+    });
+    tones.push(ToneAdjustments {
+        black_white: BlackWhiteFilter::Red.black_white(),
+        ..ToneAdjustments::IDENTITY
+    });
+    for (index, tone) in tones.into_iter().enumerate() {
+        for exposure_scale in [0.3, 1.0, 4.0] {
+            let view = ComposeView {
+                width: 48,
+                height: 12,
+                screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+                exposure_scale,
+                tone_curve: Some(ToneCurve::BASE_V19),
+                tone,
+                clip: None,
+                lut: None,
+                curves: None,
+                grading: None,
+                vignettes: Vignettes::OFF,
+                profile: None,
+            };
+            let frame = compositor.compose_readable(&view, &draws).expect("compose");
+            let actual = compositor.read_rgba8(&frame).expect("readback");
+            let expected = compose_reference(&view, &reference);
+            assert_close(
+                &actual,
+                &expected,
+                &format!("case {index} x{exposure_scale}"),
+            );
+            if index == 0 {
+                assert_ne!(
+                    expected,
+                    compose_reference(
+                        &ComposeView {
+                            tone_curve: Some(ToneCurve::BASE_V4),
+                            ..view
+                        },
+                        &reference
+                    ),
+                    "signed colour changes the frame beyond the gamut"
+                );
+            }
         }
     }
 }
@@ -4625,7 +4713,7 @@ impl viewport_renderer::film::FilmRenderer for StandInFilm {
         let toned: Vec<f32> = request
             .input
             .iter()
-            .map(|value| (value / (value + 0.4)).sqrt())
+            .map(|value| value.signum() * (value.abs() / (value.abs() + 0.4)).sqrt())
             .collect();
         let mut out = vec![0.0; w * h * 3];
         for y in 0..h {
@@ -4716,9 +4804,21 @@ fn the_film_stage_matches_the_cpu_reference_in_every_view() {
                 draft: false,
                 content: 0,
             };
-            for (style, lut) in [
-                (VignetteStyle::Exposure, None),
-                (VignetteStyle::Paint, Some(lut)),
+            // Process 19 hands the film signed colour: a Saturation boost
+            // takes the scene's strongest colours past the gamut.
+            let signed = ToneAdjustments {
+                saturation: 90.0,
+                ..ToneAdjustments::IDENTITY
+            };
+            for (style, lut, tone_curve, tone) in [
+                (VignetteStyle::Exposure, None, ToneCurve::BASE_V4, view.tone),
+                (
+                    VignetteStyle::Paint,
+                    Some(lut),
+                    ToneCurve::BASE_V4,
+                    view.tone,
+                ),
+                (VignetteStyle::Exposure, None, ToneCurve::BASE_V19, signed),
             ] {
                 let vignette = PostCropVignette {
                     amount: -60.0,
@@ -4727,7 +4827,8 @@ fn the_film_stage_matches_the_cpu_reference_in_every_view() {
                 };
                 let filmed = ComposeView {
                     lut,
-                    tone_curve: Some(ToneCurve::BASE_V4),
+                    tone_curve: Some(tone_curve),
+                    tone,
                     vignettes: Vignettes {
                         post_crop: vignette.field(frame),
                         film: Some(film),
@@ -4740,7 +4841,11 @@ fn the_film_stage_matches_the_cpu_reference_in_every_view() {
                     .expect("compose");
                 let actual = compositor.read_rgba8(&gpu).expect("readback");
                 let expected = compose_reference(&filmed, &reference);
-                assert_close(&actual, &expected, &format!("{what}, film, {style:?}"));
+                assert_close(
+                    &actual,
+                    &expected,
+                    &format!("{what}, film, {style:?}, {:?}", tone_curve.signed),
+                );
                 let stats = compositor.film_stats().expect("a film frame");
                 assert_eq!(
                     stats.path,

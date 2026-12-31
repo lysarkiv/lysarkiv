@@ -116,7 +116,9 @@ pub use noise_reduction::{
     CHROMA_NOISE_RATIO, LuminanceNoiseReduction, MAX_NOISE_RADIUS, NOISE_FLOOR, NOISE_SIGMA,
     NOISE_TAPS, NOISE_UNIFORM_LEN, NoiseReductionControls, NoiseReductionKernel, NoiseRow,
 };
-pub use output_space::{OutputSpace, REC709_TO_DISPLAY_P3};
+pub use output_space::{
+    GAMUT_KNEE_START, OutputSpace, REC709_TO_DISPLAY_P3, compress_display_gamut,
+};
 pub use process::ProcessVersion;
 pub use profile::{
     CameraCalibrations, CameraProfile, HsvTable, Matrix3, PROFILE_CURVE_MAX_POINTS,
