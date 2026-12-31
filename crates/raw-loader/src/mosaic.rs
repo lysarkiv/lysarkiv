@@ -214,18 +214,28 @@ impl CameraRaw {
     }
 
     /// The exact calibration [`crate::RawDeveloper::develop_as_shot_with`]
+    /// uses for `options`.
+    pub fn as_shot_calibration_for(
+        &self,
+        options: crate::DevelopOptions,
+    ) -> Result<AsShotCalibration, DevelopError> {
+        let (highlights, colour) = (options.highlights, options.camera_colour);
+        if self.is_linear() {
+            WorkingCalibration::for_linear(self, highlights, colour).map(AsShotCalibration)
+        } else if crate::developer::is_xtrans(self) {
+            WorkingCalibration::for_xtrans(self, highlights, colour).map(AsShotCalibration)
+        } else {
+            WorkingCalibration::for_bayer(self, highlights, colour).map(AsShotCalibration)
+        }
+    }
+
+    /// The exact calibration [`crate::RawDeveloper::develop_as_shot_with`]
     /// uses for `highlights`.
     pub fn as_shot_calibration_with(
         &self,
         highlights: HighlightMode,
     ) -> Result<AsShotCalibration, DevelopError> {
-        if self.is_linear() {
-            WorkingCalibration::for_linear(self, highlights).map(AsShotCalibration)
-        } else if crate::developer::is_xtrans(self) {
-            WorkingCalibration::for_xtrans(self, highlights).map(AsShotCalibration)
-        } else {
-            WorkingCalibration::for_bayer(self, highlights).map(AsShotCalibration)
-        }
+        self.as_shot_calibration_for(crate::DevelopOptions::with_highlights(highlights))
     }
 }
 

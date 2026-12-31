@@ -407,8 +407,8 @@ pub fn source_options(edits: &EditParameters) -> DevelopOptions {
 pub fn profile_stage(source: &MosaicSource, edits: &EditParameters) -> Option<ProfileStage> {
     let metadata = source.metadata();
     let white_balance = source.camera_white_balance();
-    let camera_to_working = white_balance.camera_to_working();
     let multipliers = white_balance.developed_multipliers(edits.white_balance);
+    let camera_to_working = white_balance.camera_to_working_for(multipliers);
     match edits.profile {
         Some(choice) => camera_profiles::stage_for(
             Some(choice),

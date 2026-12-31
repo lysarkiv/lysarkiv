@@ -3,6 +3,7 @@
 use image_domain::ProcessVersion;
 
 use crate::chromatic::ChromaticCorrection;
+use crate::developer::CameraColour;
 use crate::dynamic_range::DynamicRangeCompensation;
 use crate::gain_map::GainTableMapping;
 use crate::highlights::HighlightMode;
@@ -39,6 +40,10 @@ pub struct DevelopOptions {
     /// [`crate::MosaicSource`] opened for a process reports the ISO its
     /// spatial stage denoises by.
     pub maker_note_iso: MakerNoteIso,
+    /// How camera RGB becomes working RGB without a camera profile: one
+    /// fixed matrix, or the two-illuminant model that follows the white
+    /// balance (process 19).
+    pub camera_colour: CameraColour,
 }
 
 impl DevelopOptions {
@@ -57,6 +62,7 @@ impl DevelopOptions {
             gain_table_map: GainTableMapping::for_process(process),
             jpeg_xl: JpegXlDecoding::for_process(process),
             maker_note_iso: MakerNoteIso::for_process(process),
+            camera_colour: CameraColour::for_process(process),
         }
     }
 
@@ -89,6 +95,7 @@ impl DevelopOptions {
             gain_table_map: GainTableMapping::LATEST,
             jpeg_xl: JpegXlDecoding::LATEST,
             maker_note_iso: MakerNoteIso::LATEST,
+            camera_colour: CameraColour::LATEST,
         }
     }
 }
@@ -207,6 +214,27 @@ mod tests {
                 assert_eq!(
                     DevelopOptions::for_process(process).maker_note_iso,
                     MakerNoteIso::Ignored
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn process_nineteen_changes_only_the_camera_colour() {
+        let nineteen = DevelopOptions::for_process(ProcessVersion::V19);
+        assert_eq!(nineteen.camera_colour, CameraColour::DualIlluminant);
+        assert_eq!(
+            DevelopOptions {
+                camera_colour: CameraColour::SingleMatrix,
+                ..nineteen
+            },
+            DevelopOptions::for_process(ProcessVersion::V18)
+        );
+        for process in ProcessVersion::ALL {
+            if process < ProcessVersion::V19 {
+                assert_eq!(
+                    DevelopOptions::for_process(process).camera_colour,
+                    CameraColour::SingleMatrix
                 );
             }
         }

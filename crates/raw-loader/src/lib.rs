@@ -72,7 +72,7 @@ pub use details::{
     read_metadata, read_orientation, read_xmp_packet, read_xmp_properties, read_xmp_sidecar,
     sidecar_path_for_writing, write_xmp_sidecar, write_xmp_sidecar_with, xmp_sidecar_stamps,
 };
-pub use developer::{DevelopError, RawDeveloper};
+pub use developer::{CameraColour, DevelopError, RawDeveloper};
 pub use dynamic_range::{
     AsShotDynamicRange, BASELINE_ROLLOFF_KNEE, BASELINE_ROLLOFF_WHITE, BaselineExposure,
     DynamicRangeCompensation, DynamicRangeMode,

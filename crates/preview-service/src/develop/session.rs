@@ -1671,10 +1671,10 @@ impl DevelopView {
     /// binds it once `camera_profiles::settled` moves.
     fn profile_stage(&self, edits: &EditParameters) -> Option<image_domain::ProfileStage> {
         let opened = self.opened.as_ref()?;
-        let camera_to_working = opened.white_balance.camera_to_working();
         let multipliers = opened
             .white_balance
             .developed_multipliers(edits.white_balance);
+        let camera_to_working = opened.white_balance.camera_to_working_for(multipliers);
         match edits.profile {
             Some(choice) => camera_profiles::try_stage_for(
                 Some(choice),

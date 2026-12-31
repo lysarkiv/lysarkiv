@@ -55,6 +55,21 @@ exposure bias on calibrated bodies, brightening high ISO; it never darkens.
 Other bodies fall back to DR, and processes 1-17 are unchanged. See
 [Fujifilm exposure bias](fujifilm-exposure-bias.md).
 
+Process **19** develops raw files with both of the camera's colour
+matrices (`raw_loader::CameraColour::DualIlluminant`), as the DNG
+specification, chapter 6, describes and as a DCP camera profile already did:
+the XYZ-to-camera matrix is interpolated between the two calibration
+illuminants (usually Standard A and D65) by inverse colour temperature of
+the white balance, and the camera-to-working matrix is rebuilt for each
+white balance with a Bradford adaptation to D50
+(`image_domain::CameraCalibrations`). Process 18 and earlier keep the D65
+matrix with a von Kries scaling in camera space, which shifted hues under
+tungsten light by up to about 13 degrees (skin and cyan on an X-T3
+simulation; 0 degrees with two matrices). Daylight shots change very little.
+Temperature and tint read through the same interpolated matrix. A camera
+with one matrix develops with it as before, apart from the white balance
+being applied through XYZ. Processes 1-18 are unchanged.
+
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
 their neutral value is an exact no-op. White balance (#59) and the tone and

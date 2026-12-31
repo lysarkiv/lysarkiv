@@ -44,6 +44,16 @@ sort by date and show their settings in Info. From process 16 the noise
 reduction follows that ISO too (#288); before, a CRW is denoised as base
 ISO.
 
+Camera colour comes from the colour matrices rawler ships for each camera
+(Adobe's published coefficients, usually one for Standard A tungsten light
+and one for D65 daylight) or from a DNG's own ColorMatrix1 and 2. Up to
+process 18 only the D65 matrix is used. From process 19 a camera with two
+matrices, such as the Fujifilm GFX 50R and X-T3, mixes them by the white
+balance's colour temperature as the DNG specification does, so colours
+under warm indoor light keep their hue. A camera with only one matrix
+develops as before. When a file has no D65 matrix, the one closest to
+daylight is used, the same one on every run.
+
 These cameras are validated:
 
 | Camera | File | Sensor |

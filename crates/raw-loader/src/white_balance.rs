@@ -6,16 +6,22 @@
 //! the raw file; a custom white balance replaces them.
 //!
 //! [`CameraWhiteBalance`] maps between multipliers and the user-facing
-//! [`TemperatureTint`] through the camera's XYZ-to-camera colour matrix (the
-//! D65 matrix, as for development):
+//! [`TemperatureTint`] through the camera's XYZ-to-camera colour matrices:
 //!
 //! - The camera response to an illuminant with chromaticity `xy` (luminance
 //!   `Y = 1`) is `n = CM · XYZ(xy)`; multipliers `1 / n` make that illuminant
 //!   neutral, because the working matrix maps balanced camera `(1, 1, 1)` to
-//!   working white. This is a von Kries scaling in camera space, the
-//!   single-matrix case of the "camera neutral" model of the Adobe DNG
+//!   working white. This is the "camera neutral" model of the Adobe DNG
 //!   Specification 1.6, chapter 6 ("Mapping Camera Color Space to CIE XYZ
-//!   Space"), without the dual-illuminant matrix interpolation.
+//!   Space").
+//! - Up to process 18 only the D65 matrix is used, and the camera-to-working
+//!   matrix stays fixed: a von Kries scaling in camera space.
+//! - From process 19 ([`image_domain::CameraCalibrations`]), when the camera
+//!   has two calibrated illuminants (usually Standard A and D65), `CM` is
+//!   interpolated between them by inverse temperature, as the DNG
+//!   specification describes, and the camera-to-working matrix is rebuilt for
+//!   each white balance with a Bradford adaptation to D50. Hues then stay
+//!   right under warm light instead of drifting by up to about 13 degrees.
 //! - Multipliers are normalised so green equals the as-shot green
 //!   multiplier, which keeps overall brightness close to the as-shot render.
 //! - The inverse reads the neutral `n = 1 / multipliers`, maps it back to XYZ
@@ -32,7 +38,7 @@
 //! [`AUTO_TEMPERATURE_K`] and a tint within [`AUTO_TINT_LIMIT`] of the
 //! Planckian locus, about the ±0.006 Duv ANSI C78.377 allows white lamps.
 
-use image_domain::{Chromaticity, TemperatureTint, WhiteBalance};
+use image_domain::{CameraCalibrations, Chromaticity, TemperatureTint, WhiteBalance};
 
 use crate::developer::{DevelopError, WorkingCalibration};
 use crate::highlights::HIGHLIGHT_ROLLOFF_START;
@@ -61,6 +67,10 @@ pub struct CameraWhiteBalance {
     camera_to_working: [[f64; 3]; 3],
     working_to_camera: Option<[[f64; 3]; 3]>,
     auto: Option<[f32; 3]>,
+    /// The two-illuminant model (process 19): neutrals and whites relate
+    /// through the colour matrix blended for the white's temperature, and
+    /// the camera-to-working matrix follows the multipliers.
+    calibrations: Option<CameraCalibrations>,
 }
 
 impl CameraWhiteBalance {
@@ -75,6 +85,7 @@ impl CameraWhiteBalance {
             camera_to_working,
             working_to_camera: invert(camera_to_working),
             auto,
+            calibrations: calibration.calibrations(),
         }
     }
 
@@ -84,10 +95,25 @@ impl CameraWhiteBalance {
         self.as_shot
     }
 
-    /// The matrix development takes white-balanced camera RGB to working
-    /// RGB with; a camera profile (#254) is bound to it.
+    /// The matrix development takes camera RGB white-balanced with the
+    /// as-shot multipliers to working RGB with.
     pub fn camera_to_working(&self) -> [[f64; 3]; 3] {
         self.camera_to_working
+    }
+
+    /// The matrix development takes camera RGB white-balanced with
+    /// `multipliers` to working RGB with; a camera profile (#254) is bound
+    /// to it. Under the two-illuminant model it follows the multipliers;
+    /// otherwise it is [`Self::camera_to_working`].
+    pub fn camera_to_working_for(&self, multipliers: [f32; 3]) -> [[f64; 3]; 3] {
+        self.calibrations
+            .filter(|_| multipliers != self.as_shot)
+            .and_then(|calibrations| {
+                calibrations.balanced_to_working(multipliers.map(|value| 1.0 / f64::from(value)))
+            })
+            // The develop holds the matrix in single precision.
+            .map(|matrix| matrix.map(|row| row.map(|value| f64::from(value as f32))))
+            .unwrap_or(self.camera_to_working)
     }
 
     /// The multipliers that develop `white_balance`: [`Self::multipliers`],
@@ -115,8 +141,10 @@ impl CameraWhiteBalance {
     /// floored at [`MIN_RELATIVE_RESPONSE`] of the largest, so the
     /// multipliers stay finite and keep moving the same way.
     pub fn multipliers_for(&self, chromaticity: Chromaticity) -> [f32; 3] {
-        let xyz = chromaticity.xyz();
-        let response = multiply(&self.xyz_to_camera, xyz);
+        let response = match &self.calibrations {
+            Some(calibrations) => calibrations.neutral_for_white(chromaticity),
+            None => multiply(&self.xyz_to_camera, chromaticity.xyz()),
+        };
         let largest = response.iter().copied().fold(f64::MIN, f64::max);
         if largest.is_nan() || largest <= 0.0 {
             return self.as_shot;
@@ -177,8 +205,11 @@ impl CameraWhiteBalance {
             return None;
         }
         let neutral = multipliers.map(|value| 1.0 / f64::from(value));
-        let xyz = multiply(self.camera_to_xyz.as_ref()?, neutral);
-        Chromaticity::from_xyz(xyz).map(TemperatureTint::from_chromaticity)
+        let white = match &self.calibrations {
+            Some(calibrations) => calibrations.white_for_neutral(neutral)?,
+            None => Chromaticity::from_xyz(multiply(self.camera_to_xyz.as_ref()?, neutral))?,
+        };
+        Some(TemperatureTint::from_chromaticity(white))
     }
 
     /// The temperature and tint of the as-shot multipliers.
@@ -204,32 +235,37 @@ impl CameraWhiteBalance {
     }
 
     /// Scaled camera RGB (as [`CameraPatch::mean`]) developed with
-    /// `multipliers`, in the working space: `M · (multipliers ⊙ camera)`.
+    /// `multipliers`, in the working space: `M · (multipliers ⊙ camera)`,
+    /// with `M` the camera-to-working matrix for `multipliers`.
     pub fn working(&self, camera: [f32; 3], multipliers: [f32; 3]) -> [f32; 3] {
+        let matrix = self.camera_to_working_for(multipliers);
         let scaled: [f64; 3] =
             std::array::from_fn(|c| f64::from(camera[c]) * f64::from(multipliers[c]));
-        std::array::from_fn(|row| {
-            (0..3)
-                .map(|k| self.camera_to_working[row][k] * scaled[k])
-                .sum::<f64>() as f32
-        })
+        std::array::from_fn(|row| (0..3).map(|k| matrix[row][k] * scaled[k]).sum::<f64>() as f32)
     }
 
     /// The working-RGB matrix (row-major 3×3) that turns pixels developed
     /// with multipliers `from` into pixels developed with `to`:
-    /// `M · diag(to / from) · M⁻¹` for the camera-to-working matrix `M`.
+    /// `M_to · diag(to / from) · M_from⁻¹` for the camera-to-working
+    /// matrices of each (one matrix `M` but for the two-illuminant model).
     /// It is exact wherever highlight reconstruction left the pixel alone
     /// (every channel below [`HIGHLIGHT_ROLLOFF_START`]); the preview uses it
     /// to show a white balance change on tiles developed under an earlier
     /// one until they are redeveloped. `None` when `M` is singular.
     pub fn correction(&self, from: [f32; 3], to: [f32; 3]) -> Option<[f32; 9]> {
-        let inverse = self.working_to_camera.as_ref()?;
+        let (forward, inverse) = match self.calibrations {
+            Some(_) => (
+                self.camera_to_working_for(to),
+                invert(self.camera_to_working_for(from))?,
+            ),
+            None => (self.camera_to_working, self.working_to_camera?),
+        };
         let ratio: [f64; 3] = std::array::from_fn(|c| f64::from(to[c]) / f64::from(from[c]));
         let mut out = [0.0_f32; 9];
         for row in 0..3 {
             for column in 0..3 {
                 let value: f64 = (0..3)
-                    .map(|k| self.camera_to_working[row][k] * ratio[k] * inverse[k][column])
+                    .map(|k| forward[row][k] * ratio[k] * inverse[k][column])
                     .sum();
                 out[row * 3 + column] = value as f32;
             }
@@ -467,7 +503,87 @@ mod tests {
             camera_to_working,
             working_to_camera: invert(camera_to_working),
             auto: None,
+            calibrations: None,
         }
+    }
+
+    /// The Fujifilm X-T3's tungsten (A) and daylight (D65) colour matrices
+    /// (Adobe's, from rawler's camera data) in the two-illuminant model.
+    fn dual_model() -> CameraWhiteBalance {
+        let a = [
+            [1.6064, -0.9942, 0.112],
+            [-0.376, 1.2096, 0.1853],
+            [-0.0007, 0.0545, 0.6654],
+        ];
+        let d65 = [
+            [1.3426, -0.6334, -0.1177],
+            [-0.4244, 1.2136, 0.2371],
+            [-0.058, 0.1303, 0.598],
+        ];
+        let calibrations = CameraCalibrations::new(&[(17, a), (21, d65)]).unwrap();
+        let as_shot = [1.9_f32, 1.0, 1.6];
+        let xyz_to_camera = d65.map(|row| row.map(f64::from));
+        let camera_to_working = calibrations
+            .balanced_to_working(as_shot.map(|value| 1.0 / f64::from(value)))
+            .unwrap()
+            .map(|row| row.map(|value| f64::from(value as f32)));
+        CameraWhiteBalance {
+            as_shot,
+            xyz_to_camera,
+            camera_to_xyz: invert(xyz_to_camera),
+            camera_to_working,
+            working_to_camera: invert(camera_to_working),
+            auto: None,
+            calibrations: Some(calibrations),
+        }
+    }
+
+    #[test]
+    fn the_two_illuminant_model_round_trips_temperature_and_tint() {
+        let m = dual_model();
+        for temperature_k in [2500.0, 2856.0, 3200.0, 4500.0, 5500.0, 6504.0, 8000.0] {
+            for tint in [-30.0, 0.0, 25.0] {
+                let setting = TemperatureTint::new(temperature_k, tint);
+                let multipliers = m.multipliers_for(setting.chromaticity());
+                assert_eq!(multipliers[1], m.as_shot[1]);
+                let back = m.temperature_tint(multipliers).unwrap();
+                assert!(
+                    (back.temperature_k - temperature_k).abs() < temperature_k * 1e-3,
+                    "{setting:?} -> {back:?}"
+                );
+                assert!((back.tint - tint).abs() < 0.5, "{setting:?} -> {back:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_two_illuminant_correction_reproduces_development() {
+        let m = dual_model();
+        let from = m.as_shot;
+        let to = m.multipliers_for(TemperatureTint::new(3000.0, 5.0).chromaticity());
+        let correction = m.correction(from, to).unwrap();
+        let scaled = [0.3_f64, 0.5, 0.2];
+        let develop = |wb: [f32; 3]| -> [f64; 3] {
+            multiply(
+                &m.camera_to_working_for(wb),
+                std::array::from_fn(|c| scaled[c] * f64::from(wb[c])),
+            )
+        };
+        let (before, after) = (develop(from), develop(to));
+        for row in 0..3 {
+            let corrected: f64 = (0..3)
+                .map(|k| f64::from(correction[row * 3 + k]) * before[k])
+                .sum();
+            assert!((corrected - after[row]).abs() < 1e-5);
+        }
+        let worked = m.working(scaled.map(|value| value as f32), to);
+        for row in 0..3 {
+            assert!((f64::from(worked[row]) - after[row]).abs() < 1e-5);
+        }
+        // The matrix follows the white balance: the light's own colour
+        // (balanced to 1, 1, 1) develops grey.
+        let grey = multiply(&m.camera_to_working_for(to), [1.0; 3]);
+        assert!((grey[0] - grey[1]).abs() < 1e-5 && (grey[2] - grey[1]).abs() < 1e-5);
     }
 
     #[test]

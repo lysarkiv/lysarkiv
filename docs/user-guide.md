@@ -1,7 +1,8 @@
 # User guide
 
 See [Fujifilm high-ISO exposure](guide/fujifilm-exposure.md) for process 18's
-brightness correction and how to update an existing photo.
+brightness correction and how to update an existing photo, and
+[Colour under warm light](guide/colour-process-19.md) for process 19.
 
 How to use Lysarkiv, view by view. The [README](../README.md)
 has the short version; [Development](development.md) covers building and

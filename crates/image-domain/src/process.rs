@@ -147,13 +147,23 @@ pub enum ProcessVersion {
     /// calibrated bodies compensate high-ISO underexposure, DR and extended
     /// low ISO relative to their normal-ISO baseline. Other bodies retain DR.
     V18,
+    /// [`Self::V18`] with the camera's colour following the white balance
+    /// and colour that keeps its sign: a raw without a camera profile maps
+    /// camera RGB to working RGB through both of its colour matrices
+    /// (daylight and tungsten), blended for the white balance's temperature
+    /// as the DNG specification does; the film input, the tone controls,
+    /// Calibration, the Colour Mixer and Black & White carry colours outside
+    /// the working gamut instead of cutting their negative channels to 0;
+    /// and a photo without film is brought into the output space by a soft
+    /// gamut compression instead of a per-channel clip.
+    V19,
 }
 
 impl ProcessVersion {
     /// The process applied to new photos and to a full reset.
-    pub const LATEST: Self = Self::V18;
+    pub const LATEST: Self = Self::V19;
     /// Every supported process, oldest first.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::V1,
         Self::V2,
         Self::V3,
@@ -172,6 +182,7 @@ impl ProcessVersion {
         Self::V16,
         Self::V17,
         Self::V18,
+        Self::V19,
     ];
 
     /// The stable persisted number for this process.
@@ -195,6 +206,7 @@ impl ProcessVersion {
             Self::V16 => 16,
             Self::V17 => 17,
             Self::V18 => 18,
+            Self::V19 => 19,
         }
     }
 
@@ -220,6 +232,7 @@ impl ProcessVersion {
             16 => Some(Self::V16),
             17 => Some(Self::V17),
             18 => Some(Self::V18),
+            19 => Some(Self::V19),
             _ => None,
         }
     }
@@ -241,7 +254,8 @@ impl ProcessVersion {
             | Self::V15
             | Self::V16
             | Self::V17
-            | Self::V18 => true,
+            | Self::V18
+            | Self::V19 => true,
         }
     }
 
@@ -261,7 +275,8 @@ impl ProcessVersion {
             | Self::V15
             | Self::V16
             | Self::V17
-            | Self::V18 => true,
+            | Self::V18
+            | Self::V19 => true,
         }
     }
 
@@ -287,7 +302,8 @@ impl ProcessVersion {
             | Self::V15
             | Self::V16
             | Self::V17
-            | Self::V18 => true,
+            | Self::V18
+            | Self::V19 => true,
         }
     }
 
@@ -312,7 +328,8 @@ impl ProcessVersion {
             | Self::V15
             | Self::V16
             | Self::V17
-            | Self::V18 => true,
+            | Self::V18
+            | Self::V19 => true,
         }
     }
 
@@ -332,9 +349,14 @@ impl ProcessVersion {
             | Self::V9
             | Self::V10
             | Self::V11 => false,
-            Self::V12 | Self::V13 | Self::V14 | Self::V15 | Self::V16 | Self::V17 | Self::V18 => {
-                true
-            }
+            Self::V12
+            | Self::V13
+            | Self::V14
+            | Self::V15
+            | Self::V16
+            | Self::V17
+            | Self::V18
+            | Self::V19 => true,
         }
     }
 
@@ -356,7 +378,7 @@ impl ProcessVersion {
             | Self::V11
             | Self::V12
             | Self::V13 => false,
-            Self::V14 | Self::V15 | Self::V16 | Self::V17 | Self::V18 => true,
+            Self::V14 | Self::V15 | Self::V16 | Self::V17 | Self::V18 | Self::V19 => true,
         }
     }
 
@@ -380,7 +402,7 @@ impl ProcessVersion {
             | Self::V12
             | Self::V13
             | Self::V14 => false,
-            Self::V15 | Self::V16 | Self::V17 | Self::V18 => true,
+            Self::V15 | Self::V16 | Self::V17 | Self::V18 | Self::V19 => true,
         }
     }
 
@@ -404,7 +426,7 @@ impl ProcessVersion {
             | Self::V13
             | Self::V14
             | Self::V15 => false,
-            Self::V16 | Self::V17 | Self::V18 => true,
+            Self::V16 | Self::V17 | Self::V18 | Self::V19 => true,
         }
     }
 
@@ -412,6 +434,36 @@ impl ProcessVersion {
     /// processes keep the automatic chroma noise reduction and ignore them.
     pub const fn has_noise_reduction_controls(self) -> bool {
         self.number() >= 17
+    }
+
+    /// Whether a raw without a camera profile takes its colour from both of
+    /// its camera's colour matrices, blended for the white balance (the
+    /// DNG specification's two-illuminant model), and whether colour keeps
+    /// its sign through the film input, the tone and colour controls, and a
+    /// soft gamut compression at the output of a photo without film.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub const fn has_signed_colour(self) -> bool {
+        match self {
+            Self::V1
+            | Self::V2
+            | Self::V3
+            | Self::V4
+            | Self::V5
+            | Self::V6
+            | Self::V7
+            | Self::V8
+            | Self::V9
+            | Self::V10
+            | Self::V11
+            | Self::V12
+            | Self::V13
+            | Self::V14
+            | Self::V15
+            | Self::V16
+            | Self::V17
+            | Self::V18 => false,
+            Self::V19 => true,
+        }
     }
 }
 
@@ -431,7 +483,7 @@ mod tests {
             assert_eq!(ProcessVersion::from_number(process.number()), Some(process));
         }
         assert_eq!(ProcessVersion::from_number(0), None);
-        assert_eq!(ProcessVersion::from_number(19), None);
+        assert_eq!(ProcessVersion::from_number(20), None);
     }
 
     #[test]
