@@ -487,7 +487,8 @@ fn color_balanced_to_xyz(color: &[[f64; 3]; 3], neutral: [f64; 3]) -> Option<[[f
 /// A camera's own colour calibration in the DNG specification's model
 /// (chapter 6, "Mapping Camera Color Space to CIE XYZ Space"), for a photo
 /// developed without a camera profile: one or two colour matrices (XYZ to
-/// camera) with the temperatures of their illuminants.
+/// camera) with the temperatures of their illuminants, or (DNG 1.6, see
+/// [`Self::from_dng`]) three, weighted by the whites of their illuminants.
 ///
 /// The white balance picks the matrix: the camera neutral's white is found
 /// by [`CameraProfile::weight_for_neutral`]'s iteration, the two matrices
@@ -500,6 +501,29 @@ fn color_balanced_to_xyz(color: &[[f64; 3]; 3], neutral: [f64; 3]) -> Option<[[f
 pub struct CameraCalibrations {
     first: ([[f64; 3]; 3], f64),
     second: Option<([[f64; 3]; 3], f64)>,
+    third: Option<Triple>,
+}
+
+/// One calibration of a DNG's own colour for
+/// [`CameraCalibrations::from_dng`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IlluminantCalibration {
+    /// The EXIF LightSource code (`CalibrationIlluminant`).
+    pub illuminant: u16,
+    /// The illuminant's white from `IlluminantData` when the code is 255
+    /// ("other"); ignored for the other codes.
+    pub white: Option<Chromaticity>,
+    /// The colour matrix (XYZ to camera), with any balance and camera
+    /// calibration already folded in.
+    pub color_matrix: Matrix3,
+}
+
+/// The DNG 1.6 triple-illuminant model: three colour matrices and the
+/// points of their illuminants in the SDK's weighting space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Triple {
+    matrices: [[[f64; 3]; 3]; 3],
+    points: [[f64; 2]; 3],
 }
 
 impl CameraCalibrations {
@@ -509,14 +533,76 @@ impl CameraCalibrations {
     /// used at every white balance. `None` without a calibration or when a
     /// matrix is not finite and invertible.
     pub fn new(calibrations: &[(u16, Matrix3)]) -> Option<Self> {
-        let usable = |(code, matrix): &(u16, Matrix3)| {
-            check_matrix(matrix, "a colour matrix", true).ok()?;
-            Some((widen(matrix), illuminant_temperature(*code)))
+        let temperatures: Vec<Option<f64>> = calibrations
+            .iter()
+            .map(|(code, _)| illuminant_temperature(*code))
+            .collect();
+        Self::from_pairs(calibrations, &temperatures)
+    }
+
+    /// The model of a DNG's own calibrations, in the file's order, as the
+    /// DNG SDK builds it (DNG 1.6, chapter 6). With one or two
+    /// calibrations it is [`Self::new`], except that an "other"
+    /// illuminant (code 255) takes its temperature from its `white`. With
+    /// three, when the first two would make a dual model and every
+    /// illuminant has a white (a standard one, or `white` for code 255),
+    /// the matrices are weighted by how close the scene's white is to each
+    /// illuminant in temperature and tint, as the SDK's
+    /// `CalculateTripleIlluminantWeights` does; otherwise the third is
+    /// dropped.
+    pub fn from_dng(calibrations: &[IlluminantCalibration]) -> Option<Self> {
+        let white_of = |calibration: &IlluminantCalibration| match calibration.illuminant {
+            OTHER_ILLUMINANT => calibration.white,
+            code => Some(standard_illuminant_white(code)),
         };
-        let (first, first_temperature) = usable(calibrations.first()?)?;
+        let pairs: Vec<(u16, Matrix3)> = calibrations
+            .iter()
+            .take(2)
+            .map(|calibration| (calibration.illuminant, calibration.color_matrix))
+            .collect();
+        let temperature_of = |calibration: &IlluminantCalibration| match calibration.illuminant {
+            OTHER_ILLUMINANT => calibration
+                .white
+                .map(|white| f64::from(TemperatureTint::from_chromaticity(white).temperature_k)),
+            code => illuminant_temperature(code),
+        };
+        let mut model = Self::from_pairs(
+            &pairs,
+            &calibrations
+                .iter()
+                .take(2)
+                .map(temperature_of)
+                .collect::<Vec<_>>(),
+        )?;
+        let (Some((second, _)), Some(third)) = (model.second, calibrations.get(2)) else {
+            return Some(model);
+        };
+        check_matrix(&third.color_matrix, "a colour matrix", true).ok()?;
+        let whites: Option<Vec<Chromaticity>> = calibrations[..3].iter().map(white_of).collect();
+        if let Some(whites) = whites {
+            model.third = Some(Triple {
+                matrices: [
+                    widen(&calibrations[0].color_matrix),
+                    second,
+                    widen(&third.color_matrix),
+                ],
+                points: [0, 1, 2].map(|index| triple_point(whites[index])),
+            });
+        }
+        Some(model)
+    }
+
+    /// [`Self::new`] with the temperatures given rather than looked up.
+    fn from_pairs(calibrations: &[(u16, Matrix3)], temperatures: &[Option<f64>]) -> Option<Self> {
+        let usable = |index: usize| {
+            let (_, matrix) = calibrations.get(index)?;
+            check_matrix(matrix, "a colour matrix", true).ok()?;
+            Some((widen(matrix), temperatures.get(index).copied().flatten()))
+        };
+        let (first, first_temperature) = usable(0)?;
         let second = match calibrations.get(1) {
-            Some(calibration) => {
-                let (second, second_temperature) = usable(calibration)?;
+            Some(_) => {
+                let (second, second_temperature) = usable(1)?;
                 match (first_temperature, second_temperature) {
                     (Some(t1), Some(t2)) if (t1 - t2).abs() >= 1.0 => Some((second, t2)),
                     _ => None,
@@ -527,17 +613,34 @@ impl CameraCalibrations {
         Some(Self {
             first: (first, first_temperature.unwrap_or(6504.0)),
             second,
+            third: None,
         })
     }
 
     /// Whether the model blends two calibrations.
     pub fn is_dual(&self) -> bool {
-        self.second.is_some()
+        self.second.is_some() && self.third.is_none()
+    }
+
+    /// Whether the model blends three calibrations (DNG 1.6).
+    pub fn is_triple(&self) -> bool {
+        self.third.is_some()
     }
 
     /// The white of a camera neutral (camera RGB of a neutral under the
-    /// scene's light) and the first calibration's weight there.
-    fn solve(&self, neutral: [f64; 3]) -> Option<(Chromaticity, f64)> {
+    /// scene's light) and the colour matrix there.
+    fn solve(&self, neutral: [f64; 3]) -> Option<(Chromaticity, [[f64; 3]; 3])> {
+        if let Some(triple) = &self.third {
+            let white = triple.white_of_neutral(neutral)?;
+            return Some((white, triple.color_matrix(white)));
+        }
+        let (white, weight) = self.solve_dual(neutral)?;
+        Some((white, self.color_matrix(weight)))
+    }
+
+    /// [`Self::solve`] for one or two calibrations, with the first
+    /// calibration's weight.
+    fn solve_dual(&self, neutral: [f64; 3]) -> Option<(Chromaticity, f64)> {
         match &self.second {
             Some((second, t2)) => Some(white_of_neutral(
                 (&self.first.0, self.first.1),
@@ -582,6 +685,9 @@ impl CameraCalibrations {
     /// XYZ through the colour matrix blended for its temperature. The
     /// inverse of [`Self::white_for_neutral`].
     pub fn neutral_for_white(&self, white: Chromaticity) -> [f64; 3] {
+        if let Some(triple) = &self.third {
+            return apply(&triple.color_matrix(white), white.xyz());
+        }
         apply(
             &self.color_matrix(self.weight_for_white(white)),
             white.xyz(),
@@ -592,8 +698,8 @@ impl CameraCalibrations {
     /// camera values divided by it) to working RGB (linear Rec. 709, D65);
     /// `None` when a matrix is singular.
     pub fn balanced_to_working(&self, neutral: [f64; 3]) -> Option<[[f64; 3]; 3]> {
-        let (_, weight) = self.solve(neutral)?;
-        let balanced_to_xyz = color_balanced_to_xyz(&self.color_matrix(weight), neutral)?;
+        let (_, color) = self.solve(neutral)?;
+        let balanced_to_xyz = color_balanced_to_xyz(&color, neutral)?;
         let to_prophoto = multiply(&xyz_d50_to_prophoto()?, &balanced_to_xyz);
         let mut normalised = [[0.0_f64; 3]; 3];
         for (row, values) in to_prophoto.iter().enumerate() {
@@ -605,6 +711,98 @@ impl CameraCalibrations {
         }
         Some(multiply(&widen(&PROPHOTO_TO_WORKING), &normalised))
     }
+}
+
+impl Triple {
+    /// The SDK's `CalculateTripleIlluminantWeights`: inverse squared
+    /// distances to the three illuminants, normalised, smoothed, small
+    /// weights suppressed, renormalised.
+    fn weights(&self, white: Chromaticity) -> [f64; 3] {
+        let point = triple_point(white);
+        let inverse = self.points.map(|other| {
+            let distance = (point[0] - other[0]).powi(2) + (point[1] - other[1]).powi(2);
+            1.0 / (distance + 1e-8)
+        });
+        let sum: f64 = inverse.iter().sum();
+        let smoothed = inverse.map(|weight| {
+            let weight = weight / sum;
+            let weight = weight * weight * (3.0 - 2.0 * weight);
+            ((weight - 0.02) / 0.98).clamp(0.0, 1.0)
+        });
+        let sum: f64 = smoothed.iter().sum();
+        let (w1, w2) = (smoothed[0] / sum, smoothed[1] / sum);
+        [w1, w2, (1.0 - w1 - w2).max(0.0)]
+    }
+
+    fn color_matrix(&self, white: Chromaticity) -> [[f64; 3]; 3] {
+        let weights = self.weights(white);
+        std::array::from_fn(|row| {
+            std::array::from_fn(|column| {
+                (0..3)
+                    .map(|index| weights[index] * self.matrices[index][row][column])
+                    .sum()
+            })
+        })
+    }
+
+    /// The SDK's `NeutralToXY`: from D50, take the white the neutral maps
+    /// to through the matrix weighted for the last estimate; stop when it
+    /// moves less than 1e-7 in `x + y`, and average the last two estimates
+    /// when 30 passes do not settle (a two-value oscillation).
+    fn white_of_neutral(&self, neutral: [f64; 3]) -> Option<Chromaticity> {
+        const PASSES: usize = 30;
+        let mut last = D50;
+        for pass in 0..PASSES {
+            let inverse = invert(&self.color_matrix(last))?;
+            let mut next = Chromaticity::from_xyz(apply(&inverse, neutral))?;
+            if (next.x - last.x).abs() + (next.y - last.y).abs() < 1e-7 {
+                return Some(next);
+            }
+            if pass == PASSES - 1 {
+                next = Chromaticity::new(0.5 * (last.x + next.x), 0.5 * (last.y + next.y));
+            }
+            last = next;
+        }
+        Some(last)
+    }
+}
+
+/// A white's point in the SDK's triple-illuminant weighting space: tint
+/// over 200 across, and 1500 K over the temperature (at most 1) up.
+fn triple_point(white: Chromaticity) -> [f64; 2] {
+    let balance = TemperatureTint::from_chromaticity(white);
+    [
+        f64::from(balance.tint) / 200.0,
+        (1500.0 / f64::from(balance.temperature_k)).min(1.0),
+    ]
+}
+
+/// The EXIF LightSource code for "other", whose white a DNG gives in
+/// `IlluminantData`.
+const OTHER_ILLUMINANT: u16 = 255;
+
+/// The white of a standard EXIF LightSource code as the DNG SDK sets it
+/// (`dng_illuminant_data`); D50 for unknown and unlisted codes.
+fn standard_illuminant_white(code: u16) -> Chromaticity {
+    let (x, y) = match code {
+        3 | 17 => (0.4476, 0.4074),
+        24 => {
+            return TemperatureTint::new(3200.0, 0.0).chromaticity();
+        }
+        18 => (0.348_483, 0.351_747),
+        19 => (0.310_061, 0.316_150),
+        1 | 4 | 9 | 20 => (0.3324, 0.3474),
+        10 | 21 => (0.3127, 0.3290),
+        11 | 22 => (0.2990, 0.3149),
+        12 => (0.313_10, 0.337_27),
+        13 => (0.345_88, 0.358_75),
+        14 => (0.374_17, 0.372_81),
+        2 => (0.372_08, 0.375_29),
+        15 => (0.409_10, 0.394_30),
+        16 => (0.440_18, 0.403_29),
+        _ => return D50,
+    };
+    Chromaticity::new(x, y)
 }
 
 struct Layout {
@@ -1353,5 +1551,107 @@ mod tests {
         assert_eq!(uniform[28], 0.0);
         assert_eq!(uniform[29], 4.0);
         assert_eq!(profile.0.texels().len(), 4 + PROFILE_TONE_SAMPLES);
+    }
+
+    const CM_A: Matrix3 = [
+        [0.65, -0.12, -0.05],
+        [-0.38, 1.12, 0.29],
+        [-0.05, 0.17, 0.62],
+    ];
+    const CM_D65: Matrix3 = [
+        [0.86, -0.32, -0.04],
+        [-0.42, 1.26, 0.18],
+        [-0.08, 0.21, 0.60],
+    ];
+    const CM_F2: Matrix3 = [
+        [0.74, -0.18, -0.07],
+        [-0.36, 1.20, 0.22],
+        [-0.09, 0.23, 0.55],
+    ];
+
+    fn dng_calibration(
+        illuminant: u16,
+        white: Option<Chromaticity>,
+        color_matrix: Matrix3,
+    ) -> IlluminantCalibration {
+        IlluminantCalibration {
+            illuminant,
+            white,
+            color_matrix,
+        }
+    }
+
+    #[test]
+    fn a_dng_with_two_calibrations_keeps_the_dual_model() {
+        let dual = CameraCalibrations::new(&[(17, CM_A), (21, CM_D65)]).expect("dual");
+        let from_dng = CameraCalibrations::from_dng(&[
+            dng_calibration(17, None, CM_A),
+            dng_calibration(21, None, CM_D65),
+        ])
+        .expect("dual");
+        assert_eq!(from_dng, dual);
+        assert!(dual.is_dual() && !dual.is_triple());
+        // An "other" illuminant counts with its IlluminantData white only.
+        let d65 = Chromaticity::new(0.3127, 0.3290);
+        let other = |white| {
+            CameraCalibrations::from_dng(&[
+                dng_calibration(17, None, CM_A),
+                dng_calibration(255, white, CM_D65),
+            ])
+            .expect("model")
+        };
+        assert!(other(Some(d65)).is_dual());
+        assert!(!other(None).is_dual());
+        let neutral = dual.neutral_for_white(d65);
+        let white = other(Some(d65)).white_for_neutral(neutral).expect("white");
+        assert!((white.x - d65.x).abs() < 1e-4 && (white.y - d65.y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn three_calibrations_weight_each_by_its_illuminants_closeness() {
+        let calibrations = [
+            dng_calibration(17, None, CM_A),
+            dng_calibration(21, None, CM_D65),
+            dng_calibration(2, None, CM_F2),
+        ];
+        let triple = CameraCalibrations::from_dng(&calibrations).expect("triple");
+        assert!(triple.is_triple() && !triple.is_dual());
+        let dual = CameraCalibrations::from_dng(&calibrations[..2]).expect("dual");
+        // At each calibration's own white, its matrix alone; a neutral there
+        // finds that white again.
+        for (white, matrix) in [
+            (Chromaticity::new(0.4476, 0.4074), CM_A),
+            (Chromaticity::new(0.3127, 0.3290), CM_D65),
+            (Chromaticity::new(0.37208, 0.37529), CM_F2),
+        ] {
+            let neutral = triple.neutral_for_white(white);
+            let own = apply(&widen(&matrix), white.xyz());
+            for (a, e) in neutral.iter().zip(own) {
+                assert!((a - e).abs() < 1e-6, "{white:?}: {neutral:?} vs {own:?}");
+            }
+            let found = triple.white_for_neutral(neutral).expect("white");
+            assert!((found.x - white.x).abs() < 1e-6 && (found.y - white.y).abs() < 1e-6);
+        }
+        // The third calibration changes the model near its illuminant only.
+        let f2 = Chromaticity::new(0.37208, 0.37529);
+        let near_f2 = triple.neutral_for_white(f2);
+        let dual_f2 = dual.neutral_for_white(f2);
+        assert!((0..3).any(|c| (near_f2[c] - dual_f2[c]).abs() > 1e-3));
+        let blue = TemperatureTint::new(9000.0, 0.0).chromaticity();
+        let weights = triple.third.expect("triple").weights(blue);
+        assert!(
+            (weights.iter().sum::<f64>() - 1.0).abs() < 1e-12,
+            "{weights:?}"
+        );
+        assert!(weights[1] > 0.9 && weights[2] < 0.05, "{weights:?}");
+        assert!(triple.balanced_to_working(near_f2).is_some());
+        // Without a white for an "other" third illuminant, the first two.
+        let unknown = CameraCalibrations::from_dng(&[
+            calibrations[0],
+            calibrations[1],
+            dng_calibration(255, None, CM_F2),
+        ])
+        .expect("dual");
+        assert_eq!(unknown, dual);
     }
 }

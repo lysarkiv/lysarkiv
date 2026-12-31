@@ -121,10 +121,11 @@ pub use output_space::{
 };
 pub use process::ProcessVersion;
 pub use profile::{
-    CameraCalibrations, CameraProfile, HsvTable, Matrix3, PROFILE_CURVE_MAX_POINTS,
-    PROFILE_TABLE_MAX_ENTRIES, PROFILE_TEXTURE_WIDTH, PROFILE_TONE_SAMPLES, PROFILE_UNIFORM_LEN,
-    PROPHOTO_TO_WORKING, ProfileCalibration, ProfileChoice, ProfileError, ProfileParts, ProfileRef,
-    ProfileStage, WORKING_TO_PROPHOTO, illuminant_temperature,
+    CameraCalibrations, CameraProfile, HsvTable, IlluminantCalibration, Matrix3,
+    PROFILE_CURVE_MAX_POINTS, PROFILE_TABLE_MAX_ENTRIES, PROFILE_TEXTURE_WIDTH,
+    PROFILE_TONE_SAMPLES, PROFILE_UNIFORM_LEN, PROPHOTO_TO_WORKING, ProfileCalibration,
+    ProfileChoice, ProfileError, ProfileParts, ProfileRef, ProfileStage, WORKING_TO_PROPHOTO,
+    illuminant_temperature,
 };
 pub use range::{
     COLOUR_DARK, COLOUR_LIGHT, COLOUR_RADIUS_SCALE, COLOUR_RAMP_MIN, COLOUR_RAMP_SPAN,

@@ -152,9 +152,9 @@ pub enum ProcessVersion {
     /// camera RGB to working RGB through both of its colour matrices
     /// (daylight and tungsten), blended for the white balance's temperature
     /// as the DNG specification does (for a DNG, its own matrices with its
-    /// `AnalogBalance` and `CameraCalibration` folded in); the film input,
-    /// the tone controls,
-    /// Calibration, the Colour Mixer and Black & White carry colours outside
+    /// `AnalogBalance` and `CameraCalibration` folded in, and a DNG 1.6
+    /// third calibration weighted in as the DNG SDK does); the film input,
+    /// the tone controls, Calibration, the Colour Mixer and Black & White carry colours outside
     /// the working gamut instead of cutting their negative channels to 0;
     /// and a photo without film is brought into the output space by a soft
     /// gamut compression instead of a per-channel clip.
