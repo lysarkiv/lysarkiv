@@ -22,6 +22,9 @@
 //!   specification describes, and the camera-to-working matrix is rebuilt for
 //!   each white balance with a Bradford adaptation to D50. Hues then stay
 //!   right under warm light instead of drifting by up to about 13 degrees.
+//!   A DNG's matrices are its own, with its `AnalogBalance` and
+//!   `CameraCalibration` folded in per calibration (`CM' = AB · CC · CM`),
+//!   so the camera neutral is the stored (unbalanced) camera response.
 //! - Multipliers are normalised so green equals the as-shot green
 //!   multiplier, which keeps overall brightness close to the as-shot render.
 //! - The inverse reads the neutral `n = 1 / multipliers`, maps it back to XYZ
