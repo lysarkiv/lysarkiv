@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use film_model::couplers::{Couplers, records_complements, status_a_crosstalk};
+use film_model::couplers::{Couplers, crosstalk_applies, records_complements, status_a_crosstalk};
 use film_model::data::profile::Profile;
 use film_model::{Look, Output, StockData};
 
@@ -82,7 +82,7 @@ fn crosstalk_applies_to_true_colour_slides_only() {
         "kodak_kodachrome_64",
         "kodak_ektachrome_100",
     ] {
-        assert!(records_complements(&load(&pack, stock)), "{stock}");
+        assert!(crosstalk_applies(&load(&pack, stock)), "{stock}");
         assert_eq!(
             strength(&pack, stock, true),
             Some(Couplers::CROSSTALK_STRENGTH)
@@ -94,10 +94,12 @@ fn crosstalk_applies_to_true_colour_slides_only() {
         "kodak_aerochrome_1443",
         "kodak_portra_400",
     ] {
+        let film = load(&pack, stock);
         assert!(
-            stock == "kodak_portra_400" || !records_complements(&load(&pack, stock)),
+            stock == "kodak_portra_400" || !records_complements(&film),
             "{stock}"
         );
+        assert!(!crosstalk_applies(&film), "{stock}");
         assert_eq!(strength(&pack, stock, true), None, "{stock}");
     }
 }

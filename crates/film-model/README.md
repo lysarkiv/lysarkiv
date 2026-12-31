@@ -100,6 +100,9 @@ parity tests are unchanged. The parameters:
   turns it on by itself. Lysarkiv's render-core always calls it with off,
   even where a pack sets a strength; `cargo xtask film-check --crosstalk`
   turns it on to compare.
+- `couplers::crosstalk_applies(film)`: the same check as a plain function
+  (a positive whose layers pass `records_complements`), for a caller that
+  wants to know where it can change the result.
 
 Adding `crosstalk_strength` to `Couplers` means code that builds a
 `Couplers` as a struct literal without `..Couplers::default()` must add

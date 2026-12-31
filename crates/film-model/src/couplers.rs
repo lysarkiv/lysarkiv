@@ -393,6 +393,15 @@ impl CouplerPlan {
     }
 }
 
+/// Whether crosstalk development can change `film`: a positive whose layers
+/// record red, green and blue ([`records_complements`]). This is the check
+/// [`crate::look::Look::develop_crosstalk`] makes, so a caller can tell
+/// where it would do nothing. A pack can still set the strength to 0
+/// for a stock that passes.
+pub fn crosstalk_applies(film: &Profile) -> bool {
+    film.is_positive() && records_complements(film)
+}
+
 /// Whether a film has three layers that record red, green and blue in that
 /// order, so each dye absorbs the colour its layer saw: the layers'
 /// sensitivity peaks lie at 600 nm or above, from 500 to 600 nm, and below
