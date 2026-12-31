@@ -144,6 +144,11 @@ fn set_coupler(c: &mut Couplers, key: &str, v: &Value) -> Result<()> {
             c.crosstalk_rgb.get_or_insert_default()[2].copy_from_slice(&fixed(2)?)
         }
         "crosstalk_strength" => c.crosstalk_strength = Some(number(w, key, v)?),
+        "grey_referenced" => {
+            c.grey_referenced = v
+                .as_bool()
+                .ok_or_else(|| Error::data(w, "grey_referenced must be true or false"))?
+        }
         other => return Err(Error::data(w, format!("unknown setting {other:?}"))),
     }
     Ok(())
@@ -441,6 +446,8 @@ amount = 0.5
         );
         assert!(CouplerPresets::load(b"[x]\nsurprise = 1\n").is_err());
         assert!(CouplerPresets::load(b"[x]\ngamma_samelayer_rgb = [1, 2]\n").is_err());
+        assert!(CouplerPresets::load(b"[x]\ngrey_referenced = true\n").is_ok());
+        assert!(CouplerPresets::load(b"[x]\ngrey_referenced = 1\n").is_err());
     }
 
     #[test]

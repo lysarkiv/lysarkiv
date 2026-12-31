@@ -112,6 +112,36 @@ On the Fujifilm Velvia 50 chart (Ishimaru 1992, Fig. 19) it brings the
 error from 14.8 to 11.5 and the chroma against the real slides from 0.83
 to 0.94, and greys stay neutral across 20 slide stocks.
 
+## Grey-referenced couplers (our addition)
+
+spektrafilm takes each layer's inhibitor off its exposure on greys too,
+and then pre-corrects the curves so a grey still lands on the published
+curve. Where the curves are steep and the couplers strong (the dense end
+of a slide, about D 1.8 to 2.5) that pre-correction has no answer: the
+shifted exposure axis stops rising and the corrected curve folds back.
+Steep slides such as Velvia 50 fold below the default coupler strength.
+
+`Couplers::grey_referenced` (`grey_referenced = true` in a pack's
+`couplers.toml`) keeps the gamma presets but measures each layer's
+inhibitor from a grey at that layer's own exposure:
+
+    D_r = C_r(log E_r - (spread_r - local_r))
+
+where `spread_r` is the usual correction after the coupler spread and
+`local_r` the same sum if every layer had layer r's exposure. `C` are the
+film's published curves, with no pre-correction and no receiver
+saturation. On a grey both sums are equal, so the curves stay exact at
+any strength; the argument rises with the layer's own exposure whatever
+the strength, so nothing can fold. The same-layer term cancels on even
+areas and stays as an edge effect through the spread. When it is on it is
+the only interimage: `crosstalk_strength` is ignored, so the two models of
+the same chemistry never add up. Off (the default) keeps spektrafilm's
+couplers. CPU and GPU.
+
+Adding `grey_referenced` to `Couplers` means code that builds a
+`Couplers` as a struct literal without `..Couplers::default()` must add
+the field.
+
 General helpers, also ours, that callers can build on (Lysarkiv's
 render-core uses them to find a slide's ISO 2240 speed points and place
 its exposure; that policy is not film-model's):
@@ -260,6 +290,10 @@ makes that a failure.
   against an independent Python implementation (to 1e-4), and which films
   crosstalk development applies to. Needs the Negs pack: point
   `FILM_TEST_PACK` at its folder.
+- `tests/grey_referenced.rs`: grey-referenced couplers on every colour
+  positive of a pack at 1, 2 and 4 times the default strength: greys on
+  the published curves (to 1e-9) and every layer monotone in its own
+  exposure. Point `FILM_TEST_PACK` at a pack folder.
 - Unit tests, which need no data: loaders, curves, blurs and gamut
   compression against Python values, bands and regions against the whole
   frame, the luma grain statistics, soft grain draws, and the GPU

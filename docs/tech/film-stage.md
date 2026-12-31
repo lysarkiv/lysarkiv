@@ -30,6 +30,12 @@ about 1 to 4 L* of Fotufilm's slide view (see
 [Film check](film-check.md)). Negatives and prints, and looks saved before
 the setting existed, are unchanged.
 
+**Grey-referenced couplers.** A pack can set `grey_referenced = true` in
+`couplers.toml` (per stock or under a defaults section): the gamma presets
+then act on how far each layer's exposure lies from the others', so greys
+stay on the published curves and no curve can fold at any strength. No
+shipped pack sets it yet (details in `crates/film-model/README.md`).
+
 **Slides are placed as metered.** Settings › Develop › Film exposure
 (preference `develop.film.exposure`: `meter`, the default, `match` or
 `off`) decides the exposure the app sets when a film is chosen, its output
