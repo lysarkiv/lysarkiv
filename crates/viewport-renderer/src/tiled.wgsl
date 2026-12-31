@@ -26,7 +26,7 @@ struct Frame {
     row_x: vec4<f32>,
     // stored.y = dot(row_y.xy, point) + row_y.z
     row_y: vec4<f32>,
-    // x: final exposure scale
+    // x: final exposure scale; y: 1 to encode Display P3 instead of sRGB
     final_pass: vec4<f32>,
     // the base tone curve (display.wgsl), disabled when curve_b.z is 0
     curve_a: vec4<f32>,
@@ -699,15 +699,16 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(max(adjusted, vec3<f32>(0.0)), 1.0);
     }
+    let p3 = frame.final_pass.y > 0.5;
     var encoded: vec3<f32>;
     if filmed {
         // The LUT reads display values after the film (`lut_after_film`).
         encoded = film_at(input.position.xy);
         adjusted = encoded;
     } else if profiled {
-        encoded = profile_display(adjusted, &adjusted);
+        encoded = profile_display(adjusted, &adjusted, p3);
     } else {
-        encoded = display(adjusted, frame.curve_a, frame.curve_b);
+        encoded = display_in(adjusted, frame.curve_a, frame.curve_b, p3);
     }
     var shown = look(lut_table, encoded, adjusted, frame.lut_a, frame.lut_b, frame.lut_c);
     if frame.curves_info.x != 0.0 {

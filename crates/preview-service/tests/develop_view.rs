@@ -509,6 +509,7 @@ fn regional_reference_with(
             grading: None,
             vignettes: harness.view.vignettes(),
             profile: None,
+            output: image_domain::OutputSpace::Srgb,
         },
         &[ReferencePlane {
             width: rect.width,

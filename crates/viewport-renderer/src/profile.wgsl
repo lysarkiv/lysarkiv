@@ -256,15 +256,15 @@ fn profile_tone_signed(rgb: vec3<f32>) -> vec3<f32> {
 }
 
 // The display step with a profile: its LookTable, then its tone curve if
-// it has one, else the process's, to encoded sRGB; `looked` receives the
-// looked scene for the LUT's log inputs.
-fn profile_display(adjusted: vec3<f32>, looked: ptr<function, vec3<f32>>) -> vec3<f32> {
+// it has one, else the process's, to encoded sRGB (or Display P3 when
+// `p3`); `looked` receives the looked scene for the LUT's log inputs.
+fn profile_display(adjusted: vec3<f32>, looked: ptr<function, vec3<f32>>, p3: bool) -> vec3<f32> {
     *looked = profile_look(adjusted);
     if frame.profile[0].w != 0.0 {
         if frame.curve_b.w > 0.5 {
-            return linear_to_srgb(compress_gamut(profile_tone_signed(*looked)));
+            return linear_to_srgb(compress_gamut(profile_tone_signed(*looked), p3));
         }
-        return linear_to_srgb(profile_tone(*looked));
+        return linear_to_srgb(to_output(profile_tone(*looked), p3));
     }
-    return display(*looked, frame.curve_a, frame.curve_b);
+    return display_in(*looked, frame.curve_a, frame.curve_b, p3);
 }

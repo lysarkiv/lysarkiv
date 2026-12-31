@@ -43,14 +43,14 @@ use wgpu::util::DeviceExt;
 use image_domain::{
     CameraProfile, ClarityBase, ClarityPlacement, ColourGrading, DefringeKernel, GrainPlan,
     GrainPlans, LocalDetail, LocalTerms, LookLut, Lut3d, MAX_KERNEL_RADIUS, NoiseReductionKernel,
-    ProfileStage, RasterKey, SourceMap, SpatialKernel, SpatialPreview, ToneAdjustments, ToneCurve,
-    ToneCurves, Vignettes,
+    OutputSpace, ProfileStage, RasterKey, SourceMap, SpatialKernel, SpatialPreview,
+    ToneAdjustments, ToneCurve, ToneCurves, Vignettes,
 };
 
 use crate::brush_layers::{self, BrushLayers};
 use crate::histogram::{ClippingOverlay, HISTOGRAM_BINS, Histogram};
 use crate::pass_timing::{PassStamp, PassTimer};
-use crate::reference::{display_rgb, quantize};
+use crate::reference::{display_rgb_in, quantize};
 use crate::texture_pool::{Pool, PoolKey, TextureKey, TexturePool, TexturePoolStats};
 use crate::unroll;
 use crate::{OUTPUT_FORMAT, RenderError};
@@ -255,6 +255,11 @@ pub struct ComposeView {
     /// exposure and in the display step (`profile.wgsl`); `None` composes
     /// exactly as without one.
     pub profile: Option<ProfileStage>,
+    /// The space the display values are encoded in: sRGB for the viewer,
+    /// or Display P3 to keep the colours outside sRGB that P3 holds, as an
+    /// export does (`render_core`). Process 19's soft gamut compression
+    /// targets it. A film look's own output stays sRGB here.
+    pub output: OutputSpace,
 }
 
 impl ComposeView {
@@ -2497,7 +2502,8 @@ impl TiledCompositor {
         let map = view.frame_map();
         let mut frame = [0.0_f32; FRAME_BYTES as usize / 4];
         frame[..8].copy_from_slice(&map[..8]);
-        frame[8..12].copy_from_slice(&[view.exposure_scale, 0.0, 0.0, 0.0]);
+        let p3 = f32::from(u8::from(view.output == OutputSpace::DisplayP3));
+        frame[8..12].copy_from_slice(&[view.exposure_scale, p3, 0.0, 0.0]);
         frame[12..20].copy_from_slice(&view.tone_curve.map_or([0.0; 8], ToneCurve::uniform));
         frame[20..24].copy_from_slice(&view.clip_rect().map(|value| value as f32));
         frame[24..32].copy_from_slice(&view.tone.uniform());
@@ -3526,7 +3532,8 @@ fn compose_reference_rows(
                 if let Some(vignette) = view.vignettes.post_crop {
                     exposed = vignette.apply_exposed(exposed, centre);
                 }
-                let mut shown = display_rgb(
+                let mut shown = display_rgb_in(
+                    view.output,
                     tone.apply(exposed),
                     view.tone_curve,
                     lut.as_ref(),
@@ -3750,6 +3757,7 @@ mod tests {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             };
             let hash = fnv1a(&pinned_compose(&view));
             assert_eq!(hash, expected, "x{exposure_scale}: {hash:#018x}");
@@ -3771,6 +3779,7 @@ mod tests {
             grading: None,
             vignettes: Vignettes::OFF,
             profile: None,
+            output: OutputSpace::Srgb,
         };
         let placement = DrawPlacement {
             level_scale: 0.5,
@@ -3813,6 +3822,7 @@ mod tests {
             grading: None,
             vignettes: Vignettes::OFF,
             profile: None,
+            output: OutputSpace::Srgb,
         };
         let clipped = pinned_compose(&view);
         let full = pinned_compose(&ComposeView { clip: None, ..view });

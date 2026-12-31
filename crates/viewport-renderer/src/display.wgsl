@@ -6,7 +6,8 @@
 // `ToneCurve::uniform()`, and `curve_b.z` is 0 when the process has no curve.
 // `curve_b.w` is 1 for signed colour (process 19, `ToneCurve::signed`): the
 // stages below then keep negative channels, and `display` compresses the
-// gamut softly instead of clipping each channel.
+// gamut softly instead of clipping each channel. `display_in` with `p3`
+// encodes Display P3 instead of sRGB (`image_domain::OutputSpace`).
 
 const LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 const TONE_INPUT_MAX: f32 = 65504.0;
@@ -373,9 +374,23 @@ fn linear_to_srgb(value: vec3<f32>) -> vec3<f32> {
     return select(nonlinear, linear, bounded <= vec3<f32>(0.0031308));
 }
 
-// `image_domain::compress_display_gamut` for sRGB: OkLab chroma rolled
-// softly into the gamut at the same lightness and hue; colours well inside
-// come back untouched.
+// `OutputSpace::from_rec709`: linear Rec. 709 as linear Display P3 when
+// `p3`, else unchanged.
+fn to_output(rgb: vec3<f32>, p3: bool) -> vec3<f32> {
+    if p3 {
+        return vec3<f32>(
+            0.82246197 * rgb.r + 0.17753803 * rgb.g + 0.0 * rgb.b,
+            0.0331942 * rgb.r + 0.9668058 * rgb.g + 0.0 * rgb.b,
+            0.01708263 * rgb.r + 0.07239744 * rgb.g + 0.91051993 * rgb.b,
+        );
+    }
+    return rgb;
+}
+
+// `image_domain::compress_display_gamut`: OkLab chroma rolled softly into
+// the output gamut (sRGB, or Display P3 when `p3`) at the same lightness
+// and hue, as linear RGB in that space; colours well inside come back
+// untouched.
 const GAMUT_KNEE_START: f32 = 0.95;
 const GAMUT_KNEE_POWER: f32 = 1.6;
 const GAMUT_EDGE_STEPS: u32 = 20u;
@@ -384,25 +399,25 @@ fn gamut_cbrt(v: vec3<f32>) -> vec3<f32> {
     return sign(v) * pow(abs(v), vec3<f32>(1.0 / 3.0));
 }
 
-fn oklab_scaled(lab: vec3<f32>, scale: f32) -> vec3<f32> {
+fn oklab_scaled(lab: vec3<f32>, scale: f32, p3: bool) -> vec3<f32> {
     let a = lab.y * scale;
     let b = lab.z * scale;
     let l_ = lab.x + 0.39633778 * a + 0.21580376 * b;
     let m_ = lab.x - 0.105561346 * a - 0.06385417 * b;
     let s_ = lab.x - 0.08948418 * a - 1.2914855 * b;
     let cones = vec3<f32>(l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
-    return vec3<f32>(
+    return to_output(vec3<f32>(
         4.0767417 * cones.x - 3.3077116 * cones.y + 0.23096994 * cones.z,
         -1.268438 * cones.x + 2.6097574 * cones.y - 0.3413194 * cones.z,
         -0.0041960863 * cones.x - 0.7034186 * cones.y + 1.7076147 * cones.z,
-    );
+    ), p3);
 }
 
 fn in_display_gamut(rgb: vec3<f32>) -> bool {
     return all(rgb >= vec3<f32>(0.0)) && all(rgb <= vec3<f32>(1.0));
 }
 
-fn compress_gamut(rgb: vec3<f32>) -> vec3<f32> {
+fn compress_gamut(rgb: vec3<f32>, p3: bool) -> vec3<f32> {
     let cones = gamut_cbrt(vec3<f32>(
         0.41222146 * rgb.r + 0.53633255 * rgb.g + 0.051445995 * rgb.b,
         0.2119035 * rgb.r + 0.6806995 * rgb.g + 0.10739696 * rgb.b,
@@ -420,39 +435,44 @@ fn compress_gamut(rgb: vec3<f32>) -> vec3<f32> {
         return vec3<f32>(0.0);
     }
     let reach = 1.0 / GAMUT_KNEE_START;
-    if in_display_gamut(oklab_scaled(lab, reach)) {
-        return rgb;
+    if in_display_gamut(oklab_scaled(lab, reach, p3)) {
+        return to_output(rgb, p3);
     }
     var inside = 0.0;
     var outside = reach;
     for (var step = 0u; step < GAMUT_EDGE_STEPS; step = step + 1u) {
         let middle = 0.5 * (inside + outside);
-        if in_display_gamut(oklab_scaled(lab, middle)) {
+        if in_display_gamut(oklab_scaled(lab, middle, p3)) {
             inside = middle;
         } else {
             outside = middle;
         }
     }
     if inside <= 0.0 {
-        return oklab_scaled(lab, 0.0);
+        return oklab_scaled(lab, 0.0, p3);
     }
     let x = (1.0 / inside - GAMUT_KNEE_START) / (1.0 - GAMUT_KNEE_START);
     let kneed = GAMUT_KNEE_START
         + (1.0 - GAMUT_KNEE_START) * (x / pow(1.0 + pow(x, GAMUT_KNEE_POWER), 1.0 / GAMUT_KNEE_POWER));
-    return oklab_scaled(lab, kneed * inside);
+    return oklab_scaled(lab, kneed * inside, p3);
 }
 
 // Exposed scene-linear RGB to encoded sRGB, through the curve if enabled
 // and, for signed colour, the soft gamut compression.
 fn display(exposed: vec3<f32>, curve_a: vec4<f32>, curve_b: vec4<f32>) -> vec3<f32> {
+    return display_in(exposed, curve_a, curve_b, false);
+}
+
+// `display`, encoded in Display P3 when `p3`.
+fn display_in(exposed: vec3<f32>, curve_a: vec4<f32>, curve_b: vec4<f32>, p3: bool) -> vec3<f32> {
     if curve_b.z > 0.5 {
         let curved = base_curve(exposed, curve_a, curve_b);
         if curve_b.w > 0.5 {
-            return linear_to_srgb(compress_gamut(curved));
+            return linear_to_srgb(compress_gamut(curved, p3));
         }
-        return linear_to_srgb(curved);
+        return linear_to_srgb(to_output(curved, p3));
     }
-    return linear_to_srgb(exposed);
+    return linear_to_srgb(to_output(exposed, p3));
 }
 
 // The 3D LUT look (#81), after `display`. Mirrors `image_domain::LookLut`

@@ -7,9 +7,9 @@ use image_domain::{
     ClarityBase, ClarityLevel, ClaritySampling, ColourGrading, ColourMixer, DefringeControls,
     FalloffPreview, GradeRange, Grain, LensDistortion, LensVignetting, LocalDetail, LocalEdits,
     LocalMask, LocalMasks, LocalParts, LocalShape, LocalTerms, LookLut, Lut3d, LutInput, MAX_MASKS,
-    MaskFields, MaskMode, MaskOverlay, NoiseReductionControls, ParametricCurve, PointCurve,
-    PostCropVignette, PresenceControls, ProcessVersion, ProfileRef, ProfileStage, RangeScene,
-    SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt,
+    MaskFields, MaskMode, MaskOverlay, NoiseReductionControls, OutputSpace, ParametricCurve,
+    PointCurve, PostCropVignette, PresenceControls, ProcessVersion, ProfileRef, ProfileStage,
+    RangeScene, SharpeningControls, SourceMap, SpatialKernel, SpatialLook, SpatialPreview, Tilt,
     ToneAdjustments, ToneCurve, ToneCurves, VignetteStyle, Vignettes, Warp, radial_k1,
 };
 use viewport_renderer::{
@@ -189,6 +189,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -206,6 +207,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -223,6 +225,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -240,6 +243,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -260,6 +264,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -277,6 +282,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -298,6 +304,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -319,6 +326,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -340,6 +348,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -362,6 +371,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
         (
@@ -384,6 +394,7 @@ fn views() -> Vec<(&'static str, ComposeView)> {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             },
         ),
     ]
@@ -554,6 +565,7 @@ fn lut_looks_match_the_cpu_reference_and_strength_zero_is_no_lut() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -683,6 +695,7 @@ fn camera_profiles_match_the_cpu_reference() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -817,6 +830,7 @@ fn tone_curves_match_the_cpu_reference_after_the_lut() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -901,6 +915,7 @@ fn colour_grading_matches_the_cpu_reference_after_the_tone_curve() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -1020,6 +1035,7 @@ fn vignettes_and_their_falloff_views_match_the_cpu_reference() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -1554,6 +1570,7 @@ fn local_masks_match_the_cpu_reference() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -1721,6 +1738,7 @@ fn brush_layers_are_reused_and_replaced_correctly() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let edits = LocalEdits {
         exposure: 1.5,
@@ -1828,6 +1846,7 @@ fn the_mask_overlay_matches_the_cpu_reference() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let compose = |view: &ComposeView| {
         let frame = compositor.compose_readable(view, &draws).expect("compose");
@@ -1996,6 +2015,7 @@ fn lens_vignetting_flattens_a_flat_field_it_darkened() {
             grading: None,
             vignettes: Vignettes::OFF,
             profile: None,
+            output: OutputSpace::Srgb,
         };
         let corrected = ComposeView {
             vignettes: Vignettes {
@@ -2053,6 +2073,7 @@ fn lens_vignetting_flattens_a_flat_field_it_darkened() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let frame = compositor.compose_readable(&view, &draws).expect("compose");
     let (low, high) = spread(&compositor.read_rgba8(&frame).expect("readback"));
@@ -2108,6 +2129,7 @@ fn black_white_matches_the_cpu_reference_at_every_hue() {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
             let actual = compositor.read_rgba8(&frame).expect("readback");
@@ -2202,6 +2224,7 @@ fn colour_mixer_and_calibration_match_the_cpu_reference_at_every_hue() {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
             let actual = compositor.read_rgba8(&frame).expect("readback");
@@ -2276,6 +2299,7 @@ fn signed_colour_matches_the_cpu_reference_beyond_the_gamut() {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: None,
+                output: OutputSpace::Srgb,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
             let actual = compositor.read_rgba8(&frame).expect("readback");
@@ -2321,6 +2345,7 @@ fn signed_colour_matches_the_cpu_reference_beyond_the_gamut() {
                 grading: None,
                 vignettes: Vignettes::OFF,
                 profile: Some(profile),
+                output: OutputSpace::Srgb,
             };
             let frame = compositor.compose_readable(&view, &draws).expect("compose");
             let expected = compose_reference(&view, &reference);
@@ -2340,6 +2365,85 @@ fn signed_colour_matches_the_cpu_reference_beyond_the_gamut() {
                 ),
                 "the signed profile curve changes the frame"
             );
+        }
+    }
+}
+
+/// Display P3 output: the GPU encodes P3 and process 19 compresses the
+/// gamut into P3 as the export does, with and without a camera profile;
+/// earlier processes convert and clip. sRGB is unchanged by the field.
+#[test]
+fn display_p3_output_matches_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel: Vec<[f32; 3]> = hue_wheel()
+        .into_iter()
+        .map(|rgb| {
+            let luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+            rgb.map(|value| luminance + (value - luminance) * 1.7)
+        })
+        .collect();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let profiles = [
+        None,
+        Some(synthetic_stage(1.0, true, 2)),
+        Some(synthetic_stage(1.0, false, 1)),
+    ];
+    for tone_curve in [Some(ToneCurve::BASE_V19), Some(ToneCurve::BASE_V4), None] {
+        for profile in profiles {
+            for exposure_scale in [0.3, 1.0, 4.0] {
+                let view = ComposeView {
+                    width: 48,
+                    height: 12,
+                    screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+                    exposure_scale,
+                    tone_curve,
+                    tone: ToneAdjustments::IDENTITY,
+                    clip: None,
+                    lut: None,
+                    curves: None,
+                    grading: None,
+                    vignettes: Vignettes::OFF,
+                    profile,
+                    output: OutputSpace::DisplayP3,
+                };
+                let what = format!(
+                    "P3, {:?}, profile {}, x{exposure_scale}",
+                    tone_curve.map(|curve| curve.signed),
+                    profile.is_some()
+                );
+                let frame = compositor.compose_readable(&view, &draws).expect("compose");
+                let expected = compose_reference(&view, &reference);
+                assert_close(
+                    &compositor.read_rgba8(&frame).expect("readback"),
+                    &expected,
+                    &what,
+                );
+                let srgb = ComposeView {
+                    output: OutputSpace::Srgb,
+                    ..view
+                };
+                assert_ne!(expected, compose_reference(&srgb, &reference), "{what}");
+            }
         }
     }
 }
@@ -2623,6 +2727,7 @@ fn warped_grain_stays_put_while_panning() {
             ..Vignettes::OFF
         },
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let shift = (120_usize, 100_usize);
     let (first, second) = (view((0.0, 0.0)), view((shift.0 as f64, shift.1 as f64)));
@@ -2761,6 +2866,7 @@ fn missing_tiles_show_the_coarser_layer_and_outside_is_letterbox() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let plane_draw = TileDraw {
         plane: &gpu_plane,
@@ -2857,6 +2963,7 @@ fn the_linear_stage_applies_its_matrix_into_a_new_plane() {
         grading: None,
         vignettes: Vignettes::OFF,
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let frame = compositor
         .compose_readable(
@@ -5042,6 +5149,7 @@ fn a_film_draft_is_cheaper_and_the_settled_frame_is_unchanged() {
             ..Vignettes::OFF
         },
         profile: None,
+        output: OutputSpace::Srgb,
     };
     install_film_renderer(Some(Arc::new(StandInFilm {
         gpu_refuses: false,
@@ -5163,6 +5271,7 @@ fn a_moving_view_shows_the_film_output_moved_or_scaled() {
                 ..Vignettes::OFF
             },
             profile: None,
+            output: OutputSpace::Srgb,
         }
     };
     let view = |scale: f64, at: (f64, f64), exposure_scale: f32, draft: bool| {
@@ -5371,6 +5480,7 @@ fn a_film_window_too_large_to_bind_goes_through_the_cpu() {
             ..Vignettes::OFF
         },
         profile: None,
+        output: OutputSpace::Srgb,
     };
     install_film_renderer(Some(Arc::new(StandInFilm {
         gpu_refuses: false,

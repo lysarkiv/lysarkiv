@@ -525,6 +525,7 @@ fn time_preview(
             ..Vignettes::OFF
         },
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let view_for = |look: &FilmLook, exposure_scale: f32| view_with(look, exposure_scale, false);
     // As the app composes: on screen, not read back, until the GPU is done.
@@ -694,6 +695,7 @@ fn the_film_on_the_gpu_matches_the_copied_film() {
             ..Vignettes::OFF
         },
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let srgb = |rgba: Vec<u8>| -> Vec<f32> {
         rgba.chunks_exact(4)
@@ -840,6 +842,7 @@ fn pan_zoom_timing() {
                 ..Vignettes::OFF
             },
             profile: None,
+            output: OutputSpace::Srgb,
         };
         (view, draws)
     };
@@ -1264,6 +1267,7 @@ fn diffusion_timing() {
                     ..Vignettes::OFF
                 },
                 profile: None,
+                output: OutputSpace::Srgb,
             };
             let policy = FilmCachePolicy {
                 scope,
@@ -1420,6 +1424,7 @@ fn film_output_precision() {
             ..Vignettes::OFF
         },
         profile: None,
+        output: OutputSpace::Srgb,
     };
     let table = Box::leak(Box::new(
         Lut3d::from_fn(17, |[r, g, b]| [r.powf(0.9), 0.03 + 0.96 * g, 0.9 * b])
