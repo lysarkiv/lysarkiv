@@ -30,11 +30,34 @@ about 1 to 4 L* of Fotufilm's slide view (see
 [Film check](film-check.md)). Negatives and prints, and looks saved before
 the setting existed, are unchanged.
 
-**Grey-referenced couplers.** A pack can set `grey_referenced = true` in
-`couplers.toml` (per stock or under a defaults section): the gamma presets
-then act on how far each layer's exposure lies from the others', so greys
-stay on the published curves and no curve can fold at any strength. No
-shipped pack sets it yet (details in `crates/film-model/README.md`).
+**New slide looks use grey-referenced couplers.** With the look's
+`grey_referenced_couplers` on (new looks), the stage calls
+`film_model::Look::develop_grey_referenced`. In real film each colour
+layer holds back the others as it develops (interimage), which is where
+much of a slide's saturation comes from; spektrafilm's couplers shift each
+layer's exposure and give slides much less of it. For a colour slide whose
+layers record red, green and blue (printed or scanned), the couplers then
+act on how far each layer's exposure lies from the others', so greys stay
+on the published curves and no curve can fold at any strength.
+
+The strengths come from the film's dyes unless the pack gives them:
+spektrafilm's coupler gammas for positives, times a level of 1.52, times
+how much the film's dyes absorb outside their own band compared with
+Provia 100F's (`couplers::grey_referenced_gammas`). Dyes that absorb more
+on the side need more interimage for the same colour, so Velvia 50 gets
+about 0.9 times Provia's strength and Velvia 100 and Astia 100F about 0.4
+times. The level was fitted on Fujifilm's published colour differences
+between Provia 100F, Velvia 50, Velvia 100 and Astia 100F. A pack can give
+its own strengths instead: a stock whose `couplers.toml` table (or the
+defaults section it falls under) sets `grey_referenced = true` keeps that
+table's gammas as they are.
+
+Looks saved before the setting existed load with it off and render as
+they did. Choosing the stock again in the Film panel makes a new look,
+which has it on. There was no model version step: the setting is left
+out when off, so earlier documents keep their shape and their cache
+keys. Negatives, black and white and colour infrared films are
+unchanged. More in `crates/film-model/README.md`.
 
 **Slides are placed as metered.** Settings › Develop › Film exposure
 (preference `develop.film.exposure`: `meter`, the default, `match` or
@@ -60,15 +83,16 @@ slide scan as a careful photographer with a light meter would,
   same weights as the match.
 
 It reads the film's input, not the photo's rendering, so the slide view
-gain does not move it. Prints, negatives, black and white films and black
-photos have no slide speed: `metered` returns `None` and they are matched.
-On the sunny park test photo, Velvia 50 is metered at
-+0.28 EV, 0.92 EV below the match (+1.20), and Kodachrome 64 at -0.08 EV,
-1.20 EV below the match (+1.12). Velvia agrees with real rolls; Kodachrome
-64 comes out about 0.1 EV darker than real rolls suggest. A snowy scene
-comes out darker still, as it would on film. Differences of up to
-about 0.3 EV between two careful placements are a photographer's taste,
-and the Exposure slider covers them.
+gain does not move it, and grey-referenced couplers keep greys on the
+film's published curves, so they don't move it either. Prints, negatives,
+black and white films and black photos have no slide speed: `metered`
+returns `None` and they are matched. On the sunny park test photo, Velvia
+50 is metered at +0.28 EV, 0.92 EV below the match (+1.20), and Kodachrome
+64 at -0.08 EV, 1.20 EV below the match (+1.12). Velvia agrees with real
+rolls; Kodachrome 64 comes out about 0.1 EV darker than real rolls
+suggest. A snowy scene comes out darker still, as it would on film.
+Differences of up to about 0.3 EV between two careful placements are a
+photographer's taste, and the Exposure slider covers them.
 The 0.2 and 2.0 densities above `D_min`, the geometric mean and `10 / H_m`
 are checked against the published preview of ISO 2240:2003 (sections
 5.6.3 and 6.1.1). The 1982 edition took `H_s` at a tangent point instead.

@@ -34,6 +34,13 @@ settings schema 29) holds one film look, or nothing:
   scanner does ([Film stage](film-stage.md)). New looks write it on;
   a look without it (saved before it existed, or turned off) renders as
   spektrafilm does. Negatives and prints ignore it.
+- `grey_referenced_couplers`: `true` when a colour slide film develops
+  with grey-referenced couplers, with a strength that follows its dyes
+  ([Film stage](film-stage.md)). New looks write it on; a look without it
+  (saved before it existed) develops as before, with spektrafilm's
+  couplers. Negatives, black and white and colour infrared films ignore
+  it. Neither setting needed a schema step: each is left out when off, so
+  earlier documents keep their shape.
 
 Diffusion works like a Black Pro-Mist filter in front of the lens. It
 softens detail and spreads light from bright areas before the film's
