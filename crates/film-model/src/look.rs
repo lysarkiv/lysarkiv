@@ -241,10 +241,7 @@ impl Look {
         let c = &mut self.couplers;
         if !on {
             c.crosstalk_strength = Some(0.0);
-        } else if c.crosstalk_strength.is_none()
-            && self.film.is_positive()
-            && crate::couplers::records_complements(&self.film)
-        {
+        } else if c.crosstalk_strength.is_none() && crate::couplers::crosstalk_applies(&self.film) {
             c.crosstalk_strength = Some(Couplers::CROSSTALK_STRENGTH);
         }
     }
