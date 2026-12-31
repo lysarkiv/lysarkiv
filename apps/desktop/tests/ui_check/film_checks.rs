@@ -551,6 +551,25 @@ fn film_exposure_matches_the_photo(ui: &mut Harness, pump: Pump<'_>) {
     run("edit.undo", json!({}));
     assert_eq!(film(), Some(on.clone()), "one undo puts the gain back");
 
+    // A new slide look develops with grey-referenced couplers. Turning them
+    // off, as in a look saved before they existed, is one step.
+    assert!(
+        on.grey_referenced_couplers,
+        "a new slide look is grey-referenced"
+    );
+    run(
+        "develop.film.set",
+        json!({"grey_referenced_couplers": false}),
+    );
+    assert!(!film().unwrap().grey_referenced_couplers);
+    assert_eq!(ui.editor.edits.borrow().undo_label(), Some("Adjust Film"));
+    run("edit.undo", json!({}));
+    assert_eq!(
+        film(),
+        Some(on.clone()),
+        "one undo puts the grey reference back"
+    );
+
     let live = || {
         ui.editor
             .edits

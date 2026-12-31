@@ -248,6 +248,11 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
         "Brightens a scanned slide as a slide scanner does, so its highlights keep their colour.",
     ))
     .param(ParamSpec::optional(
+        "grey_referenced_couplers",
+        ParamKind::Bool,
+        "Develops a colour slide film with grey-referenced couplers: its layers hold each other back by how far their exposures differ, with a strength that follows the film's dyes, and greys stay on the published curves. On for new looks.",
+    ))
+    .param(ParamSpec::optional(
         "live",
         ParamKind::Bool,
         "Shows the values on the photo without an undo step, as while dragging a slider. The next call without it records the step.",
@@ -265,8 +270,15 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
                     *(control.value)(&mut look) = value as f32;
                 }
             }
-            if let Some(on) = params.bool("slide_view_gain") {
+            let slide_view_gain = params.bool("slide_view_gain");
+            let grey_referenced = params.bool("grey_referenced_couplers");
+            if let Some(on) = slide_view_gain {
                 look.slide_view_gain = on;
+            }
+            if let Some(on) = grey_referenced {
+                look.grey_referenced_couplers = on;
+            }
+            if slide_view_gain.is_some() || grey_referenced.is_some() {
                 look = film::matched(editor, look);
             }
             if params.bool("live").unwrap_or(false) {

@@ -95,6 +95,15 @@ add up to that.
   **Settings › Develop › Film exposure** places slides this way. Bright
   scenes like snow or a beach come out dark too, as they would on film:
   add **Camera exposure** there, as you would have with a real camera.
+- **Layers affect each other in development.** In real film, each colour
+  layer holds back the others as it develops. That's where much of a
+  slide's saturation comes from. New slide looks develop this way, with a
+  strength that follows each film's dyes, and greys stay grey. Looks saved
+  before this existed keep how they looked. To give an older look the new
+  default, choose its film stock again in the Film panel: it keeps your
+  Film settings and matches the exposure again. Colour infrared slides
+  (such as Aerochrome) don't develop this way, as their layers record
+  other colours.
 - **Brighten like a slide scanner.** A slide scanner brightens the slide
   as it scans it. The switch in the Film panel, on for new slide looks,
   does the same. Without it, a slide needs more exposure to look bright,
