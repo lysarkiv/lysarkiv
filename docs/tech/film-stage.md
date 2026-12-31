@@ -40,7 +40,9 @@ slide scan as a careful photographer with a light meter would,
 `MatchFrame::metered` in `crates/render-core/src/film_match.rs`:
 
 - The film's speed points come from ISO 2240 (reversal films): on its
-  neutral green Status A curve (`film_model::Plan::neutral_status_a`),
+  neutral ISO visual density curve (`film_model::Plan::neutral_visual`;
+  ISO 5-3 visual density, V(lambda) times CIE illuminant A), in the
+  model's log exposure under the profile's reference light,
   `H_x` where the density is `D_min + 0.2` and `H_s` where it is
   `D_min + 2.0`; the speed point `H_m` is their geometric mean, and the
   speed is `10 / H_m` (`SlideSpeed`).
@@ -52,17 +54,31 @@ slide scan as a careful photographer with a light meter would,
   same weights as the match.
 
 It reads the film's input, not the photo's rendering, so the slide view
-gain does not move it. Prints, negatives, black and
-white films and black photos have no slide speed: `metered` returns `None`
-and they are matched. On the sunny park test photo, Velvia 50 comes out
-0.84 EV below the match and Kodachrome 64 0.91 EV below, which agrees with
-real rolls; a snowy scene comes out about 1.1 EV below, as it would on film.
+gain does not move it. Prints, negatives, black and white films and black
+photos have no slide speed: `metered` returns `None` and they are matched.
+On the sunny park test photo, Velvia 50 is metered at
++0.28 EV, 0.92 EV below the match (+1.20), and Kodachrome 64 at -0.08 EV,
+1.20 EV below the match (+1.12). Velvia agrees with real rolls; Kodachrome
+64 comes out about 0.1 EV darker than real rolls suggest. A snowy scene
+comes out darker still, as it would on film. Differences of up to
+about 0.3 EV between two careful placements are a photographer's taste,
+and the Exposure slider covers them.
 The 0.2 and 2.0 densities above `D_min`, the geometric mean and `10 / H_m`
 are checked against the published preview of ISO 2240:2003 (sections
 5.6.3 and 6.1.1). The 1982 edition took `H_s` at a tangent point instead.
-Two differences remain: the standard reads ISO visual density, not green
-Status A, and it expects the slope between the two points to fall between
--1.4 and -1.8. K 12.5 is the common choice within ISO 2720's range of
+The density is ISO visual density as the standard asks. Two choices
+differ from the standard. The light is the profile's reference light, not
+ISO 7589's; on the lab's slide stocks ISO 7589's light moves the meter by
+at most 0.01 EV. The standard also expects the slope
+between the two points to fall between -1.4 and -1.8; the app does not
+check it (on visual density 10 of the 20 slide profiles fall inside, 8 are
+flatter, Kodachrome 64 among them at about -1.35, and the 2 colour infrared
+films are steeper). Some slide profiles leave the dyes unknown at the ends
+of the spectrum (Kodachrome 64 from 700 nm up); the meter counts those
+bands as adding no density, so a reading sees the rest of the film, while
+the renderer treats them as opaque. Reading visual density rather than
+green Status A places most slides 0.05 to 0.17 EV darker, and the
+Kodachromes 0.18 to 0.29 EV darker. K 12.5 is the common choice within ISO 2720's range of
 10.6 to 13.4 (Canon, Nikon and Sekonic use 12.5, Minolta and Kenko 14),
 and q 0.65 is the typical value from ISO 12232. Both come from
 Wikipedia's Light meter and Film speed articles rather than the standards'
