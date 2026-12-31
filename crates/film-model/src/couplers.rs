@@ -42,6 +42,14 @@ pub struct Couplers {
     /// `None` when the stock's presets leave it to the caller, which counts
     /// as zero ([`crate::Look::develop_crosstalk`] sets it).
     pub crosstalk_strength: Option<f64>,
+    /// Grey-referenced couplers (our addition; spektrafilm has none): the
+    /// gamma presets act on how far each layer's exposure lies from the
+    /// others', so a grey develops exactly on the published curves with no
+    /// pre-correction, and the curves cannot fold at any strength (see
+    /// [`CouplerPlan::develop`]). When set it is the only interimage:
+    /// `crosstalk_strength` is ignored. Off (the default) keeps spektrafilm's
+    /// pre-corrected couplers.
+    pub grey_referenced: bool,
 }
 
 impl Couplers {
@@ -72,6 +80,7 @@ impl Default for Couplers {
             diffusion_tail_weight: 0.03,
             crosstalk_rgb: None,
             crosstalk_strength: None,
+            grey_referenced: false,
         }
     }
 }
@@ -112,6 +121,9 @@ pub struct CouplerPlan {
     /// Crosstalk development: `matrix` holds the crosstalk `[donor][receiver]`
     /// times the strength, `curves_before` the film's curves unchanged.
     pub crosstalk: bool,
+    /// Grey-referenced couplers: `curves_before` are the film's curves
+    /// unchanged and there is no receiver saturation.
+    pub grey_referenced: bool,
 }
 
 impl CouplerPlan {
@@ -167,7 +179,7 @@ impl CouplerPlan {
         if strength < 0.0 {
             return Err(Error::parameter("crosstalk strength must be zero or more"));
         }
-        if strength > 0.0 && positive && n == 3 {
+        if strength > 0.0 && positive && n == 3 && !c.grey_referenced {
             return Self::crosstalk(c, strength, normalized, log_exposure, film);
         }
         let mut m = [[0.0; 3]; 3];
@@ -198,7 +210,7 @@ impl CouplerPlan {
             d_ref[ch] = 0.5 * d_max[ch];
             k[ch] = c.langmuir_donor_k_rgb[ch] * d_max[ch];
         }
-        let receiver = positive.then(|| {
+        let receiver = (positive && !c.grey_referenced).then(|| {
             let mut kr = [0.0; 3];
             let mut c_ref = [0.0; 3];
             for r in 0..n {
@@ -228,7 +240,14 @@ impl CouplerPlan {
                 c.diffusion_tail_weight,
             )),
             crosstalk: false,
+            grey_referenced: c.grey_referenced,
         };
+        if c.grey_referenced {
+            plan.curves_before = (0..n)
+                .map(|ch| Curve::new(log_exposure.to_vec(), normalized.col(ch)))
+                .collect();
+            return Ok(plan);
+        }
         // compute_density_curves_before_dir_couplers
         let rows = log_exposure.len();
         let mut shifted = vec![vec![0.0; rows]; n];
@@ -330,6 +349,7 @@ impl CouplerPlan {
                 c.diffusion_tail_weight,
             )),
             crosstalk: true,
+            grey_referenced: false,
         })
     }
 
@@ -383,6 +403,26 @@ impl CouplerPlan {
                 let own = self.curves_before[r].eval(log_raw[r]);
                 (own + spread[r] - local).clamp(0.0, self.d_max[r])
             });
+        }
+        if self.grey_referenced {
+            // The inhibitor each layer gets, less what it would get if every
+            // layer had this layer's exposure: zero on a grey, so the curves
+            // need no pre-correction. The argument rises with log_raw[r] at
+            // any strength (the subtracted local sum rises with it), so the
+            // response cannot fold.
+            let mut out = [0.0; 3];
+            for (r, o) in out.iter_mut().enumerate().take(self.channels) {
+                let at_own: [f64; 3] = std::array::from_fn(|d| {
+                    if d < self.channels {
+                        self.curves_before[d].eval(log_raw[r])
+                    } else {
+                        0.0
+                    }
+                });
+                let local = self.correction(at_own)[r];
+                *o = self.curves_before[r].eval(log_raw[r] - (spread[r] - local));
+            }
+            return out;
         }
         let k = self.receive(spread);
         let mut out = [0.0; 3];
@@ -665,6 +705,92 @@ mod tests {
         let out = p.develop(red, silver(&p, red));
         assert!(out[0] < p.curves_before[0].eval(1.0));
         assert!(out[1] >= p.curves_before[1].eval(-1.0) - 1e-12);
+    }
+
+    /// Grey-referenced couplers on the synthetic slide at `k` times the
+    /// default gammas, crosstalk strength set (it must be ignored).
+    fn grey_plan(k: f64) -> CouplerPlan {
+        let base = plan(0.0);
+        let le = base.curves_before[0].x().to_vec();
+        let mut data = Vec::new();
+        for x in &le {
+            for top in [3.2, 3.0, 2.8] {
+                data.push(top / (1.0 + (2.0 * x).exp()));
+            }
+        }
+        let normalized = Matrix {
+            rows: le.len(),
+            cols: 3,
+            data,
+        };
+        let c = Couplers {
+            inhibition_samelayer: k,
+            inhibition_interlayer: k,
+            crosstalk_strength: Some(1.0),
+            grey_referenced: true,
+            ..Couplers::default()
+        };
+        CouplerPlan::new(&c, &normalized, &le, true, None).unwrap()
+    }
+
+    #[test]
+    fn grey_referenced_keeps_greys_on_the_curves() {
+        for k in [1.0, 2.0, 8.0] {
+            let p = grey_plan(k);
+            assert!(p.grey_referenced && !p.crosstalk && p.receiver.is_none());
+            for i in 0..=40 {
+                let x = -2.0 + 0.1 * f64::from(i);
+                let lr = [x; 3];
+                let film: [f64; 3] = std::array::from_fn(|c| p.curves_before[c].eval(x));
+                let out = p.develop(lr, p.correction(film));
+                for c in 0..3 {
+                    assert!(
+                        (out[c] - film[c]).abs() < 1e-12,
+                        "k {k} x {x}: {out:?} {film:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grey_referenced_cannot_fold_and_raises_colour() {
+        let p = grey_plan(8.0);
+        let dev = |lr: [f64; 3]| {
+            let film: [f64; 3] = std::array::from_fn(|c| p.curves_before[c].eval(lr[c]));
+            p.develop(lr, p.correction(film))
+        };
+        // Each layer's density falls as its own exposure rises, whatever the
+        // others get.
+        for others in [-1.5, 0.0, 1.5] {
+            for r in 0..3 {
+                let mut last = f64::INFINITY;
+                for i in 0..=80 {
+                    let mut lr = [others; 3];
+                    lr[r] = -2.0 + 0.05 * f64::from(i);
+                    let d = dev(lr)[r];
+                    assert!(
+                        d <= last + 1e-12,
+                        "layer {r}, others {others}: {d} after {last}"
+                    );
+                    last = d;
+                }
+            }
+        }
+        // Red light only: cyan thinner, magenta and yellow denser than the
+        // curves alone give (interimage).
+        let red = [0.5, -0.5, -0.5];
+        let out = dev(red);
+        assert!(out[0] < p.curves_before[0].eval(0.5));
+        assert!(out[1] > p.curves_before[1].eval(-0.5));
+        assert!(out[2] > p.curves_before[2].eval(-0.5));
+    }
+
+    #[test]
+    fn grey_referenced_is_off_by_default() {
+        assert!(!Couplers::default().grey_referenced);
+        let p = plan(0.0);
+        assert!(!p.grey_referenced && p.receiver.is_some());
     }
 
     #[test]

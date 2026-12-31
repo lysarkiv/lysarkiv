@@ -124,6 +124,16 @@ pub fn slide_plan() -> Plan {
     plan_for(look_tweaks(&mut look, false))
 }
 
+/// A slide with grey-referenced couplers at twice the default gammas.
+pub fn grey_referenced_slide_plan() -> Plan {
+    let mut look = Look::new(slide(), Output::Scan, &StockData::default()).unwrap();
+    let c = &mut look.couplers;
+    c.grey_referenced = true;
+    c.inhibition_samelayer *= 2.0;
+    c.inhibition_interlayer *= 2.0;
+    plan_for(look_tweaks(&mut look, false))
+}
+
 fn look_tweaks(look: &mut Look, grain: bool) -> &Look {
     // A shorter coupler tail than the default 200 µm, so the margin is well
     // inside the frame and the bands really cut.

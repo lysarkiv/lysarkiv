@@ -93,6 +93,7 @@ const F_GAMUT: u32 = 1 << 5;
 const F_LIGHTNESS: u32 = 1 << 6;
 const F_SRGB: u32 = 1 << 7;
 const F_CROSSTALK: u32 = 1 << 16;
+const F_GREY_REFERENCED: u32 = 1 << 17;
 const FLAGS: &[(&str, u32)] = &[
     ("F_COUPLERS", F_COUPLERS),
     ("F_POSITIVE", F_POSITIVE),
@@ -103,6 +104,7 @@ const FLAGS: &[(&str, u32)] = &[
     ("F_LIGHTNESS", F_LIGHTNESS),
     ("F_SRGB", F_SRGB),
     ("F_CROSSTALK", F_CROSSTALK),
+    ("F_GREY_REFERENCED", F_GREY_REFERENCED),
 ];
 /// Bits 8-10: the donor's Langmuir constant is finite, per channel; bits
 /// 11-13: the receiver's.
@@ -454,6 +456,9 @@ impl Plan {
             }
             if cp.crosstalk {
                 flags |= F_CROSSTALK;
+            }
+            if cp.grey_referenced {
+                flags |= F_GREY_REFERENCED;
             }
             p.m3(lk::CPL_MATRIX, &cp.matrix);
             if let Some(k) = cp.donor_k {

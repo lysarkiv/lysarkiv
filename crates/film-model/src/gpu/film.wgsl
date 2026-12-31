@@ -353,6 +353,17 @@ fn develop_couplers(lr: vec3<f32>, spread: vec3<f32>) -> vec3<f32> {
         }
         return out;
     }
+    if (flags & F_GREY_REFERENCED) != 0u {
+        for (var r = 0u; r < n; r++) {
+            var at_own = vec3<f32>(0.0);
+            for (var d = 0u; d < n; d++) {
+                at_own[d] = curve(lu(LK_CPL_CURVE + d), lr[r]);
+            }
+            let local = correction(at_own)[r];
+            out[r] = curve(lu(LK_CPL_CURVE + r), lr[r] - (spread[r] - local));
+        }
+        return out;
+    }
     for (var c = 0u; c < n; c++) {
         var k = spread[c];
         if (flags & F_RECEIVER) != 0u && (flags & (1u << (RECEIVER_FINITE_SHIFT + c))) != 0u {

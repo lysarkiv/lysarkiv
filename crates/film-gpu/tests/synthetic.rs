@@ -9,7 +9,7 @@ mod support;
 
 use film_gpu::FilmGpu;
 use film_model::{Region, RenderOptions, colour};
-use support::{no_device, plan, scene, slide_plan};
+use support::{grey_referenced_slide_plan, no_device, plan, scene, slide_plan};
 
 fn max_delta_e(a: &[f32], b: &[f32]) -> f64 {
     a.chunks_exact(3)
@@ -89,6 +89,31 @@ fn crosstalk_slide_matches_the_cpu() {
         &p.render(&img, w, h, &opts).unwrap(),
     );
     println!("crosstalk slide: GPU vs CPU ΔE00 max {vs_cpu:.1e}");
+    assert!(vs_cpu < 0.01);
+}
+
+/// Grey-referenced couplers (a slide) on the GPU against the CPU.
+#[test]
+fn grey_referenced_slide_matches_the_cpu() {
+    let Some((device, queue)) = film_gpu::headless_device() else {
+        no_device("no GPU adapter");
+        return;
+    };
+    let mut gpu = FilmGpu::new(device, queue).unwrap();
+    let (w, h) = (200, 150);
+    let img = scene(w, h);
+    let opts = RenderOptions {
+        pixel_pitch_um: 8.0,
+        seed: 3,
+    };
+    let p = grey_referenced_slide_plan();
+    assert!(p.couplers.as_ref().is_some_and(|c| c.grey_referenced));
+    gpu.set_plan(&p).unwrap();
+    let vs_cpu = max_delta_e(
+        &gpu.render(&img, w, h, &opts).unwrap(),
+        &p.render(&img, w, h, &opts).unwrap(),
+    );
+    println!("grey-referenced slide: GPU vs CPU ΔE00 max {vs_cpu:.1e}");
     assert!(vs_cpu < 0.01);
 }
 
