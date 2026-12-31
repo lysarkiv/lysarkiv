@@ -2238,6 +2238,94 @@ fn colour_mixer_and_calibration_match_the_cpu_reference_at_every_hue() {
     }
 }
 
+/// Process 19's hue-keeping boosts: Saturation, Vibrance and Calibration
+/// pushing a saturated hue wheel at three brightnesses past the gamut's
+/// edge, where the result continues in OkLab chroma or hue.
+#[test]
+fn signed_boosts_past_the_gamut_match_the_cpu_reference() {
+    let Some(compositor) = compositor() else {
+        eprintln!("skipping: no compatible adapter");
+        return;
+    };
+    let wheel = hue_wheel();
+    let layer = Layer {
+        width: 48,
+        height: 12,
+        packed: pack_rgba16f(&wheel),
+        placement: DrawPlacement {
+            level_scale: 1.0,
+            level_origin: (0.0, 0.0),
+            texel_origin: (0, 0),
+            core: [0.0, 0.0, 48.0, 12.0],
+        },
+    };
+    let gpu = upload(&compositor, &layer);
+    let draws = [TileDraw {
+        plane: &gpu,
+        placement: layer.placement,
+        correction: None,
+    }];
+    let reference = [layer.reference()];
+    let tones = [
+        ToneAdjustments {
+            saturation: 50.0,
+            ..ToneAdjustments::IDENTITY
+        },
+        ToneAdjustments {
+            saturation: 100.0,
+            vibrance: 100.0,
+            ..ToneAdjustments::IDENTITY
+        },
+        ToneAdjustments {
+            calibration: Calibration {
+                red_saturation: 100.0,
+                green_saturation: 100.0,
+                blue_saturation: 100.0,
+                ..Calibration::NEUTRAL
+            },
+            ..ToneAdjustments::IDENTITY
+        },
+        ToneAdjustments {
+            calibration: Calibration {
+                red_hue: 100.0,
+                blue_hue: -100.0,
+                blue_saturation: 100.0,
+                ..Calibration::NEUTRAL
+            },
+            saturation: 40.0,
+            ..ToneAdjustments::IDENTITY
+        },
+    ];
+    for (index, tone) in tones.into_iter().enumerate() {
+        let prepared = tone.prepare_for(Some(ToneCurve::BASE_V19));
+        assert!(
+            wheel
+                .iter()
+                .any(|rgb| prepared.apply(*rgb).iter().any(|value| *value < 0.0)),
+            "case {index} should reach past the gamut"
+        );
+        let view = ComposeView {
+            width: 48,
+            height: 12,
+            screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+            exposure_scale: 1.0,
+            tone_curve: Some(ToneCurve::BASE_V19),
+            tone,
+            clip: None,
+            lut: None,
+            curves: None,
+            grading: None,
+            vignettes: Vignettes::OFF,
+            profile: None,
+            output: OutputSpace::Srgb,
+        };
+        let frame = compositor.compose_readable(&view, &draws).expect("compose");
+        let actual = compositor.read_rgba8(&frame).expect("readback");
+        let expected = compose_reference(&view, &reference);
+        assert_close(&actual, &expected, &format!("boost case {index}"));
+    }
+}
+
 /// Process 19's signed colour: a hue wheel pushed beyond the gamut (its
 /// smallest channels negative) through the colour stages, the tone
 /// controls, the signed base curve and the soft gamut compression.

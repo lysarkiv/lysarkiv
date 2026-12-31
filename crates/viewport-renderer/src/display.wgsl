@@ -139,11 +139,68 @@ fn adjust(rgb: vec3<f32>, tone_a: vec4<f32>, tone_b: vec4<f32>, signed: bool) ->
     let weight = (1.0 - saturation) * (1.0 - saturation) * (1.0 - 0.5 * skin);
     let factor = tone_b.y * (1.0 + tone_b.z * weight);
     let luminance = dot(y, LUMINANCE);
-    let saturated = vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * factor;
     if signed {
+        return saturate_signed(y, luminance, factor);
+    }
+    let saturated = vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * factor;
+    return max(saturated, vec3<f32>(0.0));
+}
+
+fn lowest(rgb: vec3<f32>) -> f32 {
+    return min(min(rgb.r, rgb.g), rgb.b);
+}
+
+// Process 19's saturation boost for signed colour: along the line from
+// grey up to the working gamut's edge, then OkLab chroma at the edge's
+// hue (`saturate_signed` in image-domain).
+fn saturate_signed(x: vec3<f32>, luminance: f32, factor: f32) -> vec3<f32> {
+    let grey = vec3<f32>(luminance);
+    let saturated = grey + (x - grey) * factor;
+    if factor <= 1.0 || luminance <= 0.0 || lowest(saturated) >= 0.0 {
         return saturated;
     }
-    return max(saturated, vec3<f32>(0.0));
+    let low = lowest(x);
+    var edge = 1.0;
+    if low >= 0.0 {
+        edge = luminance / max(luminance - low, 1e-12);
+    }
+    edge = clamp(edge, 1.0, factor);
+    let lab = oklab_of(grey + (x - grey) * edge);
+    let rest = factor / edge;
+    return oklab_scaled(vec3<f32>(lab.x, lab.y * rest, lab.z * rest), 1.0, false);
+}
+
+// The OkLab hue `rgb` (OkLab `lab`) gained beyond the working gamut
+// (`hue_beyond_gamut` in image-domain).
+fn hue_beyond_gamut(rgb: vec3<f32>, lab: vec3<f32>) -> f32 {
+    let luminance = dot(rgb, LUMINANCE);
+    let low = lowest(rgb);
+    if low >= 0.0 || luminance <= 0.0 {
+        return 0.0;
+    }
+    let scale = luminance / (luminance - low);
+    let edge = oklab_of(vec3<f32>(luminance) + (rgb - vec3<f32>(luminance)) * scale);
+    let full_turn = 6.2831855;
+    let turn = atan2(lab.z, lab.y) - atan2(edge.z, edge.y) + 3.1415927;
+    return turn - full_turn * floor(turn / full_turn) - 3.1415927;
+}
+
+// Calibration's signed result turned back to the hue process 18's pull
+// towards grey gives (`keep_hue_signed` in image-domain).
+fn keep_hue_signed(before: vec3<f32>, after: vec3<f32>) -> vec3<f32> {
+    if lowest(after) >= 0.0 {
+        return after;
+    }
+    let lab = oklab_of(after);
+    let gained = hue_beyond_gamut(after, lab);
+    let had = hue_beyond_gamut(before, oklab_of(before));
+    let turn = gained - clamp(had, min(gained, 0.0), max(gained, 0.0));
+    if turn == 0.0 {
+        return after;
+    }
+    let s = sin(-turn);
+    let c = cos(-turn);
+    return oklab_scaled(vec3<f32>(lab.x, lab.y * c - lab.z * s, lab.y * s + lab.z * c), 1.0, false);
 }
 
 // Black & white (#130), before the tone controls. Mirrors
@@ -230,11 +287,13 @@ fn calibrate(rgb: vec3<f32>, colour: Colour, signed: bool) -> vec3<f32> {
     if rows[0].w != 0.0 {
         let x = y;
         y = vec3<f32>(dot(rows[0].xyz, x), dot(rows[1].xyz, x), dot(rows[2].xyz, x));
-        // Out of gamut: towards grey at the same luminance (see
-        // `calibrate_with` in image-domain).
+        // Out of gamut: towards grey at the same luminance, or for signed
+        // colour only to that hue (see `calibrate_with` in image-domain).
         let luminance = max(dot(y, LUMINANCE), 0.0);
         let low = min(min(y.r, y.g), y.b);
-        if low < 0.0 && !signed {
+        if signed {
+            y = keep_hue_signed(x, y);
+        } else if low < 0.0 {
             let scale = luminance / (luminance - low);
             y = max(vec3<f32>(luminance) + (y - vec3<f32>(luminance)) * scale, vec3<f32>(0.0));
         }
@@ -417,17 +476,23 @@ fn in_display_gamut(rgb: vec3<f32>) -> bool {
     return all(rgb >= vec3<f32>(0.0)) && all(rgb <= vec3<f32>(1.0));
 }
 
-fn compress_gamut(rgb: vec3<f32>, p3: bool) -> vec3<f32> {
+// OkLab of linear Rec. 709 `rgb`, negative channels included
+// (`image_domain`'s `oklab_of`).
+fn oklab_of(rgb: vec3<f32>) -> vec3<f32> {
     let cones = gamut_cbrt(vec3<f32>(
         0.41222146 * rgb.r + 0.53633255 * rgb.g + 0.051445995 * rgb.b,
         0.2119035 * rgb.r + 0.6806995 * rgb.g + 0.10739696 * rgb.b,
         0.08830246 * rgb.r + 0.28171885 * rgb.g + 0.6299787 * rgb.b,
     ));
-    let lab = vec3<f32>(
+    return vec3<f32>(
         0.21045426 * cones.x + 0.7936178 * cones.y - 0.004072047 * cones.z,
         1.9779985 * cones.x - 2.4285922 * cones.y + 0.4505937 * cones.z,
         0.025904037 * cones.x + 0.78277177 * cones.y - 0.80867577 * cones.z,
     );
+}
+
+fn compress_gamut(rgb: vec3<f32>, p3: bool) -> vec3<f32> {
+    let lab = oklab_of(rgb);
     if lab.x >= 1.0 {
         return vec3<f32>(1.0);
     }
