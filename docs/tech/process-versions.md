@@ -83,7 +83,17 @@ strong colours. Under process 19:
   channels stay non-negative renders as under process 18. Two controls can
   now push colours outside the gamut where they used to stop at 0: a
   Saturation or Vibrance boost, and Calibration (which no longer pulls
-  negatives towards grey).
+  negatives towards grey). Both keep the OkLab hue a colour has at the
+  gamut's edge. A straight line from grey in linear RGB bends in hue once
+  a channel goes below 0 (Saturation +50 turned a deep orange poppy from
+  63 to 78 degrees, towards yellow), so a Saturation or Vibrance boost
+  follows that line only up to the edge (smallest channel 0) and from there
+  scales OkLab chroma at the edge's lightness and hue
+  (`saturate_signed` in image-domain's `colour_mixer.rs` and in
+  `display.wgsl`). Calibration turns its result back in OkLab hue by the
+  hue it gained beyond the edge, which is the hue process 18's pull
+  towards grey gives (`keep_hue_signed`).
+  Results that stay inside the gamut are unchanged from process 18.
 - The base curve tones a pixel with a negative channel by its in-gamut
   neighbour at the same luminance and applies the same slope to all three
   channels, so the colour difference survives.

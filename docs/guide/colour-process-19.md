@@ -28,7 +28,10 @@ off at its edge.
 
 A Saturation or Vibrance boost and the Calibration sliders can now push
 colours further than before, because they are no longer stopped at black;
-the easing at the end keeps them smooth. A film look also receives these
+the easing at the end keeps them smooth. Past the edge of what the screen
+can show they keep the colour's hue, so a deep orange flower stays orange
+instead of turning yellow. Colours that stay inside that edge change just
+as before. A film look also receives these
 colours in full and treats them as film would.
 
 New photos use process 19. Existing edits keep their earlier appearance.

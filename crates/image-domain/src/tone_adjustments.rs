@@ -38,7 +38,11 @@
 //!    the vibrance weight `v = (1 − S)²·(1 − ½·skin)` favours weakly
 //!    saturated colours (`S = (max − min) / max`) and half-protects
 //!    skin-like hues (red ≥ green ≥ blue with the green channel
-//!    30–70 % of the way from blue to red). Negative results clamp to 0.
+//!    30–70 % of the way from blue to red). Negative results clamp to 0
+//!    up to process 18. Process 19 keeps them, but a boost follows the line
+//!    from luminance only up to the gamut's edge and then scales OkLab
+//!    chroma, so a deep orange does not turn yellow as its blue goes below
+//!    0 (`saturate_signed`).
 //!
 //! Highlights, shadows and whites are *global* tone-range adjustments: the
 //! mask depends on the pixel alone, not on its neighbourhood. A local
@@ -58,7 +62,7 @@
 use crate::black_white::BlackWhite;
 use crate::colour_mixer::{
     CALIBRATION_UNIFORM_LEN, COLOUR_MIXER_UNIFORM_LEN, COLOUR_UNIFORM_LEN, Calibration,
-    ColourMixer, calibrate_with, colour_uniform, mix_with,
+    ColourMixer, calibrate_with, colour_uniform, mix_with, saturate_signed,
 };
 use crate::tone::{LUMINANCE, TONE_INPUT_MAX, ToneCurve, stage_input};
 
@@ -313,7 +317,8 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 
 /// With `signed` colour (process 19) a pixel's negative channels are kept:
 /// the gain and the saturation act on them as on the others, and nothing
-/// is clipped to 0.
+/// is clipped to 0. A saturation boost past the gamut's edge keeps the
+/// OkLab hue of the edge ([`saturate_signed`]).
 fn adjust_with(constants: &[f32; 8], rgb: [f32; 3], signed: bool) -> [f32; 3] {
     // NaN maps to 0, like the GPU's clamp in practice.
     let x = stage_input(rgb, signed);
@@ -367,14 +372,10 @@ fn adjust_with(constants: &[f32; 8], rgb: [f32; 3], signed: bool) -> [f32; 3] {
     let weight = (1.0 - saturation) * (1.0 - saturation) * (1.0 - 0.5 * skin);
     let factor = constants[5] * (1.0 + constants[6] * weight);
     let luminance = dot(y, LUMINANCE);
-    y.map(|value| {
-        let saturated = luminance + (value - luminance) * factor;
-        if signed {
-            saturated
-        } else {
-            saturated.max(0.0)
-        }
-    })
+    if signed {
+        return saturate_signed(y, luminance, factor);
+    }
+    y.map(|value| (luminance + (value - luminance) * factor).max(0.0))
 }
 
 #[cfg(test)]
@@ -804,5 +805,114 @@ mod tests {
         assert!(old.iter().all(|v| *v >= 0.0), "{old:?}");
         assert!(new[0] < 0.0, "{new:?}");
         assert!(new[2] > new[1] && new[1] > new[0], "{new:?}");
+    }
+
+    /// OkLab hue in degrees.
+    fn oklab_hue(rgb: [f32; 3]) -> f32 {
+        let lab = crate::output_space::oklab_of(rgb);
+        lab[2].atan2(lab[1]).to_degrees()
+    }
+
+    fn hue_turn(a: f32, b: f32) -> f32 {
+        (a - b + 180.0).rem_euclid(360.0) - 180.0
+    }
+
+    /// Strong colours at 36 hues, three strengths and three brightnesses.
+    fn hue_sweep() -> Vec<[f32; 3]> {
+        let mut pixels = Vec::new();
+        for step in 0..36 {
+            let h = step as f32 / 6.0;
+            let pure = [0.0, 4.0, 2.0].map(|offset: f32| {
+                let d = (h + offset).rem_euclid(6.0);
+                ((d - 3.0).abs() - 1.0).clamp(0.0, 1.0)
+            });
+            for strength in [1.0, 0.7, 0.4] {
+                for bright in [0.1, 0.35, 0.8] {
+                    pixels.push(pure.map(|v| bright * (1.0 - strength + strength * v)));
+                }
+            }
+        }
+        pixels
+    }
+
+    #[test]
+    fn signed_saturation_keeps_hue_beyond_the_gamut() {
+        // A deep orange poppy: Saturation +50 pushes its blue below 0, and
+        // the line from grey then bends towards yellow in hue.
+        let poppy = [0.43, 0.13, 0.0];
+        let boost = with(|t| t.saturation = 50.0).prepare_for(Some(ToneCurve::BASE_V19));
+        let out = boost.apply(poppy);
+        assert!(out[2] < 0.0, "{out:?}");
+        let turn = hue_turn(oklab_hue(out), oklab_hue(poppy));
+        assert!(turn.abs() < 0.1, "poppy turned {turn} degrees: {out:?}");
+
+        let settings = [
+            (50.0, 0.0),
+            (100.0, 0.0),
+            (0.0, 50.0),
+            (0.0, 100.0),
+            (50.0, 50.0),
+        ];
+        for (saturation, vibrance) in settings {
+            let tone = with(|t| {
+                t.saturation = saturation;
+                t.vibrance = vibrance;
+            });
+            let (old, new) = (tone.prepare(), tone.prepare_for(Some(ToneCurve::BASE_V19)));
+            for rgb in hue_sweep() {
+                let out = new.apply(rgb);
+                if out.iter().all(|v| *v >= 0.0) {
+                    assert_eq!(out, old.apply(rgb), "{rgb:?} {saturation} {vibrance}");
+                    continue;
+                }
+                // Inside the gamut the boost turns hue a little, as in
+                // process 18; beyond the gamut's edge it turns no further.
+                // The edge is the last step of a gentler boost that stays
+                // inside.
+                let edge = (0..=400)
+                    .map(|step| {
+                        let k = step as f32 / 400.0;
+                        with(|t| {
+                            t.saturation = saturation * k;
+                            t.vibrance = vibrance * k;
+                        })
+                        .prepare_for(Some(ToneCurve::BASE_V19))
+                        .apply(rgb)
+                    })
+                    .take_while(|step| step.iter().all(|v| *v >= 0.0))
+                    .last()
+                    .unwrap();
+                let turn = hue_turn(oklab_hue(out), oklab_hue(edge));
+                assert!(
+                    turn.abs() < 0.5,
+                    "{rgb:?} turned {turn} degrees past the edge at {saturation} {vibrance}: {out:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn signed_saturation_is_continuous_across_the_gamut_edge() {
+        for rgb in hue_sweep()
+            .into_iter()
+            .chain([[0.43, 0.13, 0.0], [0.2, 0.1, -0.02]])
+        {
+            let mut last = rgb;
+            for step in 1..=200 {
+                let tone = with(|t| t.saturation = step as f32 * 0.5);
+                let out = tone.prepare_for(Some(ToneCurve::BASE_V19)).apply(rgb);
+                let (a, b) = (
+                    crate::output_space::oklab_of(out),
+                    crate::output_space::oklab_of(last),
+                );
+                let jump = (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
+                assert!(
+                    jump < 0.02,
+                    "{rgb:?} jumps {jump} at saturation {}",
+                    step as f32 * 0.5
+                );
+                last = out;
+            }
+        }
     }
 }

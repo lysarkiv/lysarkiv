@@ -117,6 +117,17 @@ fn oklab_scaled_to(output: OutputSpace, lab: [f32; 3], scale: f32) -> [f32; 3] {
     output.from_rec709(rows(&LMS_TO_REC709, cones))
 }
 
+/// OkLab `[lightness, a, b]` of linear Rec. 709 `rgb`, negative channels
+/// included (signed cube roots).
+pub(crate) fn oklab_of(rgb: [f32; 3]) -> [f32; 3] {
+    rows(&LMS_TO_OKLAB, rows(&REC709_TO_LMS, rgb).map(signed_cbrt))
+}
+
+/// Linear Rec. 709 RGB of OkLab `lab`.
+pub(crate) fn rec709_of(lab: [f32; 3]) -> [f32; 3] {
+    oklab_scaled_to(OutputSpace::Srgb, lab, 1.0)
+}
+
 fn in_display_gamut(rgb: [f32; 3]) -> bool {
     rgb.iter().all(|value| (0.0..=1.0).contains(value))
 }

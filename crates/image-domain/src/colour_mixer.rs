@@ -27,6 +27,8 @@
 //! pixel's luminance changes. A result outside the working gamut (a
 //! channel below 0) moves towards grey at the same luminance until it is
 //! inside, rather than clipping the channel, which would shift its hue.
+//! Process 19 keeps such a colour outside the gamut, at that same OkLab hue
+//! (`keep_hue_signed`).
 //! Shadows Tint is a green gain of up to [`SHADOWS_TINT_STOPS`] (negative
 //! values add green, positive ones magenta) weighted by the Shadows
 //! control's tone-range mask ([`crate::SHADOWS`]), with the pixel's
@@ -68,7 +70,10 @@
 //! same [`ColourMixer::uniform`] and [`Calibration::uniform`] constants and
 //! operation order.
 
+use std::f32::consts::{PI, TAU};
+
 use crate::black_white::{MIX_CENTRES, hue};
+use crate::output_space::{oklab_of, rec709_of};
 use crate::tone::{LUMINANCE, TONE_INPUT_MAX, stage_input};
 use crate::tone_adjustments::{MID_GREY, SHADOWS};
 
@@ -143,6 +148,76 @@ fn within_gamut(factor: f32, luminance: f32, low: f32) -> f32 {
         return 1.0;
     }
     1.0 + room * (1.0 - (-(factor - 1.0) / room).exp())
+}
+
+fn lowest(rgb: [f32; 3]) -> f32 {
+    rgb[0].min(rgb[1]).min(rgb[2])
+}
+
+/// Process 19's saturation about `luminance` by `factor` for signed colour.
+/// A straight line from grey in linear RGB bends in hue once a channel goes
+/// below 0 (a deep orange turns yellow as its blue goes negative), so the
+/// boost follows the line only up to the working gamut's edge (its smallest
+/// channel at 0), or from the pixel itself if it is already beyond, and
+/// from there scales the OkLab chroma of that point by the rest of the
+/// factor, which keeps its lightness and hue. A result that stays inside the
+/// gamut, and any cut, is the plain line, as under process 18.
+pub(crate) fn saturate_signed(x: [f32; 3], luminance: f32, factor: f32) -> [f32; 3] {
+    let line = |scale: f32| x.map(|value| luminance + (value - luminance) * scale);
+    let saturated = line(factor);
+    if factor <= 1.0 || luminance <= 0.0 || lowest(saturated) >= 0.0 {
+        return saturated;
+    }
+    let low = lowest(x);
+    let edge = if low >= 0.0 {
+        luminance / (luminance - low).max(1e-12)
+    } else {
+        1.0
+    };
+    let edge = edge.clamp(1.0, factor);
+    let lab = oklab_of(line(edge));
+    let rest = factor / edge;
+    rec709_of([lab[0], lab[1] * rest, lab[2] * rest])
+}
+
+/// The OkLab hue (radians) `rgb` has gained beyond the working gamut: its
+/// hue less the hue where the line from its grey (same luminance) leaves
+/// the gamut. 0 inside the gamut.
+fn hue_beyond_gamut(rgb: [f32; 3], lab: [f32; 3]) -> f32 {
+    let luminance = dot(rgb, LUMINANCE);
+    let low = lowest(rgb);
+    if low >= 0.0 || luminance <= 0.0 {
+        return 0.0;
+    }
+    let scale = luminance / (luminance - low);
+    let edge = oklab_of(rgb.map(|value| luminance + (value - luminance) * scale));
+    let turn = lab[2].atan2(lab[1]) - edge[2].atan2(edge[1]);
+    (turn + PI).rem_euclid(TAU) - PI
+}
+
+/// Process 19's Calibration result `after` for signed colour, turned back
+/// in OkLab hue by the hue the matrix added beyond the working gamut, so a
+/// colour pushed below 0 keeps the hue process 18's pull towards grey gives
+/// it (at its own lightness and chroma). Hue the input `before` already had
+/// beyond the gamut is kept, so neutral values change nothing. A result
+/// inside the gamut is left alone.
+pub(crate) fn keep_hue_signed(before: [f32; 3], after: [f32; 3]) -> [f32; 3] {
+    if lowest(after) >= 0.0 {
+        return after;
+    }
+    let lab = oklab_of(after);
+    let gained = hue_beyond_gamut(after, lab);
+    let had = hue_beyond_gamut(before, oklab_of(before));
+    let turn = gained - had.clamp(gained.min(0.0), gained.max(0.0));
+    if turn == 0.0 {
+        return after;
+    }
+    let (sin, cos) = (-turn).sin_cos();
+    rec709_of([
+        lab[0],
+        lab[1] * cos - lab[2] * sin,
+        lab[1] * sin + lab[2] * cos,
+    ])
 }
 
 /// NaN to 0 and the tone input range, like the other final-pass stages.
@@ -518,7 +593,8 @@ impl Calibration {
 /// The calibration from its uniform (see [`Calibration::uniform`]).
 ///
 /// With `signed` colour (process 19) the matrix's negative channels are
-/// kept instead of being pulled towards grey.
+/// kept instead of being pulled towards grey, at the hue the pull would
+/// give ([`keep_hue_signed`]).
 pub(crate) fn calibrate_with(
     uniform: &[f32; CALIBRATION_UNIFORM_LEN],
     rgb: [f32; 3],
@@ -535,10 +611,13 @@ pub(crate) fn calibrate_with(
         });
         // Out of gamut (a channel below 0): towards grey at the same
         // luminance until it is in, which keeps hue and luminance where
-        // clipping the channel would change both.
+        // clipping the channel would change both. Signed colour keeps the
+        // negative channel and only takes that hue.
         let luminance = dot(y, LUMINANCE).max(0.0);
         let low = y[0].min(y[1]).min(y[2]);
-        if low < 0.0 && !signed {
+        if signed {
+            y = keep_hue_signed(x, y);
+        } else if low < 0.0 {
             let scale = luminance / (luminance - low);
             y = y.map(|value| (luminance + (value - luminance) * scale).max(0.0));
         }
@@ -984,6 +1063,58 @@ mod tests {
                 .iter()
                 .any(|rgb| (0..3).any(|row| dot(calibration.matrix()[row], *rgb) < 0.0)),
             "the test should reach outside the gamut"
+        );
+    }
+
+    #[test]
+    fn signed_calibration_keeps_the_hue_of_the_pull_towards_grey() {
+        let oklab_hue = |rgb: [f32; 3]| {
+            let lab = oklab_of(rgb);
+            lab[2].atan2(lab[1]).to_degrees()
+        };
+        let calibrations = [
+            Calibration {
+                red_saturation: 100.0,
+                green_saturation: 100.0,
+                blue_saturation: 100.0,
+                ..Calibration::NEUTRAL
+            },
+            Calibration {
+                blue_saturation: 100.0,
+                blue_hue: 100.0,
+                ..Calibration::NEUTRAL
+            },
+            Calibration {
+                red_hue: 100.0,
+                red_saturation: 60.0,
+                ..Calibration::NEUTRAL
+            },
+        ];
+        let pixels: Vec<[f32; 3]> = ring(96)
+            .into_iter()
+            .chain((0..48).map(|step| pure(step as f32 / 8.0).map(|v| 0.05 + 0.5 * v)))
+            .collect();
+        let mut beyond = 0;
+        for calibration in calibrations {
+            let uniform = calibration.uniform();
+            for rgb in &pixels {
+                let old = calibrate_with(&uniform, *rgb, false);
+                let new = calibrate_with(&uniform, *rgb, true);
+                if new.iter().all(|value| *value >= 0.0) {
+                    assert_eq!(old, new, "{rgb:?}");
+                    continue;
+                }
+                beyond += 1;
+                let turn = (oklab_hue(new) - oklab_hue(old) + 180.0).rem_euclid(360.0) - 180.0;
+                assert!(
+                    turn.abs() < 0.05,
+                    "{rgb:?} turned {turn} degrees: {new:?} vs {old:?}"
+                );
+            }
+        }
+        assert!(
+            beyond > 20,
+            "the test should reach outside the gamut ({beyond})"
         );
     }
 }
