@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use develop_settings::{DevelopSettings, FilmData, FilmLook, film_key};
 use film_model::colour::delta_e2000_srgb;
 use image_domain::{
-    ColourGrading, FilmField, GradeRange, LookLut, Lut3d, LutInput, PointCurve, ToneAdjustments,
-    ToneCurves, Vignettes,
+    ColourGrading, FilmField, GradeRange, LookLut, Lut3d, LutInput, OutputSpace, PointCurve,
+    ToneAdjustments, ToneCurves, Vignettes,
 };
 use render_core::film_match::MatchFrame;
 use render_core::film_stage::{FilmAdapter, folder_resolver, install, presets_pin};
@@ -140,6 +140,7 @@ impl Recorded {
             origin: self.origin,
             pitch_um: self.pitch_um,
             full_pitch_um: self.full_pitch_um,
+            output: OutputSpace::Srgb,
         }
     }
 }
@@ -330,6 +331,7 @@ fn a_refused_gpu_falls_back_to_the_cpu() {
         origin: (0, 0),
         pitch_um: 20.0,
         full_pitch_um: 20.0,
+        output: OutputSpace::Srgb,
     };
     if gpu() {
         assert!(matches!(

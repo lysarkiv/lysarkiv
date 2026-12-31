@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use render_core::OutputSpace;
 use render_core::export::{KeywordExport, MetadataMode};
 use slint::{ComponentHandle, Model};
 
@@ -339,8 +340,8 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
             "export.start",
             "Start Export",
             "Starts the export with the dialog's choices; `size` (`original` or a long \
-             edge in pixels), `template`, `metadata_mode`, `keywords` and the \
-             `sharpen` choices set the dialog's choices first.",
+             edge in pixels), `template`, `metadata_mode`, `keywords`, `colour_space` \
+             and the `sharpen` choices set the dialog's choices first.",
         )
         .params(choice_params()),
         when(app, |app| {
@@ -374,7 +375,7 @@ pub fn register_export(registry: &Registry, app: &AppWindow) {
 
 /// The export dialog's choices that `export.start` and the profile
 /// commands set first.
-fn choice_params() -> [ParamSpec; 11] {
+fn choice_params() -> [ParamSpec; 12] {
     [
         ParamSpec::optional(
             "size",
@@ -412,6 +413,12 @@ fn choice_params() -> [ParamSpec; 11] {
             ParamKind::Text,
             "`hierarchy` (keywords with their parents and synonyms, and their paths) or \
              `leaves` (only the assigned keywords).",
+        ),
+        ParamSpec::optional(
+            "colour_space",
+            ParamKind::choice(&["srgb", "display-p3"]),
+            "The files' colour space: `srgb`, or `display-p3` to keep the colours outside \
+             sRGB that Display P3 holds. Each file embeds the matching ICC profile.",
         ),
         ParamSpec::optional(
             "sharpen",
@@ -465,6 +472,13 @@ fn set_choices(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
         Some(edge) if edge.parse::<u32>().is_ok() => Some(Some(edge)),
         Some(other) => return Err(format!("size `{other}` is not `original` or pixels")),
     };
+    let colour_space = params
+        .text("colour_space")
+        .map(|text| {
+            OutputSpace::parse(text)
+                .ok_or_else(|| format!("colour_space `{text}` is not `srgb` or `display-p3`"))
+        })
+        .transpose()?;
     let sharpening = SharpenChoice::read(params)?;
     match size {
         None => {}
@@ -499,6 +513,9 @@ fn set_choices(state: &ExportState<'_>, params: &Params) -> Result<(), String> {
     }
     if let Some(choice) = keywords {
         state.set_keywords_mode(crate::export::keywords_mode(choice));
+    }
+    if let Some(space) = colour_space {
+        state.set_colour_space_index(crate::export::colour_space_index(space));
     }
     sharpening.apply(state);
     Ok(())

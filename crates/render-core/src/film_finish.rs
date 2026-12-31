@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use develop_pyramid::{Affine, FinalParams};
-use image_domain::{Dimensions, GrainPlan, PreparedTone, Vignettes};
+use image_domain::{Dimensions, GrainPlan, OutputSpace, PreparedTone, Vignettes};
 use viewport_renderer::PixelAt;
 use viewport_renderer::film::{
-    FilmGeometry, FilmRenderer, after_film_at, before_film, before_film_at, film_renderer,
-    lut_after_film, render_film,
+    FilmGeometry, FilmRenderer, FilmRequest, after_film_at, before_film, before_film_at,
+    film_renderer, lut_after_film, render_film,
 };
 
 use crate::RenderError;
@@ -55,6 +55,8 @@ pub(crate) fn tap_film_input<T>(render: impl FnOnce() -> T) -> (T, Option<FilmIn
 pub(crate) struct FilmFinish {
     geometry: FilmGeometry,
     renderer: Arc<dyn FilmRenderer>,
+    /// The space the film encodes its display values in.
+    output_space: OutputSpace,
     output: Dimensions,
     to_frame: Affine,
     tone: PreparedTone,
@@ -72,6 +74,7 @@ impl FilmFinish {
     pub(crate) fn new(
         final_pass: &FinalParams,
         vignettes: &Vignettes,
+        output_space: OutputSpace,
         output: Dimensions,
         to_frame: Affine,
         footprint: f64,
@@ -120,6 +123,7 @@ impl FilmFinish {
         Ok(Some(Self {
             geometry,
             renderer,
+            output_space,
             output,
             to_frame,
             tone: final_pass.tone.prepare(),
@@ -210,7 +214,11 @@ impl FilmFinish {
         if tapped.is_some() {
             return Ok((vec![0; width * height * 3], started.elapsed()));
         }
-        let (film, _) = render_film(self.renderer.as_ref(), None, &self.geometry.request(&input))
+        let request = FilmRequest {
+            output: self.output_space,
+            ..self.geometry.request(&input)
+        };
+        let (film, _) = render_film(self.renderer.as_ref(), None, &request)
             .map_err(|error| RenderError::Film(error.to_string()))?;
         drop(input);
         let lut = lut_after_film(final_pass.lut).and_then(|lut| lut.prepare(final_pass.tone_curve));

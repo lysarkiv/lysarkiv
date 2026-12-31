@@ -1,6 +1,6 @@
-//! JPEG export (#62): the render, encoded as baseline JPEG in sRGB with an
-//! embedded sRGB ICC profile and the chosen set of Exif, XMP and IPTC-IIM
-//! metadata (#191), written atomically.
+//! JPEG export (#62): the render, encoded as baseline JPEG in sRGB (or
+//! Display P3) with the matching embedded ICC profile and the chosen set of
+//! Exif, XMP and IPTC-IIM metadata (#191), written atomically.
 
 mod batch;
 mod descriptive;
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
-use image_domain::EditParameters;
+use image_domain::{EditParameters, OutputSpace};
 use photo_metadata::Descriptive;
 use raw_loader::{CaptureMetadata, InspectOptions, MosaicSource, RawDecoder};
 
@@ -33,7 +33,7 @@ pub use batch::{
 };
 pub use descriptive::embed_descriptive;
 pub use exif::{ExifExtras, exif_block};
-pub use icc::srgb_icc_profile;
+pub use icc::{display_p3_icc_profile, icc_profile, srgb_icc_profile};
 pub use metadata_mode::MetadataMode;
 pub use naming::{
     CaptureTime, FilenameTemplate, MAX_PATH_BYTES, MAX_SEGMENT_BYTES, NamingFacts, ORIGINAL_TOKEN,
@@ -80,6 +80,10 @@ pub struct ExportOptions {
     /// Output sharpening (#300), after the final resize and before
     /// encoding. Off leaves the render's pixels exactly as they are.
     pub sharpening: OutputSharpening,
+    /// The colour space of the file: sRGB (the default), or Display P3,
+    /// which keeps colours outside sRGB that P3 holds. The file embeds the
+    /// matching ICC profile.
+    pub colour_space: OutputSpace,
 }
 
 impl Default for ExportOptions {
@@ -90,6 +94,7 @@ impl Default for ExportOptions {
             metadata: MetadataMode::All,
             keywords: KeywordExport::WithHierarchy,
             sharpening: OutputSharpening::OFF,
+            colour_space: OutputSpace::Srgb,
         }
     }
 }
@@ -102,6 +107,7 @@ impl ExportOptions {
             long_edge: self.size.long_edge(),
             crop: None,
             apply_orientation: true,
+            output: self.colour_space,
         }
     }
 
@@ -116,8 +122,9 @@ impl ExportOptions {
     }
 }
 
-/// Encodes a render as an sRGB JPEG with the embedded sRGB profile and, when
-/// given, an EXIF block (TIFF bytes from [`exif_block`]).
+/// Encodes a render as a JPEG with the embedded ICC profile of its colour
+/// space ([`Rendered::output`]: sRGB or Display P3) and, when given, an
+/// EXIF block (TIFF bytes from [`exif_block`]).
 pub fn encode_jpeg(
     rendered: &Rendered,
     quality: u8,
@@ -130,7 +137,7 @@ pub fn encode_jpeg(
     let mut bytes = Vec::with_capacity(rendered.rgb.len() / 4);
     let mut encoder = JpegEncoder::new_with_quality(&mut bytes, quality);
     encoder
-        .set_icc_profile(srgb_icc_profile().to_vec())
+        .set_icc_profile(icc_profile(rendered.output).to_vec())
         .map_err(|error| ExportError::Encode(error.to_string()))?;
     if let Some(exif) = exif {
         encoder
@@ -281,6 +288,7 @@ fn export_metadata(
         ExifExtras {
             descriptive: Some(&descriptive),
             gps: gps.as_ref(),
+            colour_space: rendered.output,
         },
         rendered.dimensions.width(),
         rendered.dimensions.height(),

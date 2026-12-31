@@ -8,6 +8,7 @@
 //! creator or copyright with other characters is left to the XMP and IPTC
 //! segments ([`super::descriptive`]) rather than written lossily.
 
+use image_domain::OutputSpace;
 use photo_metadata::{Descriptive, GpsPosition};
 use raw_loader::CaptureMetadata;
 
@@ -72,6 +73,10 @@ pub struct ExifExtras<'a> {
     pub descriptive: Option<&'a Descriptive>,
     /// Written as a GPS IFD when present.
     pub gps: Option<&'a GpsPosition>,
+    /// The file's colour space: EXIF `ColorSpace` is 1 for sRGB and
+    /// 0xFFFF (uncalibrated) for Display P3, whose ICC profile says what
+    /// the pixels mean, as cameras and phones write it.
+    pub colour_space: OutputSpace,
 }
 
 struct Entry {
@@ -300,7 +305,7 @@ fn gps_entries(gps: &GpsPosition) -> Vec<Entry> {
 }
 
 /// The TIFF bytes of an EXIF block (without the `Exif\0\0` JPEG prefix) for
-/// an upright `width` x `height` sRGB export.
+/// an upright `width` x `height` export in `extras.colour_space`.
 pub fn exif_block(
     capture: &CaptureMetadata,
     extras: ExifExtras<'_>,
@@ -373,7 +378,13 @@ pub fn exif_block(
         capture
             .focal_length_mm
             .and_then(|value| Entry::tenths(TAG_FOCAL_LENGTH, value)),
-        Some(Entry::short(TAG_COLOR_SPACE, 1)),
+        Some(Entry::short(
+            TAG_COLOR_SPACE,
+            match extras.colour_space {
+                OutputSpace::Srgb => 1,
+                OutputSpace::DisplayP3 => 0xffff,
+            },
+        )),
         Some(Entry::long(TAG_PIXEL_X, width)),
         Some(Entry::long(TAG_PIXEL_Y, height)),
         capture
@@ -636,6 +647,7 @@ mod tests {
         let extras = ExifExtras {
             descriptive: Some(&descriptive),
             gps: Some(&gps),
+            ..ExifExtras::default()
         };
         let block = exif_block(&CaptureMetadata::default(), extras, 10, 10);
         let entries = read_entries(&block);
@@ -695,6 +707,7 @@ mod tests {
         let extras = ExifExtras {
             descriptive: None,
             gps: Some(&gps),
+            ..ExifExtras::default()
         };
         let entries = read_entries(&exif_block(&CaptureMetadata::default(), extras, 1, 1));
         assert!(find(&entries, TAG_GPS_IFD).is_none());

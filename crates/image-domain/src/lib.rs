@@ -35,6 +35,7 @@ mod local_contrast;
 mod lut;
 mod mask;
 mod noise_reduction;
+mod output_space;
 mod process;
 mod profile;
 mod range;
@@ -115,6 +116,7 @@ pub use noise_reduction::{
     CHROMA_NOISE_RATIO, LuminanceNoiseReduction, MAX_NOISE_RADIUS, NOISE_FLOOR, NOISE_SIGMA,
     NOISE_TAPS, NOISE_UNIFORM_LEN, NoiseReductionControls, NoiseReductionKernel, NoiseRow,
 };
+pub use output_space::{OutputSpace, REC709_TO_DISPLAY_P3};
 pub use process::ProcessVersion;
 pub use profile::{
     CameraProfile, HsvTable, Matrix3, PROFILE_CURVE_MAX_POINTS, PROFILE_TABLE_MAX_ENTRIES,
