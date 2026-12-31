@@ -657,7 +657,8 @@ impl SpatialLook {
             | ProcessVersion::V15
             | ProcessVersion::V16
             | ProcessVersion::V17
-            | ProcessVersion::V18 => Some(Self::BASE_V11),
+            | ProcessVersion::V18
+            | ProcessVersion::V19 => Some(Self::BASE_V11),
         }
     }
 

@@ -295,7 +295,7 @@ impl MosaicSource {
         }
         let (calibration, xtrans_offsets) = match layout {
             CfaLayout::Bayer => (
-                WorkingCalibration::for_bayer(&camera, highlights)?,
+                WorkingCalibration::for_bayer(&camera, highlights, options.camera_colour)?,
                 Vec::new(),
             ),
             CfaLayout::XTrans => {
@@ -303,7 +303,7 @@ impl MosaicSource {
                     return Err(DevelopError::UnsupportedComponents);
                 };
                 (
-                    WorkingCalibration::for_xtrans(&camera, highlights)?,
+                    WorkingCalibration::for_xtrans(&camera, highlights, options.camera_colour)?,
                     xtrans_neighbor_offsets(&config.cfa),
                 )
             }
@@ -349,7 +349,8 @@ impl MosaicSource {
             u32::try_from(developed.width).map_err(|_| DomainError::DimensionsTooLarge)?,
             u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
         )?;
-        let calibration = WorkingCalibration::for_linear(&camera, options.highlights)?;
+        let calibration =
+            WorkingCalibration::for_linear(&camera, options.highlights, options.camera_colour)?;
         let vignetting = options
             .vignetting
             .gain(&camera.metadata().embedded_lens, dimensions);
@@ -415,6 +416,7 @@ impl MosaicSource {
             gain_table_map: self.gain_table_mapping,
             jpeg_xl: self.jpeg_xl,
             maker_note_iso: self.maker_note_iso,
+            camera_colour: self.calibration.camera_colour(),
         }
     }
 

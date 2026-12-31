@@ -38,8 +38,13 @@ uses published colourimetry only, cited in the technology register:
   as a green illuminant and Auto went magenta on a private garden shot), so
   an estimate outside 2500–10000 K or ±20 tint is moved to the nearest of
   those limits: about the ±0.006 Duv band ANSI C78.377 allows white lamps.
-- Only the single D65 colour matrix is used; interpolating between a
-  camera's two calibration illuminants by temperature is a follow-up.
+- Up to process 18 only the single D65 colour matrix is used. From process
+  19 a camera with two calibration illuminants (usually Standard A and D65)
+  gets the DNG-style interpolation: the colour matrix is mixed by inverse
+  temperature of the white balance, and the camera-to-working matrix is
+  rebuilt with a Bradford adaptation for each white balance. Temperature and
+  tint then read through the interpolated matrix, so the same multipliers can
+  show a slightly different temperature under process 19 than under 18.
 
 White balance is a *source calibration* parameter: custom multipliers replace
 the camera's where raw-loader applies them today, before highlight

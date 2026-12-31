@@ -368,32 +368,12 @@ impl CameraProfile {
         if (t1 - t2).abs() < 1.0 {
             return 1.0;
         }
-        let weight_at = |xy: Chromaticity| {
-            let temperature = f64::from(TemperatureTint::from_chromaticity(xy).temperature_k);
-            ((1.0 / temperature - 1.0 / t2) / (1.0 / t1 - 1.0 / t2)).clamp(0.0, 1.0)
-        };
-        let mut xy = D50;
-        let mut weight = weight_at(xy);
-        for _ in 0..30 {
-            let matrix = blend(
-                &widen(&first.color_matrix),
-                &widen(&second.color_matrix),
-                weight,
-            );
-            let Some(inverse) = invert(&matrix) else {
-                break;
-            };
-            let Some(next) = Chromaticity::from_xyz(apply(&inverse, neutral)) else {
-                break;
-            };
-            let converged = (next.x - xy.x).abs() < 1e-7 && (next.y - xy.y).abs() < 1e-7;
-            xy = next;
-            weight = weight_at(xy);
-            if converged {
-                break;
-            }
-        }
-        weight
+        white_of_neutral(
+            (&widen(&first.color_matrix), t1),
+            (&widen(&second.color_matrix), t2),
+            neutral,
+        )
+        .1
     }
 
     /// The camera-to-XYZ D50 matrix for white-balanced camera RGB (the
@@ -411,14 +391,7 @@ impl CameraProfile {
             return Some(forward);
         }
         let color = pick(|calibration| Some(calibration.color_matrix))?;
-        let camera_to_xyz = invert(&color)?;
-        let white = Chromaticity::from_xyz(apply(&camera_to_xyz, neutral))?;
-        let adapted = multiply(&bradford(white, D50)?, &camera_to_xyz);
-        let balanced: [[f64; 3]; 3] =
-            std::array::from_fn(|row| std::array::from_fn(|k| adapted[row][k] * neutral[k]));
-        let luminance: f64 = balanced[1].iter().sum();
-        (luminance.is_finite() && luminance > 1e-9)
-            .then(|| balanced.map(|row| row.map(|value| value / luminance)))
+        color_balanced_to_xyz(&color, neutral)
     }
 
     /// The profile's tables packed for the GPU, one RGBA texel per entry:
@@ -458,6 +431,179 @@ impl CameraProfile {
             curve,
             total,
         }
+    }
+}
+
+/// The DNG specification's iteration for the white of a camera neutral
+/// between two calibrations `(colour matrix, temperature)`: from a guess
+/// of D50, `xy → weight → colour matrix → XYZ of the neutral → xy`, the
+/// weight of `first` linear in inverse correlated colour temperature and
+/// clamped to `0..=1`. Returns the white and the weight.
+fn white_of_neutral(
+    first: (&[[f64; 3]; 3], f64),
+    second: (&[[f64; 3]; 3], f64),
+    neutral: [f64; 3],
+) -> (Chromaticity, f64) {
+    let (t1, t2) = (first.1, second.1);
+    let weight_at = |xy: Chromaticity| {
+        let temperature = f64::from(TemperatureTint::from_chromaticity(xy).temperature_k);
+        ((1.0 / temperature - 1.0 / t2) / (1.0 / t1 - 1.0 / t2)).clamp(0.0, 1.0)
+    };
+    let mut xy = D50;
+    let mut weight = weight_at(xy);
+    for _ in 0..30 {
+        let matrix = blend(first.0, second.0, weight);
+        let Some(inverse) = invert(&matrix) else {
+            break;
+        };
+        let Some(next) = Chromaticity::from_xyz(apply(&inverse, neutral)) else {
+            break;
+        };
+        let converged = (next.x - xy.x).abs() < 1e-7 && (next.y - xy.y).abs() < 1e-7;
+        xy = next;
+        weight = weight_at(xy);
+        if converged {
+            break;
+        }
+    }
+    (xy, weight)
+}
+
+/// White-balanced camera RGB (the camera values divided by `neutral`) to
+/// XYZ D50 through the inverse of the colour matrix `color` and a linear
+/// Bradford adaptation from the neutral's white to D50, scaled so the
+/// neutral has `Y = 1`.
+fn color_balanced_to_xyz(color: &[[f64; 3]; 3], neutral: [f64; 3]) -> Option<[[f64; 3]; 3]> {
+    let camera_to_xyz = invert(color)?;
+    let white = Chromaticity::from_xyz(apply(&camera_to_xyz, neutral))?;
+    let adapted = multiply(&bradford(white, D50)?, &camera_to_xyz);
+    let balanced: [[f64; 3]; 3] =
+        std::array::from_fn(|row| std::array::from_fn(|k| adapted[row][k] * neutral[k]));
+    let luminance: f64 = balanced[1].iter().sum();
+    (luminance.is_finite() && luminance > 1e-9)
+        .then(|| balanced.map(|row| row.map(|value| value / luminance)))
+}
+
+/// A camera's own colour calibration in the DNG specification's model
+/// (chapter 6, "Mapping Camera Color Space to CIE XYZ Space"), for a photo
+/// developed without a camera profile: one or two colour matrices (XYZ to
+/// camera) with the temperatures of their illuminants.
+///
+/// The white balance picks the matrix: the camera neutral's white is found
+/// by [`CameraProfile::weight_for_neutral`]'s iteration, the two matrices
+/// are blended by inverse temperature, and the blended matrix's inverse
+/// takes white-balanced camera RGB to XYZ, adapted from the white to D50
+/// with linear Bradford (as a profile without forward matrices binds, see
+/// [`ProfileStage::bind`]). From there it goes to working RGB through
+/// linear ProPhoto RGB, so a neutral stays neutral.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraCalibrations {
+    first: ([[f64; 3]; 3], f64),
+    second: Option<([[f64; 3]; 3], f64)>,
+}
+
+impl CameraCalibrations {
+    /// The model of up to two calibrations `(EXIF LightSource code, colour
+    /// matrix)`. A second calibration is used only when both illuminants
+    /// have a known temperature at least 1 K apart; otherwise the first is
+    /// used at every white balance. `None` without a calibration or when a
+    /// matrix is not finite and invertible.
+    pub fn new(calibrations: &[(u16, Matrix3)]) -> Option<Self> {
+        let usable = |(code, matrix): &(u16, Matrix3)| {
+            check_matrix(matrix, "a colour matrix", true).ok()?;
+            Some((widen(matrix), illuminant_temperature(*code)))
+        };
+        let (first, first_temperature) = usable(calibrations.first()?)?;
+        let second = match calibrations.get(1) {
+            Some(calibration) => {
+                let (second, second_temperature) = usable(calibration)?;
+                match (first_temperature, second_temperature) {
+                    (Some(t1), Some(t2)) if (t1 - t2).abs() >= 1.0 => Some((second, t2)),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        Some(Self {
+            first: (first, first_temperature.unwrap_or(6504.0)),
+            second,
+        })
+    }
+
+    /// Whether the model blends two calibrations.
+    pub fn is_dual(&self) -> bool {
+        self.second.is_some()
+    }
+
+    /// The white of a camera neutral (camera RGB of a neutral under the
+    /// scene's light) and the first calibration's weight there.
+    fn solve(&self, neutral: [f64; 3]) -> Option<(Chromaticity, f64)> {
+        match &self.second {
+            Some((second, t2)) => Some(white_of_neutral(
+                (&self.first.0, self.first.1),
+                (second, *t2),
+                neutral,
+            )),
+            None => Some((
+                Chromaticity::from_xyz(apply(&invert(&self.first.0)?, neutral))?,
+                1.0,
+            )),
+        }
+    }
+
+    /// The colour matrix at the first calibration's `weight`.
+    fn color_matrix(&self, weight: f64) -> [[f64; 3]; 3] {
+        match &self.second {
+            Some((second, _)) => blend(&self.first.0, second, weight),
+            None => self.first.0,
+        }
+    }
+
+    /// The first calibration's weight for the white `white`.
+    fn weight_for_white(&self, white: Chromaticity) -> f64 {
+        match &self.second {
+            Some((_, t2)) => {
+                let t1 = self.first.1;
+                let temperature =
+                    f64::from(TemperatureTint::from_chromaticity(white).temperature_k);
+                ((1.0 / temperature - 1.0 / t2) / (1.0 / t1 - 1.0 / t2)).clamp(0.0, 1.0)
+            }
+            None => 1.0,
+        }
+    }
+
+    /// The white (chromaticity) a camera neutral stands for; `None` when a
+    /// matrix is singular or the neutral maps to no chromaticity.
+    pub fn white_for_neutral(&self, neutral: [f64; 3]) -> Option<Chromaticity> {
+        self.solve(neutral).map(|(white, _)| white)
+    }
+
+    /// The camera neutral of the white `white` at luminance `Y = 1`: its
+    /// XYZ through the colour matrix blended for its temperature. The
+    /// inverse of [`Self::white_for_neutral`].
+    pub fn neutral_for_white(&self, white: Chromaticity) -> [f64; 3] {
+        apply(
+            &self.color_matrix(self.weight_for_white(white)),
+            white.xyz(),
+        )
+    }
+
+    /// The matrix that takes camera RGB white-balanced for `neutral` (the
+    /// camera values divided by it) to working RGB (linear Rec. 709, D65);
+    /// `None` when a matrix is singular.
+    pub fn balanced_to_working(&self, neutral: [f64; 3]) -> Option<[[f64; 3]; 3]> {
+        let (_, weight) = self.solve(neutral)?;
+        let balanced_to_xyz = color_balanced_to_xyz(&self.color_matrix(weight), neutral)?;
+        let to_prophoto = multiply(&xyz_d50_to_prophoto()?, &balanced_to_xyz);
+        let mut normalised = [[0.0_f64; 3]; 3];
+        for (row, values) in to_prophoto.iter().enumerate() {
+            let sum: f64 = values.iter().sum();
+            if !sum.is_finite() || sum.abs() < 1e-9 {
+                return None;
+            }
+            normalised[row] = values.map(|value| value / sum);
+        }
+        Some(multiply(&widen(&PROPHOTO_TO_WORKING), &normalised))
     }
 }
 

@@ -208,13 +208,15 @@ fn develop_uncorrected(
             u32::try_from(developed.height).map_err(|_| DomainError::DimensionsTooLarge)?,
         )?;
         let calibration =
-            WorkingCalibration::for_linear(camera, highlights)?.with_multipliers(multipliers);
+            WorkingCalibration::for_linear(camera, highlights, options.camera_colour)?
+                .with_multipliers(multipliers);
         let pixels = develop_linear(&image, developed, &calibration);
         return WorkingLinearRgb::new(dimensions, pixels).map_err(DevelopError::InvalidDomain);
     }
     if is_xtrans(camera) {
         let calibration =
-            WorkingCalibration::for_xtrans(camera, highlights)?.with_multipliers(multipliers);
+            WorkingCalibration::for_xtrans(camera, highlights, options.camera_colour)?
+                .with_multipliers(multipliers);
         return match options.xtrans_demosaic {
             XTransDemosaic::NearestShell => develop_xtrans_as_shot(camera, &calibration),
             XTransDemosaic::ResidualInterpolation => develop_xtrans_residual(camera, &calibration),
@@ -242,8 +244,8 @@ fn develop_uncorrected(
         u32::try_from(image.width).map_err(|_| DomainError::DimensionsTooLarge)?,
         u32::try_from(image.height).map_err(|_| DomainError::DimensionsTooLarge)?,
     )?;
-    let calibration =
-        WorkingCalibration::for_bayer(camera, highlights)?.with_multipliers(multipliers);
+    let calibration = WorkingCalibration::for_bayer(camera, highlights, options.camera_colour)?
+        .with_multipliers(multipliers);
     let pixels = image
         .into_inner()
         .into_iter()
@@ -380,6 +382,70 @@ pub(crate) fn daylight_or_nearest_matrix(
         .map(|(_, matrix)| matrix)
 }
 
+/// How camera RGB becomes working RGB for a raw without a camera profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CameraColour {
+    /// Process 18 and earlier: one colour matrix (the daylight one where
+    /// the camera has it), fixed whatever the white balance, which scales
+    /// camera RGB channel by channel.
+    SingleMatrix,
+    /// Process 19: the DNG specification's model. The white balance's
+    /// temperature blends the camera's two colour matrices (tungsten and
+    /// daylight, for most cameras) and the scene white is adapted to the
+    /// working white with Bradford, so colours under warm light keep their
+    /// hue. A camera with one usable matrix uses it at every white balance,
+    /// still with the adaptation; a four-colour matrix keeps the single
+    /// matrix model.
+    #[default]
+    DualIlluminant,
+}
+
+impl CameraColour {
+    /// The choice of [`ProcessVersion::LATEST`].
+    pub const LATEST: Self = Self::for_process(ProcessVersion::LATEST);
+
+    /// The choice a photo's process version makes.
+    pub const fn for_process(process: ProcessVersion) -> Self {
+        if process.has_signed_colour() {
+            Self::DualIlluminant
+        } else {
+            Self::SingleMatrix
+        }
+    }
+}
+
+/// The camera's colour model for [`CameraColour::DualIlluminant`]: the two
+/// 3×3 colour matrices whose illuminants are furthest apart in temperature
+/// (in mired), or the one usable matrix. `None` for a four-colour camera or
+/// one whose matrices are not usable.
+fn camera_calibrations(
+    matrices: &HashMap<Illuminant, Vec<f32>>,
+) -> Option<image_domain::CameraCalibrations> {
+    let as_matrix = |values: &Vec<f32>| -> Option<image_domain::Matrix3> {
+        (values.len() == 9)
+            .then(|| std::array::from_fn(|row| std::array::from_fn(|k| values[row * 3 + k])))
+    };
+    let mut known: Vec<(f64, u16, image_domain::Matrix3)> = matrices
+        .iter()
+        .filter_map(|(illuminant, values)| {
+            let code = *illuminant as u16;
+            let kelvin = image_domain::illuminant_temperature(code)?;
+            Some((1.0e6 / kelvin, code, as_matrix(values)?))
+        })
+        .collect();
+    known.sort_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).expect("not NaN"));
+    match known.as_slice() {
+        [] => {
+            let single = daylight_or_nearest_matrix(matrices)?;
+            image_domain::CameraCalibrations::new(&[(Illuminant::D65 as u16, as_matrix(single)?)])
+        }
+        [only] => image_domain::CameraCalibrations::new(&[(only.1, only.2)]),
+        [coolest, .., warmest] => {
+            image_domain::CameraCalibrations::new(&[(warmest.1, warmest.2), (coolest.1, coolest.2)])
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct WorkingCalibration {
     camera_to_rgb: [[f32; 4]; 3],
@@ -387,21 +453,27 @@ pub(crate) struct WorkingCalibration {
     highlights: HighlightMode,
     xyz_to_camera: [[f32; 3]; 4],
     as_shot: [f32; 4],
+    /// The camera's colour model under [`CameraColour::DualIlluminant`]:
+    /// the matrix then follows the white balance.
+    calibrations: Option<image_domain::CameraCalibrations>,
+    colour: CameraColour,
 }
 
 impl WorkingCalibration {
     pub(crate) fn for_bayer(
         camera: &CameraRaw,
         highlights: HighlightMode,
+        colour: CameraColour,
     ) -> Result<Self, DevelopError> {
         let matrix = daylight_or_nearest_matrix(&camera.raw.color_matrix)
             .ok_or_else(|| DevelopError::Development("camera color matrix is missing".into()))?;
-        Self::new(matrix, camera.raw.wb_coeffs, highlights, "Bayer")
+        Self::new(matrix, camera.raw.wb_coeffs, highlights, "Bayer")?.with_colour(camera, colour)
     }
 
     pub(crate) fn for_xtrans(
         camera: &CameraRaw,
         highlights: HighlightMode,
+        colour: CameraColour,
     ) -> Result<Self, DevelopError> {
         let matrix = camera
             .raw
@@ -410,7 +482,8 @@ impl WorkingCalibration {
             .ok_or_else(|| {
                 DevelopError::Development("X-Trans D65 color matrix is missing".into())
             })?;
-        Self::new(matrix, camera.raw.wb_coeffs, highlights, "X-Trans D65")
+        Self::new(matrix, camera.raw.wb_coeffs, highlights, "X-Trans D65")?
+            .with_colour(camera, colour)
     }
 
     /// The calibration of a LinearRaw frame (#279): an RGB frame's colour
@@ -422,6 +495,7 @@ impl WorkingCalibration {
     pub(crate) fn for_linear(
         camera: &CameraRaw,
         highlights: HighlightMode,
+        colour: CameraColour,
     ) -> Result<Self, DevelopError> {
         let highlights = match camera.raw.data {
             rawler::rawimage::RawImageData::Integer(_) => highlights,
@@ -430,14 +504,18 @@ impl WorkingCalibration {
         if camera.raw.cpp == 3
             && let Some(matrix) = daylight_or_nearest_matrix(&camera.raw.color_matrix)
         {
-            return Self::new(matrix, camera.raw.wb_coeffs, highlights, "LinearRaw");
+            return Self::new(matrix, camera.raw.wb_coeffs, highlights, "LinearRaw")?
+                .with_colour(camera, colour);
         }
         let white_balance = if camera.raw.cpp == 3 && !camera.raw.wb_coeffs[0].is_nan() {
             camera.raw.wb_coeffs
         } else {
             [1.0; 4]
         };
-        Ok(Self::working(white_balance, highlights))
+        Ok(Self {
+            colour,
+            ..Self::working(white_balance, highlights)
+        })
     }
 
     /// Camera RGB that is working RGB: the identity matrix, with the colour
@@ -455,6 +533,8 @@ impl WorkingCalibration {
             highlights,
             xyz_to_camera,
             as_shot: white_balance,
+            calibrations: None,
+            colour: CameraColour::SingleMatrix,
         }
     }
 
@@ -483,18 +563,65 @@ impl WorkingCalibration {
             highlights,
             xyz_to_camera,
             as_shot: white_balance,
+            calibrations: None,
+            colour: CameraColour::SingleMatrix,
         })
+    }
+
+    /// This calibration under `colour`: for
+    /// [`CameraColour::DualIlluminant`], the camera's colour matrices
+    /// (when it has usable three-colour ones), with the camera-to-working
+    /// matrix for the as-shot white balance.
+    fn with_colour(
+        mut self,
+        camera: &CameraRaw,
+        colour: CameraColour,
+    ) -> Result<Self, DevelopError> {
+        self.colour = colour;
+        if colour == CameraColour::DualIlluminant {
+            self.calibrations = camera_calibrations(&camera.raw.color_matrix);
+            if let Some(calibrations) = &self.calibrations {
+                let neutral = self.white_balance_neutral();
+                let matrix = calibrations.balanced_to_working(neutral).ok_or_else(|| {
+                    DevelopError::Development("camera colour matrices are singular".into())
+                })?;
+                self.camera_to_rgb = narrow(matrix);
+            }
+        }
+        Ok(self)
+    }
+
+    /// The camera neutral of the current white balance (`1 / multipliers`).
+    fn white_balance_neutral(&self) -> [f64; 3] {
+        std::array::from_fn(|c| 1.0 / f64::from(self.white_balance[c]))
     }
 
     pub(crate) fn highlights(&self) -> HighlightMode {
         self.highlights
     }
 
+    pub(crate) fn camera_colour(&self) -> CameraColour {
+        self.colour
+    }
+
+    /// The camera's colour model, when the camera-to-working matrix follows
+    /// the white balance ([`CameraColour::DualIlluminant`]).
+    pub(crate) fn calibrations(&self) -> Option<image_domain::CameraCalibrations> {
+        self.calibrations
+    }
+
     /// This calibration with `multipliers` in place of the as-shot white
-    /// balance; `None` keeps the as-shot multipliers.
+    /// balance; `None` keeps the as-shot multipliers. Under
+    /// [`CameraColour::DualIlluminant`] the camera-to-working matrix
+    /// follows them (kept when the model has none for them).
     pub(crate) fn with_multipliers(mut self, multipliers: Option<[f32; 3]>) -> Self {
         if let Some([red, green, blue]) = multipliers {
             self.white_balance = [red, green, blue, self.as_shot[3]];
+            if let Some(matrix) = self.calibrations.and_then(|calibrations| {
+                calibrations.balanced_to_working(self.white_balance_neutral())
+            }) {
+                self.camera_to_rgb = narrow(matrix);
+            }
         }
         self
     }
@@ -742,6 +869,12 @@ impl From<DomainError> for DevelopError {
     }
 }
 
+/// A 3×3 camera-to-working matrix in the calibration's layout (the
+/// fourth camera channel unused).
+fn narrow(matrix: [[f64; 3]; 3]) -> [[f32; 4]; 3] {
+    matrix.map(|row| [row[0] as f32, row[1] as f32, row[2] as f32, 0.0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -786,5 +919,150 @@ mod tests {
             ]);
             assert_eq!(daylight_or_nearest_matrix(&matrices), Some(&vec![1.0; 9]));
         }
+    }
+
+    /// The Fujifilm X-T3's colour matrices from rawler's camera data
+    /// (Adobe's ColorMatrix1 and 2).
+    fn x_t3() -> HashMap<Illuminant, Vec<f32>> {
+        HashMap::from([
+            (
+                Illuminant::A,
+                vec![
+                    1.6064, -0.9942, 0.112, -0.376, 1.2096, 0.1853, -0.0007, 0.0545, 0.6654,
+                ],
+            ),
+            (
+                Illuminant::D65,
+                vec![
+                    1.3426, -0.6334, -0.1177, -0.4244, 1.2136, 0.2371, -0.058, 0.1303, 0.598,
+                ],
+            ),
+        ])
+    }
+
+    const SRGB_TO_XYZ: [[f64; 3]; 3] = [
+        [0.4124564, 0.3575761, 0.1804375],
+        [0.2126729, 0.7151522, 0.0721750],
+        [0.0193339, 0.1191920, 0.9503041],
+    ];
+
+    fn mul(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|r| (0..3).map(|k| m[r][k] * v[k]).sum())
+    }
+
+    /// Linear Bradford from the white `from` to `to` (both XYZ, Y = 1).
+    fn bradford(from: [f64; 3], to: [f64; 3]) -> [[f64; 3]; 3] {
+        const B: [[f64; 3]; 3] = [
+            [0.8951, 0.2664, -0.1614],
+            [-0.7502, 1.7135, 0.0367],
+            [0.0389, -0.0685, 1.0296],
+        ];
+        const B_INV: [[f64; 3]; 3] = [
+            [0.9869929, -0.1470543, 0.1599627],
+            [0.4323053, 0.5183603, 0.0492912],
+            [-0.0085287, 0.0400428, 0.9684867],
+        ];
+        let (cf, ct) = (mul(&B, from), mul(&B, to));
+        let scaled: [[f64; 3]; 3] = std::array::from_fn(|r| B[r].map(|v| v * ct[r] / cf[r]));
+        std::array::from_fn(|r| {
+            std::array::from_fn(|c| (0..3).map(|k| B_INV[r][k] * scaled[k][c]).sum())
+        })
+    }
+
+    /// CIELAB hue angle (degrees) of linear sRGB, white D65.
+    fn hue(rgb: [f64; 3]) -> f64 {
+        let xyz = mul(&SRGB_TO_XYZ, rgb);
+        let white = [0.95047, 1.0, 1.08883];
+        let f = |t: f64| {
+            if t > 216.0 / 24389.0 {
+                t.cbrt()
+            } else {
+                (24389.0 / 27.0 * t + 16.0) / 116.0
+            }
+        };
+        let [fx, fy, fz] = std::array::from_fn(|c| f(xyz[c] / white[c]));
+        (200.0 * (fy - fz)).atan2(500.0 * (fx - fy)).to_degrees()
+    }
+
+    /// Scene colours (linear sRGB under D65) lit by `white` (XYZ, Y = 1)
+    /// instead, taking the camera's matrix for that light as its true
+    /// response, white-balanced on the light and developed by the single
+    /// matrix and by the two-illuminant model. Returns the largest hue
+    /// error of each against the scene colours, in degrees.
+    fn hue_errors(light: &[f32], white: [f64; 3]) -> (f64, f64) {
+        let cm: [[f64; 3]; 3] =
+            std::array::from_fn(|r| std::array::from_fn(|c| f64::from(light[r * 3 + c])));
+        let d65 = [0.95047, 1.0, 1.08883];
+        let to_light = bradford(d65, white);
+        let neutral = mul(&cm, white);
+        let multipliers = neutral.map(|value| (neutral[1] / value) as f32);
+        let matrices = x_t3();
+        let single = WorkingCalibration::new(
+            &matrices[&Illuminant::D65],
+            [multipliers[0], multipliers[1], multipliers[2], f32::NAN],
+            HighlightMode::Unclipped,
+            "test",
+        )
+        .unwrap()
+        .camera_to_working()
+        .map(|row| row.map(f64::from));
+        let dual = camera_calibrations(&matrices)
+            .unwrap()
+            .balanced_to_working(multipliers.map(|value| 1.0 / f64::from(value)))
+            .unwrap();
+        let scene = [
+            [0.40, 0.05, 0.04], // red
+            [0.04, 0.06, 0.35], // blue
+            [0.42, 0.26, 0.18], // skin
+            [0.03, 0.30, 0.38], // cyan
+            [0.55, 0.45, 0.03], // yellow
+            [0.06, 0.28, 0.05], // green
+        ];
+        let (mut worst_single, mut worst_dual) = (0.0_f64, 0.0_f64);
+        for colour in scene {
+            let camera = mul(&cm, mul(&to_light, mul(&SRGB_TO_XYZ, colour)));
+            let balanced: [f64; 3] = std::array::from_fn(|c| camera[c] * f64::from(multipliers[c]));
+            let error = |developed: [f64; 3]| {
+                let difference = (hue(developed) - hue(colour) + 540.0).rem_euclid(360.0) - 180.0;
+                difference.abs()
+            };
+            worst_single = worst_single.max(error(mul(&single, balanced)));
+            worst_dual = worst_dual.max(error(mul(&dual, balanced)));
+        }
+        (worst_single, worst_dual)
+    }
+
+    #[test]
+    fn two_matrices_keep_hues_under_tungsten() {
+        let matrices = x_t3();
+        // Illuminant A, 2856 K.
+        let a_white = [1.09850, 1.0, 0.35585];
+        let (single, dual) = hue_errors(&matrices[&Illuminant::A], a_white);
+        assert!(single > 5.0, "single matrix {single:.2}°");
+        assert!(dual < 0.5, "two matrices {dual:.2}°");
+    }
+
+    #[test]
+    fn two_matrices_change_little_in_daylight() {
+        let matrices = x_t3();
+        let d65_white = [0.95047, 1.0, 1.08883];
+        let (single, dual) = hue_errors(&matrices[&Illuminant::D65], d65_white);
+        assert!(single < 0.5 && dual < 0.5, "{single:.2}° and {dual:.2}°");
+    }
+
+    #[test]
+    fn the_single_matrix_process_keeps_its_matrix() {
+        let camera_free = WorkingCalibration::new(
+            &x_t3()[&Illuminant::D65],
+            [2.0, 1.0, 1.5, f32::NAN],
+            HighlightMode::Unclipped,
+            "test",
+        )
+        .unwrap();
+        let before = camera_free.camera_to_working();
+        let after = camera_free
+            .with_multipliers(Some([1.2, 1.0, 2.4]))
+            .camera_to_working();
+        assert_eq!(before, after);
     }
 }

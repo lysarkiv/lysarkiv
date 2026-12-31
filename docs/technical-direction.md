@@ -11,6 +11,8 @@ model, how Develop, Compare, Export and Library undo work with it,
 
 Process 18 adds [Fujifilm exposure-bias compensation](tech/fujifilm-exposure-bias.md)
 without changing settings schema 25 or earlier process rendering.
+Process 19 adds [two-matrix camera colour](tech/process-versions.md)
+for raw files, so colours stay right under warm light.
 See [Look stability](tech/process-versions.md#look-stability-199) for the
 policy on changing how photos look and the report to run for a process bump.
 
