@@ -124,3 +124,53 @@ fn grey_referenced_slides_hold_greys_and_never_fold() {
         println!("{name}: greys exact, no fold at 1x, 2x, 4x");
     }
 }
+
+/// The switch on every colour slide: off always turns grey-referenced
+/// couplers off; on turns them on with gammas that follow the film's dyes
+/// when its presets give none (here no presets).
+#[test]
+fn grey_referenced_switch_follows_the_dyes() {
+    let Some(pack) = pack() else { return };
+    for (name, look) in slides(&pack) {
+        let mut off = look.clone();
+        off.couplers.grey_referenced = true;
+        off.develop_grey_referenced(false).unwrap();
+        assert!(!off.couplers.grey_referenced, "{name}");
+        let mut on = look.clone();
+        on.develop_grey_referenced(true).unwrap();
+        if !film_model::couplers::crosstalk_applies(&look.film) {
+            assert_eq!(on.couplers, look.couplers, "{name}");
+            continue;
+        }
+        assert!(on.couplers.grey_referenced, "{name}");
+        let side = film_model::couplers::side_absorption(&look.film).unwrap();
+        let k = Couplers::GREY_REFERENCED_LEVEL * side / Couplers::REFERENCE_SIDE_ABSORPTION;
+        for (got, class) in on.couplers.gammas().iter().zip(Couplers::POSITIVE_GAMMAS) {
+            assert!((got - k * class).abs() < 1e-12, "{name}");
+        }
+        // Presets that turn them on keep their own gammas.
+        let mut preset = look.clone();
+        preset.couplers.grey_referenced = true;
+        preset.develop_grey_referenced(true).unwrap();
+        assert_eq!(preset.couplers, {
+            let mut c = look.couplers.clone();
+            c.grey_referenced = true;
+            c
+        });
+        println!(
+            "{name}: {} side absorption {side:.6}, level x {:.4}",
+            look.film.info.stock, k
+        );
+        // An independent Python implementation on the template dyes. Other
+        // packs' profiles differ a little.
+        let python = [
+            ("fujifilm_provia_100f", 0.147_391),
+            ("fujifilm_velvia_50", 0.132_710),
+            ("fujifilm_velvia_100", 0.063_190),
+            ("kodak_kodachrome_64", 0.101_000),
+        ];
+        if let Some((_, want)) = python.iter().find(|(s, _)| *s == look.film.info.stock) {
+            assert!((side - want).abs() < 0.003, "{name}: {side} against {want}");
+        }
+    }
+}

@@ -246,6 +246,26 @@ impl Look {
         }
     }
 
+    /// Grey-referenced couplers on or off ([`Couplers::grey_referenced`]).
+    /// Off always turns them off, even where the stock's presets turn them
+    /// on. On, for a colour slide whose layers record the colours their
+    /// dyes absorb ([`crate::couplers::crosstalk_applies`]), turns them on:
+    /// with the presets' gammas when the presets turn them on for this
+    /// stock (they are then grey-referenced strengths), otherwise with
+    /// [`crate::couplers::grey_referenced_gammas`] from the film's own dyes.
+    /// For other films on keeps what the presets say. Crosstalk development
+    /// does nothing while grey-referenced couplers are on.
+    pub fn develop_grey_referenced(&mut self, on: bool) -> Result<()> {
+        let c = &mut self.couplers;
+        if !on {
+            c.grey_referenced = false;
+        } else if crate::couplers::crosstalk_applies(&self.film) && !c.grey_referenced {
+            c.set_gammas(crate::couplers::grey_referenced_gammas(&self.film)?);
+            c.grey_referenced = true;
+        }
+        Ok(())
+    }
+
     /// `debug.deactivate_spatial_effects`: no diffusion, halation, scatter, coupler
     /// spread, grain blurs or scanner sharpening.
     pub fn without_spatial_effects(mut self) -> Look {
