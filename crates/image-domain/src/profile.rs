@@ -43,6 +43,7 @@
 
 use std::fmt;
 
+use crate::tone::{LUMINANCE, TONE_INPUT_MAX};
 use crate::white_balance::{Chromaticity, TemperatureTint};
 
 /// A row-major 3×3 matrix.
@@ -1119,6 +1120,53 @@ impl ProfileStage {
         apply_f32(&PROPHOTO_TO_WORKING, mapped).map(|value| value.clamp(0.0, 1.0))
     }
 
+    /// Process 19's [`Self::tone`], which keeps the range and the hue of
+    /// colours the curve's domain does not cover instead of clipping each
+    /// channel. Inside ProPhoto's `0..=1` it is Adobe's `RGBTone` as
+    /// before, except that the result is not clipped back into working RGB
+    /// (the display encoding compresses the gamut softly). Above 1 the
+    /// curve continues with its end slope. A pixel with a negative ProPhoto
+    /// channel and positive luminance is toned as
+    /// [`crate::ToneCurve::BASE_V19`] tones one: its neighbour towards grey
+    /// at the same luminance with the smallest channel at 0 goes through
+    /// `RGBTone`, and the pixel follows that affine map, so the sign is
+    /// kept. Without a curve the pixel is returned unchanged.
+    pub fn tone_signed(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let Some(samples) = self.profile.0.tone_samples.as_deref() else {
+            return rgb;
+        };
+        let signed = rgb.map(|value| value.clamp(-TONE_INPUT_MAX, TONE_INPUT_MAX));
+        let x = apply_f32(&WORKING_TO_PROPHOTO, signed);
+        let low = x[0].min(x[1]).min(x[2]);
+        if low < 0.0 {
+            let luminance =
+                signed[0] * LUMINANCE[0] + signed[1] * LUMINANCE[1] + signed[2] * LUMINANCE[2];
+            if luminance > 0.0 {
+                let scale = luminance / (luminance - low);
+                let inside = x.map(|value| luminance + (value - luminance) * scale);
+                let high = inside[0].max(inside[1]).max(inside[2]);
+                let tone_zero = samples[0];
+                let slope = (curve_sample_extended(samples, high) - tone_zero) / high;
+                return apply_f32(
+                    &PROPHOTO_TO_WORKING,
+                    x.map(|value| tone_zero + value * slope),
+                );
+            }
+        }
+        let x = x.map(|value| value.max(0.0));
+        let high = x[0].max(x[1]).max(x[2]);
+        let low = x[0].min(x[1]).min(x[2]);
+        let tone_high = curve_sample_extended(samples, high);
+        let tone_low = curve_sample_extended(samples, low);
+        let mapped = if high > low {
+            let slope = (tone_high - tone_low) / (high - low);
+            x.map(|value| tone_low + (value - low) * slope)
+        } else {
+            [tone_high; 3]
+        };
+        apply_f32(&PROPHOTO_TO_WORKING, mapped)
+    }
+
     /// The constants `profile.wgsl` evaluates, as eight `vec4<f32>`:
     /// `[1, weight, gain, tone curve on]`, the input matrix's rows (xyz),
     /// the HueSatMap's `[hue, saturation, value divisions, sRGB]` (hue 0
@@ -1167,6 +1215,17 @@ fn curve_sample(samples: &[f32], value: f32) -> f32 {
     let index = (position.floor() as usize).min(samples.len() - 2);
     let fraction = position - index as f32;
     samples[index] + (samples[index + 1] - samples[index]) * fraction
+}
+
+/// [`curve_sample`], continued above 1 with the slope of the last sample
+/// interval.
+fn curve_sample_extended(samples: &[f32], value: f32) -> f32 {
+    if value > 1.0 {
+        let last = samples.len() - 1;
+        let slope = (samples[last] - samples[last - 1]) * last as f32;
+        return samples[last] + (value - 1.0) * slope;
+    }
+    curve_sample(samples, value)
 }
 
 /// Steps 3 to 9 of the spec's table application, blending `first` and
@@ -1653,5 +1712,53 @@ mod tests {
         ])
         .expect("dual");
         assert_eq!(unknown, dual);
+    }
+
+    #[test]
+    fn the_signed_profile_curve_keeps_range_and_hue() {
+        let mut parts = neutral_parts();
+        parts.tone_curve = Some(vec![[0.0, 0.0], [0.5, 0.75], [1.0, 1.0]]);
+        let stage = ProfileStage::bind(leak(parts), widen(&IDENTITY), [1.0; 3]).expect("binds");
+        let to_prophoto = |rgb| apply_f32(&WORKING_TO_PROPHOTO, rgb);
+        // Inside ProPhoto and the working gamut it is RGBTone, as before.
+        for rgb in [
+            [0.18; 3],
+            [0.4, 0.2, 0.1],
+            [0.05, 0.3, 0.5],
+            [0.7, 0.6, 0.65],
+        ] {
+            let (old, new) = (stage.tone(rgb), stage.tone_signed(rgb));
+            for (a, b) in old.iter().zip(new) {
+                assert!((a - b).abs() < 1e-6, "{rgb:?}: {old:?} vs {new:?}");
+            }
+        }
+        // Above the curve's domain brightness keeps rising and the ProPhoto
+        // channels keep their order, instead of all clipping to 1.
+        let bright = [1.6, 0.9, 0.5];
+        let (one, two) = (
+            stage.tone_signed(bright),
+            stage.tone_signed(bright.map(|v| v * 2.0)),
+        );
+        let luminance = |rgb: [f32; 3]| rgb.iter().zip(LUMINANCE).map(|(v, w)| v * w).sum::<f32>();
+        assert!(luminance(two) > luminance(one), "{one:?} {two:?}");
+        let (p_one, p_two) = (to_prophoto(one), to_prophoto(two));
+        assert!(p_one[0] > p_one[1] && p_one[1] > p_one[2], "{p_one:?}");
+        assert!(
+            p_two[0] > 1.0 && p_two[0] > p_two[1] && p_two[1] > p_two[2],
+            "{p_two:?}"
+        );
+        // Beyond ProPhoto the negative channel keeps its sign, and the map
+        // meets RGBTone where the smallest channel reaches 0.
+        let prophoto_to = |p| apply_f32(&PROPHOTO_TO_WORKING, p);
+        let beyond = prophoto_to([0.5, 0.3, -0.05]);
+        assert!(to_prophoto(stage.tone_signed(beyond))[2] < 0.0);
+        let edge = prophoto_to([0.5, 0.3, 0.0]);
+        let (below, at) = (
+            stage.tone_signed(prophoto_to([0.5, 0.3, -1e-4])),
+            stage.tone_signed(edge),
+        );
+        for (a, b) in below.iter().zip(at) {
+            assert!((a - b).abs() < 1e-3, "{below:?} vs {at:?}");
+        }
     }
 }

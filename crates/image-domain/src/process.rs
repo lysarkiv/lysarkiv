@@ -156,7 +156,9 @@ pub enum ProcessVersion {
     /// third calibration weighted in as the DNG SDK does); the film input,
     /// the tone controls, Calibration, the Colour Mixer and Black & White carry colours outside
     /// the working gamut instead of cutting their negative channels to 0;
-    /// and a photo without film is brought into the output space by a soft
+    /// a camera profile's own tone curve keeps colours above its range and
+    /// outside ProPhoto instead of clipping them
+    /// ([`crate::ProfileStage::tone_signed`]); and a photo without film is brought into the output space by a soft
     /// gamut compression instead of a per-channel clip.
     V19,
 }

@@ -87,8 +87,18 @@ strong colours. Under process 19:
 - The base curve tones a pixel with a negative channel by its in-gamut
   neighbour at the same luminance and applies the same slope to all three
   channels, so the colour difference survives.
-- Without a film look and without a camera profile's own tone curve, the
-  display encode rolls chroma softly into the output gamut (sRGB or
+- A camera profile's own tone curve (a DCP's or a DNG's
+  `ProfileToneCurve`) keeps the range and the hue too
+  (`ProfileStage::tone_signed`, `profile_tone_signed` in `profile.wgsl`).
+  Inside ProPhoto's 0 to 1 it is Adobe's `RGBTone` as before (the curve on
+  the largest and smallest ProPhoto channel, the middle one mapped in
+  between), so profiles still match Adobe there. Only colours outside that
+  range are handled differently: above 1 the curve continues with its end
+  slope instead of clipping, and a pixel with a negative ProPhoto channel
+  is toned by its neighbour towards grey at the same luminance whose
+  smallest channel is 0, as the base curve does, so the sign survives. The
+  result is not clipped back into working RGB.
+- Without a film look, the display encode rolls chroma softly into the output gamut (sRGB or
   Display P3) in OkLab at the same lightness and hue
   (`image_domain::compress_display_gamut`, `compress_gamut` in
   `display.wgsl`). Colours below 0.95 of the gamut edge's chroma are
@@ -97,8 +107,8 @@ strong colours. Under process 19:
 - A film look reads the signed colour instead of colour clipped to
   non-negative (`before_film_at`, film mode 1 in `tiled.wgsl`).
 
-A camera profile's own tone curve still clips each channel, under every
-process.
+Up to process 18 a camera profile's own tone curve still clips each
+channel.
 
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and

@@ -2300,6 +2300,48 @@ fn signed_colour_matches_the_cpu_reference_beyond_the_gamut() {
             }
         }
     }
+    // A camera profile's own tone curve, signed too: beyond its domain
+    // above 1 and beyond ProPhoto (a strong Saturation boost).
+    let profile = synthetic_stage(1.0, true, 2);
+    for saturation in [0.0, 100.0] {
+        for exposure_scale in [0.3, 1.0, 4.0] {
+            let view = ComposeView {
+                width: 48,
+                height: 12,
+                screen_to_stored: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].into(),
+                exposure_scale,
+                tone_curve: Some(ToneCurve::BASE_V19),
+                tone: ToneAdjustments {
+                    saturation,
+                    ..ToneAdjustments::IDENTITY
+                },
+                clip: None,
+                lut: None,
+                curves: None,
+                grading: None,
+                vignettes: Vignettes::OFF,
+                profile: Some(profile),
+            };
+            let frame = compositor.compose_readable(&view, &draws).expect("compose");
+            let expected = compose_reference(&view, &reference);
+            assert_close(
+                &compositor.read_rgba8(&frame).expect("readback"),
+                &expected,
+                &format!("profile curve, saturation {saturation} x{exposure_scale}"),
+            );
+            assert_ne!(
+                expected,
+                compose_reference(
+                    &ComposeView {
+                        tone_curve: Some(ToneCurve::BASE_V4),
+                        ..view
+                    },
+                    &reference
+                ),
+                "the signed profile curve changes the frame"
+            );
+        }
+    }
 }
 
 #[test]
