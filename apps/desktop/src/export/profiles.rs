@@ -30,13 +30,16 @@
 //! `"low"`, `"standard"`, `"high"` or `"custom"`, which adds `amount`
 //! (0–150 %), `radius` (0.3–2.0 output pixels) and `threshold` (0–20
 //! levels); a profile without it does not sharpen, and one with another
-//! key, level or value in it cannot be read. Keys this version does not
+//! key, level or value in it cannot be read. `colour_space` is `"srgb"`
+//! (also when it is missing) or `"display-p3"`; it is written only for
+//! Display P3, so an sRGB profile reads the same in an older build. Keys this version does not
 //! know are kept when the file is written again, as are entries it cannot
 //! read. A file from a newer version, or one that cannot be
 //! read, is used as far as it can be but never rewritten.
 
 use std::path::{Path, PathBuf};
 
+use render_core::OutputSpace;
 use render_core::export::{
     ExportSize, FilenameTemplate, KeywordExport, MetadataMode, OutputSharpening, OverwritePolicy,
     SharpenFor, SharpenLevel, SharpenParams,
@@ -344,6 +347,12 @@ fn read_entry(entry: &Value) -> Result<Profile, String> {
     if let Some(sharpen) = object.get("sharpen") {
         settings.sharpening = read_sharpening(sharpen).ok_or_else(|| bad("sharpening"))?;
     }
+    if let Some(space) = object.get("colour_space") {
+        settings.colour_space = space
+            .as_str()
+            .and_then(OutputSpace::parse)
+            .ok_or_else(|| bad("colour space"))?;
+    }
     Ok(Profile {
         name,
         settings,
@@ -376,6 +385,10 @@ fn write_entry(profile: &Profile) -> Map<String, Value> {
     entry.remove("strip_gps");
     entry.insert("keywords".to_owned(), json!(settings.keywords.as_str()));
     entry.insert("sharpen".to_owned(), write_sharpening(settings.sharpening));
+    match settings.colour_space {
+        OutputSpace::Srgb => entry.remove("colour_space"),
+        space => entry.insert("colour_space".to_owned(), json!(space.as_str())),
+    };
     entry
 }
 
@@ -491,6 +504,7 @@ mod tests {
             policy: OverwritePolicy::Skip,
             metadata: MetadataMode::None,
             keywords: KeywordExport::LeavesOnly,
+            colour_space: OutputSpace::DisplayP3,
             ..ExportSettings::default()
         };
         assert_eq!(profiles.add("Print", print.clone()), Ok(1));
@@ -507,6 +521,8 @@ mod tests {
             written["profiles"][1]["sharpen"],
             json!({"for": "off", "level": "standard"})
         );
+        assert_eq!(written["profiles"][0].get("colour_space"), None);
+        assert_eq!(written["profiles"][1]["colour_space"], json!("display-p3"));
         let read = Profiles::parse(&text);
         assert_eq!(read.names(), ["Web & sharing", "Print"]);
         assert_eq!(read.list()[0].settings, web());
@@ -516,6 +532,22 @@ mod tests {
         assert_eq!(read.to_text(), text);
         assert_eq!(read.find("print"), Some(1));
         assert_eq!(read.find("Nope"), None);
+    }
+
+    #[test]
+    fn an_unknown_colour_space_makes_the_profile_unreadable() {
+        let profiles = Profiles::parse(
+            r#"{"version":1,"profiles":[
+            {"name":"Wide","colour_space":"rec2020"},
+            {"name":"P3","colour_space":"display-p3"}
+        ]}"#,
+        );
+        assert_eq!(profiles.names(), ["P3"]);
+        assert_eq!(
+            profiles.list()[0].settings.colour_space,
+            OutputSpace::DisplayP3
+        );
+        assert_eq!(profiles.warnings().len(), 1);
     }
 
     #[test]

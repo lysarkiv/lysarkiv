@@ -37,13 +37,13 @@ pub mod profiles;
 
 use catalog_sqlite::{Availability, ColorLabel, Culling, Flag};
 use library_index::ScanGate;
-use render_core::RenderStep;
 use render_core::export::{
     BatchSummary, DEFAULT_QUALITY, DecodedSource, ExportBatch, ExportCulling, ExportJob,
     ExportOptions, ExportOutcome, ExportProgress, ExportSize, FilenameTemplate, KeywordExport,
     MetadataMode, NamingFacts, ORIGINAL_TOKEN, OutputSharpening, OverwritePolicy, SharpenFor,
     SharpenLevel, SharpenParams, run_batch_with_steps,
 };
+use render_core::{OutputSpace, RenderStep};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use profiles::{Profile, Profiles};
@@ -75,6 +75,8 @@ pub struct ExportSettings {
     pub keywords: KeywordExport,
     /// Output sharpening (#300): off, or for screen at a level.
     pub sharpening: OutputSharpening,
+    /// The files' colour space: sRGB, or Display P3.
+    pub colour_space: OutputSpace,
 }
 
 impl Default for ExportSettings {
@@ -88,6 +90,7 @@ impl Default for ExportSettings {
             metadata: MetadataMode::All,
             keywords: KeywordExport::WithHierarchy,
             sharpening: OutputSharpening::OFF,
+            colour_space: OutputSpace::Srgb,
         }
     }
 }
@@ -161,6 +164,11 @@ impl ExportSettings {
                         settings.sharpening.target = target;
                     }
                 }
+                "colour_space" => {
+                    if let Some(space) = OutputSpace::parse(value) {
+                        settings.colour_space = space;
+                    }
+                }
                 "sharpen_level" => level = Some(value.trim().to_owned()),
                 "sharpen_amount" => custom[0] = value.trim().parse::<f64>().ok(),
                 "sharpen_radius" => custom[1] = value.trim().parse::<f64>().ok(),
@@ -181,14 +189,20 @@ impl ExportSettings {
         settings
     }
 
-    /// The profile summary (#300): size, quality and output sharpening,
-    /// e.g. "2000 px, JPEG 90, Sharpen for Screen (Standard)".
+    /// The profile summary (#300): size, quality, output sharpening and,
+    /// when not sRGB, the colour space, e.g. "2000 px, JPEG 90, Sharpen
+    /// for Screen (Standard)" or "Original size, JPEG 90, No output
+    /// sharpening, Display P3".
     pub fn summary(&self) -> String {
         let size = match self.size {
             ExportSize::Original => "Original size".to_owned(),
             ExportSize::LongEdge(edge) => format!("{edge} px"),
         };
-        format!("{size}, JPEG {}, {}", self.quality, self.sharpening)
+        let summary = format!("{size}, JPEG {}, {}", self.quality, self.sharpening);
+        match self.colour_space {
+            OutputSpace::Srgb => summary,
+            space => format!("{summary}, {}", space.label()),
+        }
     }
 
     pub fn to_text(&self) -> String {
@@ -210,6 +224,7 @@ impl ExportSettings {
         let _ = writeln!(text, "overwrite={}", self.policy.as_str());
         let _ = writeln!(text, "metadata={}", self.metadata.as_str());
         let _ = writeln!(text, "keywords={}", self.keywords.as_str());
+        let _ = writeln!(text, "colour_space={}", self.colour_space.as_str());
         let sharpening = self.sharpening;
         let _ = writeln!(text, "sharpen={}", sharpening.target.as_str());
         let _ = writeln!(text, "sharpen_level={}", sharpening.level.as_str());
@@ -320,6 +335,22 @@ pub fn keyword_choice(mode: i32) -> KeywordExport {
         KeywordExport::LeavesOnly
     } else {
         KeywordExport::WithHierarchy
+    }
+}
+
+/// The dialog's Colour Space choice for `space`: 0 sRGB, 1 Display P3.
+pub fn colour_space_index(space: OutputSpace) -> i32 {
+    match space {
+        OutputSpace::Srgb => 0,
+        OutputSpace::DisplayP3 => 1,
+    }
+}
+
+pub fn colour_space_choice(index: i32) -> OutputSpace {
+    if index == 1 {
+        OutputSpace::DisplayP3
+    } else {
+        OutputSpace::Srgb
     }
 }
 
@@ -648,6 +679,7 @@ impl ExportController {
         });
         state.set_metadata_index(metadata_index(settings.metadata));
         state.set_keywords_mode(keywords_mode(settings.keywords));
+        state.set_colour_space_index(colour_space_index(settings.colour_space));
         let sharpening = settings.sharpening;
         state.set_sharpen_mode(i32::from(sharpening.target == SharpenFor::Screen));
         state.set_sharpen_level(sharpen_level_index(sharpening.level));
@@ -705,6 +737,7 @@ impl ExportController {
             metadata: metadata_choice(state.get_metadata_index()),
             keywords: keyword_choice(state.get_keywords_mode()),
             sharpening: dialog_sharpening(&state)?,
+            colour_space: colour_space_choice(state.get_colour_space_index()),
         })
     }
 
@@ -972,6 +1005,7 @@ impl ExportController {
                 metadata: settings.metadata,
                 keywords: settings.keywords,
                 sharpening: settings.sharpening,
+                colour_space: settings.colour_space,
             },
             folder: folder.clone(),
             template: FilenameTemplate::new(&settings.template).unwrap_or_default(),
@@ -1726,6 +1760,7 @@ mod tests {
             sharpening: OutputSharpening::screen(SharpenLevel::Custom(
                 SharpenParams::new(80, 8, 3).expect("custom"),
             )),
+            colour_space: OutputSpace::DisplayP3,
         };
         let text = settings.to_text();
         for line in [
@@ -1734,6 +1769,7 @@ mod tests {
             "sharpen_amount=80\n",
             "sharpen_radius=0.8\n",
             "sharpen_threshold=3\n",
+            "colour_space=display-p3\n",
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }

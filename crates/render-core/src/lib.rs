@@ -52,7 +52,7 @@ pub mod writes;
 
 pub use develop_settings::DevelopSettings;
 pub use geometry::{displayed_coordinate, fit_dimensions};
-pub use image_domain::EditParameters;
+pub use image_domain::{EditParameters, OutputSpace};
 pub use render::{
     RenderControl, RenderError, RenderRequest, RenderStep, Rendered, STRIP_ROWS, SourceScale,
     Timings, develop_source, profile_stage, render, render_scaled_with, render_source, render_with,

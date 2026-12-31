@@ -16,10 +16,12 @@ use raw_loader::read_jpeg_metadata;
 use render_core::export::{
     DecodedSource, ExportBatch, ExportCulling, ExportJob, ExportOptions, ExportOutcome, ExportSize,
     FilenameTemplate, MetadataMode, NamingFacts, OutputSharpening, OverwritePolicy, Placed,
-    SharpenLevel, TEMP_PREFIX, encode_jpeg, export_jpeg, run_batch, run_batch_with_steps,
-    sharpen_rgb8, srgb_icc_profile,
+    SharpenLevel, TEMP_PREFIX, display_p3_icc_profile, encode_jpeg, export_jpeg, run_batch,
+    run_batch_with_steps, sharpen_rgb8, srgb_icc_profile,
 };
-use render_core::{EditParameters, RenderControl, RenderRequest, RenderStep, Rendered, render};
+use render_core::{
+    EditParameters, OutputSpace, RenderControl, RenderRequest, RenderStep, Rendered, render,
+};
 
 const PEF: &str = "pentax-k10d-iso100.pef";
 const EDGE: u32 = 160;
@@ -380,6 +382,52 @@ fn a_jpeg_has_exact_dimensions_the_srgb_profile_and_basic_exif() {
     let bare = decode(&bare);
     assert!(bare.exif.is_none());
     assert_eq!(bare.icc.as_deref(), Some(srgb_icc_profile()));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// The EXIF `ColorSpace` value: the tag (0xa001, SHORT, count 1) in the
+/// little-endian Exif IFD.
+fn exif_colour_space(exif: &[u8]) -> Option<u16> {
+    const ENTRY: [u8; 8] = [0x01, 0xa0, 3, 0, 1, 0, 0, 0];
+    exif.windows(10)
+        .find(|window| window[..8] == ENTRY)
+        .map(|window| u16::from_le_bytes([window[8], window[9]]))
+}
+
+#[test]
+fn a_display_p3_export_embeds_the_p3_profile_and_keeps_wider_colours() {
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("display-p3");
+    let mut settings = DevelopSettings::default();
+    settings.adjustments.color.saturation = 100.0;
+    settings.adjustments.color.vibrance = 100.0;
+    let saturated = settings.to_edit_parameters().expect("valid settings");
+    let export = |colour_space, name: &str| {
+        let options = ExportOptions {
+            colour_space,
+            ..options(ExportSize::LongEdge(EDGE))
+        };
+        decode(&export_ok(&source, saturated, &options, &folder.join(name)))
+    };
+    let srgb = export(OutputSpace::Srgb, "srgb.jpg");
+    let p3 = export(OutputSpace::DisplayP3, "p3.jpg");
+    assert_eq!(srgb.icc.as_deref(), Some(srgb_icc_profile()));
+    assert_eq!(p3.icc.as_deref(), Some(display_p3_icc_profile()));
+    assert_eq!(exif_colour_space(srgb.exif.as_deref().unwrap()), Some(1));
+    assert_eq!(
+        exif_colour_space(p3.exif.as_deref().unwrap()),
+        Some(0xffff),
+        "uncalibrated: the ICC profile tells the space"
+    );
+    assert_eq!((p3.width, p3.height), (srgb.width, srgb.height));
+    // Colours outside sRGB clip a channel to 0 there; P3 holds more of them.
+    let clipped = |rgb: &[u8]| rgb.chunks_exact(3).filter(|p| p.contains(&0)).count();
+    assert!(
+        clipped(&p3.rgb) < clipped(&srgb.rgb),
+        "P3 {} vs sRGB {}",
+        clipped(&p3.rgb),
+        clipped(&srgb.rgb)
+    );
     std::fs::remove_dir_all(folder).ok();
 }
 

@@ -44,6 +44,8 @@ pub(in crate::control) fn add(inspected: &mut Value, app: &AppWindow) {
         "metadata": crate::export::metadata_choice(export.get_metadata_index()).as_str(),
         // The Keywords choice (#228): `hierarchy` or `leaves`.
         "keywords": crate::export::keyword_choice(export.get_keywords_mode()).as_str(),
+        // The files' colour space: `srgb` or `display-p3`.
+        "colour_space": crate::export::colour_space_choice(export.get_colour_space_index()).as_str(),
         // Photos left out, e.g. offline originals (#227 step 3).
         "note": export.get_note().as_str(),
         "running": export.get_running(),

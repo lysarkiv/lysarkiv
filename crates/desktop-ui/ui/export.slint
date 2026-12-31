@@ -1,7 +1,7 @@
 // File > Export… (#62): a small dialog for the export profile (#298), the
 // destination, size, quality, file-name template (#298), overwrite policy,
-// embedded metadata (#191), how keywords are written (#228) and output
-// sharpening (#300), and a strip
+// embedded metadata (#191), how keywords are written (#228), output
+// sharpening (#300) and the colour space, and a strip
 // that shows a running export's progress with Cancel. Rust (src/export.rs) owns the settings, the photo
 // list and the background batch; this file only draws them.
 import { Button, ButtonKind, DialogKeys } from "button.slint";
@@ -51,6 +51,8 @@ export global ExportState {
     // lr:hierarchicalSubject paths, per each keyword's export flags),
     // 1 = leaves only (just the assigned keywords).
     in-out property <int> keywords-mode: 0;
+    // The files' colour space: 0 = sRGB, 1 = Display P3.
+    in-out property <int> colour-space-index: 0;
     // Output sharpening (#300): 0 = off, 1 = for screen; the level, 0 =
     // Low, 1 = Standard, 2 = High, 3 = Custom; and Custom's Amount (%),
     // Radius (output px) and Threshold (levels), which show the chosen
@@ -401,7 +403,7 @@ export component ExportDialog inherits Rectangle {
                         width: DialogMetrics.export-quality-width;
                     }
                     Text {
-                        text: "sRGB, 8-bit";
+                        text: (ExportState.colour-space-index == 1 ? "Display P3" : "sRGB") + ", 8-bit";
                         color: Palette.muted;
                         font-size: Metrics.font-body;
                         vertical-alignment: center;
@@ -500,6 +502,25 @@ export component ExportDialog inherits Rectangle {
                             : "Only the keywords assigned to each photo";
                         accessible-id: "export.keywords";
                         current-index <=> ExportState.keywords-mode;
+                        index-selected(index) => { ExportState.edited(); }
+                        horizontal-stretch: 1;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    FieldLabel { text: "COLOUR SPACE"; }
+                    Dropdown {
+                        focusable: true;
+                        compact: false;
+                        id-prefix: "export.colour_space";
+                        labels: ["sRGB", "Display P3"];
+                        accessible-label: "Colour Space";
+                        accessible-description: ExportState.colour-space-index == 0
+                            ? "sRGB, for any screen or web page"
+                            : "Display P3, which keeps the colours outside sRGB that wide-gamut screens show";
+                        accessible-id: "export.colour_space";
+                        current-index <=> ExportState.colour-space-index;
                         index-selected(index) => { ExportState.edited(); }
                         horizontal-stretch: 1;
                     }

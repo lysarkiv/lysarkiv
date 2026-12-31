@@ -1,6 +1,6 @@
 use image_domain::{
-    CurveTable, Dimensions, EditParameters, GrainPlan, PreparedGrading, PreparedLut, PreparedTone,
-    ProcessVersion, ProfileStage, ToneCurve, Vignettes, WorkingLinearRgb,
+    CurveTable, Dimensions, EditParameters, GrainPlan, OutputSpace, PreparedGrading, PreparedLut,
+    PreparedTone, ProcessVersion, ProfileStage, ToneCurve, Vignettes, WorkingLinearRgb,
 };
 
 pub fn linear_to_srgb(value: f32) -> f32 {
@@ -45,6 +45,30 @@ pub fn display_rgb(
     grading: Option<&PreparedGrading>,
     profile: Option<&ProfileStage>,
 ) -> [f32; 3] {
+    display_rgb_in(
+        OutputSpace::Srgb,
+        adjusted,
+        tone_curve,
+        lut,
+        curves,
+        grading,
+        profile,
+    )
+}
+
+/// [`display_rgb`] encoded for `output`: Display P3 converts the curved
+/// linear Rec. 709 to P3's primaries before the encoding's clip, so colours
+/// outside sRGB but inside P3 are kept. The LUT (display input), the Tone
+/// Curve and Colour Grading then work on the P3-encoded values.
+pub fn display_rgb_in(
+    output: OutputSpace,
+    adjusted: [f32; 3],
+    tone_curve: Option<ToneCurve>,
+    lut: Option<&PreparedLut>,
+    curves: Option<&CurveTable>,
+    grading: Option<&PreparedGrading>,
+    profile: Option<&ProfileStage>,
+) -> [f32; 3] {
     let (adjusted, curved) = match profile {
         Some(profile) => {
             let looked = profile.look(adjusted);
@@ -60,7 +84,10 @@ pub fn display_rgb(
             tone_curve.map_or(adjusted, |curve| curve.apply(adjusted)),
         ),
     };
-    let display = curved.map(linear_to_srgb);
+    let display = match output {
+        OutputSpace::Srgb => curved.map(linear_to_srgb),
+        OutputSpace::DisplayP3 => output.from_rec709(curved).map(linear_to_srgb),
+    };
     let shown = match lut {
         Some(lut) => lut.apply(display, adjusted),
         None => display,
@@ -101,8 +128,35 @@ pub fn final_pass_rgb8(
     grading: Option<&PreparedGrading>,
     profile: Option<&ProfileStage>,
 ) -> [u8; 3] {
+    final_pass_rgb8_in(
+        OutputSpace::Srgb,
+        linear,
+        exposure_scale,
+        tone,
+        tone_curve,
+        lut,
+        curves,
+        grading,
+        profile,
+    )
+}
+
+/// [`final_pass_rgb8`] encoded for `output` ([`display_rgb_in`]).
+#[allow(clippy::too_many_arguments)]
+pub fn final_pass_rgb8_in(
+    output: OutputSpace,
+    linear: [f32; 3],
+    exposure_scale: f32,
+    tone: &PreparedTone,
+    tone_curve: Option<ToneCurve>,
+    lut: Option<&PreparedLut>,
+    curves: Option<&CurveTable>,
+    grading: Option<&PreparedGrading>,
+    profile: Option<&ProfileStage>,
+) -> [u8; 3] {
     let linear = profile.map_or(linear, |profile| profile.scene(linear));
-    display_rgb8(
+    display_rgb_in(
+        output,
         tone.apply(linear.map(|channel| channel * exposure_scale)),
         tone_curve,
         lut,
@@ -110,6 +164,7 @@ pub fn final_pass_rgb8(
         grading,
         profile,
     )
+    .map(quantize)
 }
 
 /// Where a pixel is, for the vignettes (#189): its developed-frame
@@ -149,6 +204,38 @@ pub fn final_pass_at_rgb8(
     profile: Option<&ProfileStage>,
     grain: Option<&GrainPlan>,
 ) -> [u8; 3] {
+    final_pass_at_rgb8_in(
+        OutputSpace::Srgb,
+        linear,
+        exposure_scale,
+        tone,
+        tone_curve,
+        lut,
+        curves,
+        grading,
+        vignettes,
+        at,
+        profile,
+        grain,
+    )
+}
+
+/// [`final_pass_at_rgb8`] encoded for `output` ([`display_rgb_in`]).
+#[allow(clippy::too_many_arguments)]
+pub fn final_pass_at_rgb8_in(
+    output: OutputSpace,
+    linear: [f32; 3],
+    exposure_scale: f32,
+    tone: &PreparedTone,
+    tone_curve: Option<ToneCurve>,
+    lut: Option<&PreparedLut>,
+    curves: Option<&CurveTable>,
+    grading: Option<&PreparedGrading>,
+    vignettes: &Vignettes,
+    at: PixelAt,
+    profile: Option<&ProfileStage>,
+    grain: Option<&GrainPlan>,
+) -> [u8; 3] {
     let linear = match (vignettes.lens, at.stored) {
         (Some(lens), Some(stored)) => lens.apply(linear, stored),
         _ => linear,
@@ -171,20 +258,23 @@ pub fn final_pass_at_rgb8(
     let overlay = vignettes.overlay.zip(at.stored);
     let grain = grain.zip(at.stored);
     match (vignettes.post_crop, overlay, grain) {
-        (None, None, None) => display_rgb8(
+        (None, None, None) => display_rgb_in(
+            output,
             tone.apply(exposed),
             tone_curve,
             lut,
             curves,
             grading,
             profile,
-        ),
+        )
+        .map(quantize),
         (post_crop, overlay, grain) => {
             let adjusted = match post_crop {
                 Some(vignette) => tone.apply(vignette.apply_exposed(exposed, at.frame)),
                 None => tone.apply(exposed),
             };
-            let mut shown = display_rgb(adjusted, tone_curve, lut, curves, grading, profile);
+            let mut shown =
+                display_rgb_in(output, adjusted, tone_curve, lut, curves, grading, profile);
             if let Some(vignette) = post_crop {
                 shown = vignette.apply_display(shown, at.frame);
             }
@@ -382,6 +472,28 @@ mod tests {
             crossing > 0,
             "the profile moves some pixels across the range"
         );
+    }
+
+    /// A green outside sRGB (negative red in Rec. 709) clips red to 0 in
+    /// sRGB but keeps it in Display P3; a grey encodes the same in both.
+    #[test]
+    fn display_p3_keeps_a_green_that_srgb_clips() {
+        let green = [-0.012_47, 0.621_03, 0.060_69];
+        let encode = |output, rgb| display_rgb_in(output, rgb, None, None, None, None, None);
+        let srgb = encode(OutputSpace::Srgb, green);
+        let p3 = encode(OutputSpace::DisplayP3, green);
+        assert_eq!(srgb, display_rgb(green, None, None, None, None, None));
+        assert_eq!(srgb[0], 0.0);
+        let expected = [0.1, 0.6, 0.1].map(linear_to_srgb);
+        for (got, want) in p3.iter().zip(expected) {
+            assert!((got - want).abs() < 2e-3, "{p3:?} vs {expected:?}");
+        }
+        let grey = [0.18; 3];
+        let (a, b) = (
+            encode(OutputSpace::Srgb, grey).map(quantize),
+            encode(OutputSpace::DisplayP3, grey).map(quantize),
+        );
+        assert_eq!(a, b);
     }
 
     #[test]

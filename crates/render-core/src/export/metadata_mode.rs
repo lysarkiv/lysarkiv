@@ -1,4 +1,4 @@
-/// Which photo metadata to embed in an export. The sRGB profile is always kept.
+/// Which photo metadata to embed in an export. The colour profile is always kept.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum MetadataMode {
     #[default]

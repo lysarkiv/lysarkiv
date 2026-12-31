@@ -28,6 +28,7 @@ use film_model::data::profile::{Polarity, Profile};
 use film_model::data::table::SpectralTable;
 use film_model::look::Scanner;
 use film_model::{ColourSpace, EnlargerFilters, Look, Output, Plan, RenderOptions, StockData};
+use image_domain::OutputSpace;
 use sha2::{Digest, Sha256};
 use viewport_renderer::film::{
     FilmError, FilmGpuRequest, FilmRenderer, FilmRequest, install_film_renderer,
@@ -76,6 +77,8 @@ struct Pack {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PlanKey {
     look: u64,
+    /// The space the plan encodes its display values in.
+    output: OutputSpace,
     /// The full-size pitch a coarser render matches its grain to.
     preview_of: Option<u64>,
 }
@@ -196,8 +199,9 @@ impl FilmAdapter {
         Ok(pack)
     }
 
-    /// The look's film-model plan, without preview grain.
-    fn build(&self, look: &FilmLook) -> Result<Plan, String> {
+    /// The look's film-model plan, without preview grain, encoding its
+    /// display values in `output`.
+    fn build(&self, look: &FilmLook, output_space: OutputSpace) -> Result<Plan, String> {
         let (stock_path, stock) = self.profile(&look.stock, "film stock")?;
         let (output, data_path) = match &look.paper {
             Some(paper) => {
@@ -225,6 +229,9 @@ impl FilmAdapter {
         let slide = matches!(output, Output::Scan) && stock.info.polarity == Polarity::Positive;
         let mut model = Look::new(stock, output, &pack.data).map_err(|e| e.to_string())?;
         tune(&mut model, look);
+        if output_space == OutputSpace::DisplayP3 {
+            model.output_space = ColourSpace::DisplayP3;
+        }
         if slide && look.slide_view_gain {
             model.scanner.view_gain = Scanner::SLIDE_VIEW_GAIN;
         }
@@ -245,9 +252,21 @@ impl FilmAdapter {
         pitch_um: f64,
         full_pitch_um: f64,
     ) -> Result<Arc<Plan>, String> {
+        self.plan_in(key, OutputSpace::Srgb, pitch_um, full_pitch_um)
+    }
+
+    /// [`Self::plan`] encoding its display values in `output`.
+    pub(crate) fn plan_in(
+        &self,
+        key: u64,
+        output: OutputSpace,
+        pitch_um: f64,
+        full_pitch_um: f64,
+    ) -> Result<Arc<Plan>, String> {
         let preview_of = (pitch_um > full_pitch_um * 1.0001).then_some(full_pitch_um.to_bits());
         let plan_key = PlanKey {
             look: key,
+            output,
             preview_of,
         };
         let mut plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
@@ -259,13 +278,13 @@ impl FilmAdapter {
         }
         let base = match plans
             .iter()
-            .find(|(k, _)| k.look == key)
+            .find(|(k, _)| k.look == key && k.output == output)
             .map(|(_, plan)| plan.clone())
         {
             Some(plan) => plan,
             None => {
                 let look = film_look_for_key(key).ok_or("the film look is no longer known")?;
-                Arc::new(self.build(&look)?)
+                Arc::new(self.build(&look, output)?)
             }
         };
         let plan = match preview_of {
@@ -276,10 +295,15 @@ impl FilmAdapter {
             }
             None => base.clone(),
         };
-        if plan_key.preview_of.is_some() && !plans.iter().any(|(k, _)| k.look == key) {
+        if plan_key.preview_of.is_some()
+            && !plans
+                .iter()
+                .any(|(k, _)| k.look == key && k.output == output)
+        {
             plans.push((
                 PlanKey {
                     look: key,
+                    output,
                     preview_of: None,
                 },
                 base,
@@ -403,7 +427,12 @@ impl FilmRenderer for FilmAdapter {
 
     fn render_cpu(&self, request: &FilmRequest<'_>) -> Result<Vec<f32>, FilmError> {
         let plan = self
-            .plan(request.key, request.pitch_um, request.full_pitch_um)
+            .plan_in(
+                request.key,
+                request.output,
+                request.pitch_um,
+                request.full_pitch_um,
+            )
             .map_err(FilmError::Failed)?;
         plan.render_window(
             request.input,
@@ -424,6 +453,7 @@ impl FilmRenderer for FilmAdapter {
             gpu,
             None,
             request.key,
+            request.output,
             request.pitch_um,
             request.full_pitch_um,
             |film| {
@@ -453,6 +483,7 @@ impl FilmRenderer for FilmAdapter {
             Some((device, queue)),
             Some(request.device_id),
             request.key,
+            OutputSpace::Srgb,
             request.pitch_um,
             request.full_pitch_um,
             |film| {
@@ -488,6 +519,7 @@ impl FilmRenderer for FilmAdapter {
             Some((device, queue)),
             Some(request.device_id),
             request.key,
+            OutputSpace::Srgb,
             request.pitch_um,
             request.full_pitch_um,
             |film| {
@@ -506,23 +538,26 @@ impl FilmRenderer for FilmAdapter {
 
 impl FilmAdapter {
     /// Runs `render` on film-gpu on `gpu` (or the adapter's own device)
-    /// with the plan for `key` at `pitch_um`.
+    /// with the plan for `key` in `output` at `pitch_um`.
+    #[allow(clippy::too_many_arguments)]
     fn with_film<T>(
         &self,
         gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
         device_id: Option<u64>,
         key: u64,
+        output: OutputSpace,
         pitch_um: f64,
         full_pitch_um: f64,
         render: impl FnOnce(&mut FilmGpu) -> film_gpu::Result<T>,
     ) -> Result<T, FilmError> {
         let plan = self
-            .plan(key, pitch_um, full_pitch_um)
+            .plan_in(key, output, pitch_um, full_pitch_um)
             .map_err(FilmError::Failed)?;
         let slot = self.gpu_slot(gpu, device_id)?;
         let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
         let plan_key = PlanKey {
             look: key,
+            output,
             preview_of: (pitch_um > full_pitch_um * 1.0001).then_some(full_pitch_um.to_bits()),
         };
         let GpuSlot { film, plan: held } = &mut *slot;

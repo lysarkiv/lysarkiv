@@ -179,6 +179,7 @@ fn one_to_one_render_equals_the_viewport_cpu_reference() {
                     long_edge: None,
                     crop: Some(crop),
                     apply_orientation: false,
+                    output: render_core::OutputSpace::Srgb,
                 },
             );
             assert_eq!(rendered.dimensions, dimensions);
@@ -1479,6 +1480,7 @@ fn the_spatial_stage_follows_the_white_balanced_develop() {
             long_edge: None,
             crop: Some(crop),
             apply_orientation: false,
+            output: render_core::OutputSpace::Srgb,
         },
     );
     assert!(
@@ -1525,6 +1527,7 @@ fn tone_controls_reach_the_export_final_pass() {
                 long_edge: None,
                 crop: Some(crop),
                 apply_orientation: false,
+                output: render_core::OutputSpace::Srgb,
             },
         );
         assert!(
@@ -1541,6 +1544,7 @@ fn tone_controls_reach_the_export_final_pass() {
                 long_edge: Some(400),
                 crop: None,
                 apply_orientation: true,
+                output: render_core::OutputSpace::Srgb,
             },
         )
     };
@@ -1657,6 +1661,7 @@ fn sharpening_controls_reach_the_export_spatial_stage() {
         long_edge: None,
         crop: Some(crop),
         apply_orientation: false,
+        output: render_core::OutputSpace::Srgb,
     };
     let process = ProcessVersion::LATEST;
     let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
@@ -1745,6 +1750,7 @@ fn defringe_reaches_the_export_spatial_stage() {
         long_edge: None,
         crop: Some(crop),
         apply_orientation: false,
+        output: render_core::OutputSpace::Srgb,
     };
     let process = ProcessVersion::LATEST;
     let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
@@ -1833,6 +1839,7 @@ fn noise_reduction_reaches_the_export_spatial_stage() {
         long_edge: None,
         crop: Some(crop),
         apply_orientation: false,
+        output: render_core::OutputSpace::Srgb,
     };
     let process = ProcessVersion::V17;
     let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)
@@ -1926,6 +1933,7 @@ fn texture_and_clarity_reach_the_export_spatial_stage() {
         long_edge: None,
         crop: Some(crop),
         apply_orientation: false,
+        output: render_core::OutputSpace::Srgb,
     };
     let process = ProcessVersion::LATEST;
     let source = MosaicSource::for_process(RawDecoder.decode(&path).expect("decodes"), process)

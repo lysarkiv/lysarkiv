@@ -216,6 +216,7 @@ pub(super) fn export_dialog_validates_exports_in_the_background_and_remembers() 
         metadata: render_core::export::MetadataMode::All,
         keywords: render_core::export::KeywordExport::WithHierarchy,
         sharpening: render_core::export::OutputSharpening::OFF,
+        colour_space: render_core::OutputSpace::Srgb,
     };
     assert_eq!(export.borrow().settings(), &remembered);
     assert_eq!(

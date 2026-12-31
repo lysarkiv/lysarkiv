@@ -22,8 +22,8 @@ pub use histogram::{
     apply_spot_visualise, clipping_overlay_rgb8, histogram_reference, luminance_code,
 };
 pub use reference::{
-    PixelAt, display_rgb, display_rgb8, final_pass_at_rgb8, final_pass_rgb8, linear_stage,
-    linear_to_srgb, quantize, render_reference,
+    PixelAt, display_rgb, display_rgb_in, display_rgb8, final_pass_at_rgb8, final_pass_at_rgb8_in,
+    final_pass_rgb8, final_pass_rgb8_in, linear_stage, linear_to_srgb, quantize, render_reference,
 };
 pub use texture_pool::{TextureKey, TexturePool, TexturePoolStats};
 pub use tiled::{

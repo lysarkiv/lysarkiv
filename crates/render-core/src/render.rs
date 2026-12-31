@@ -16,14 +16,14 @@ use develop_pyramid::{
 use develop_settings::{DevelopSettings, SettingsError};
 use image_domain::{
     ClarityBase, ClarityLevel, ClaritySampling, DefringeRow, Dimensions, DomainError,
-    EditParameters, Geometry, NoiseRow, OUTSIDE, ProfileStage, SourceMap, SpatialKernel,
-    SpatialLook, SpatialRow, Vignettes, WorkingLinearRgb,
+    EditParameters, Geometry, NoiseRow, OUTSIDE, OutputSpace, ProfileStage, SourceMap,
+    SpatialKernel, SpatialLook, SpatialRow, Vignettes, WorkingLinearRgb,
 };
 use raw_loader::{
     BinGrid, DevelopError, DevelopOptions, ExifOrientation, MosaicSource, PixelRect,
     RawDecodeError, RawDecoder,
 };
-use viewport_renderer::{PixelAt, final_pass_at_rgb8, final_pass_rgb8, linear_stage};
+use viewport_renderer::{PixelAt, final_pass_at_rgb8_in, final_pass_rgb8_in, linear_stage};
 
 use crate::film_finish::FilmFinish;
 use crate::geometry::{
@@ -50,6 +50,9 @@ pub struct RenderRequest {
     /// `false` renders the stored developed frame as decoded: no EXIF
     /// orientation and none of the settings' geometry or in-camera crop.
     pub apply_orientation: bool,
+    /// The colour space the output is encoded in: sRGB, or Display P3 to
+    /// keep colours outside sRGB that P3 holds.
+    pub output: OutputSpace,
 }
 
 impl RenderRequest {
@@ -72,6 +75,7 @@ impl Default for RenderRequest {
             long_edge: None,
             crop: None,
             apply_orientation: true,
+            output: OutputSpace::Srgb,
         }
     }
 }
@@ -150,12 +154,14 @@ impl RenderControl<'_> {
     }
 }
 
-/// An 8-bit sRGB render.
+/// An 8-bit render, encoded in sRGB or Display P3 ([`Self::output`]).
 #[derive(Clone, Debug)]
 pub struct Rendered {
     pub dimensions: Dimensions,
     /// Tightly packed RGB rows.
     pub rgb: Vec<u8>,
+    /// The colour space `rgb` is encoded in, the request's.
+    pub output: OutputSpace,
     pub make: String,
     pub model: String,
     /// The EXIF orientation that was applied (`Normal` when disabled).
@@ -319,6 +325,7 @@ pub fn render_source(
     Ok(Rendered {
         dimensions: plan.output,
         rgb,
+        output: plan.output_space,
         make: metadata.make.clone(),
         model: metadata.model.clone(),
         orientation: plan.exif,
@@ -422,6 +429,8 @@ pub fn profile_stage(source: &MosaicSource, edits: &EditParameters) -> Option<Pr
 struct OutputPlan {
     /// The EXIF orientation applied.
     exif: ExifOrientation,
+    /// The colour space the output is encoded in.
+    output_space: OutputSpace,
     /// The EXIF orientation followed by the user's quarter turns and flip.
     orientation: ExifOrientation,
     /// The framed full-resolution image.
@@ -524,6 +533,7 @@ impl OutputPlan {
             let output = orientation.displayed_dimensions(stored_output);
             return Ok(Self {
                 exif,
+                output_space: request.output,
                 orientation,
                 frame,
                 region,
@@ -573,6 +583,7 @@ impl OutputPlan {
         let samples = ((scale.0.max(scale.1) * warp_scale).ceil() as u32).clamp(1, MAX_SAMPLES);
         Ok(Self {
             exif,
+            output_space: request.output,
             orientation,
             frame,
             region: PixelRect::new(x0, y0, x1 - x0, y1 - y0),
@@ -792,6 +803,7 @@ fn develop_to_rgb8(
     let film = FilmFinish::new(
         &final_pass,
         &vignettes,
+        plan.output_space,
         plan.output,
         plan.to_frame,
         footprint,
@@ -818,7 +830,8 @@ fn develop_to_rgb8(
             .enumerate()
             .map(|(x, pixel)| {
                 if no_vignettes {
-                    return final_pass_rgb8(
+                    return final_pass_rgb8_in(
+                        plan.output_space,
                         *pixel,
                         final_pass.exposure_scale,
                         &tone,
@@ -834,7 +847,8 @@ fn develop_to_rgb8(
                     f64::from(plan.region.x) + (x as f64 + 0.5) * shown_step.0,
                     f64::from(plan.region.y) + (f64::from(row) + 0.5) * shown_step.1,
                 ));
-                final_pass_at_rgb8(
+                final_pass_at_rgb8_in(
+                    plan.output_space,
                     *pixel,
                     final_pass.exposure_scale,
                     &tone,
@@ -1411,6 +1425,7 @@ fn develop_rotated_to_rgb8(
     let film = FilmFinish::new(
         &final_pass,
         &vignettes,
+        plan.output_space,
         output,
         plan.to_frame,
         to_stored.scale_at((out_width as f64 / 2.0, out_height as f64 / 2.0)) * factor,
@@ -1442,7 +1457,8 @@ fn develop_rotated_to_rgb8(
                     pixel = linear_stage(matrix, pixel);
                 }
                 if no_vignettes {
-                    return final_pass_rgb8(
+                    return final_pass_rgb8_in(
+                        plan.output_space,
                         pixel,
                         final_pass.exposure_scale,
                         &tone,
@@ -1455,7 +1471,8 @@ fn develop_rotated_to_rgb8(
                 }
                 let centre = (x as f64 + 0.5, row as f64 + 0.5);
                 let grain = grain.map(|grain| grain.at(|| to_stored.scale_at(centre) * factor));
-                final_pass_at_rgb8(
+                final_pass_at_rgb8_in(
+                    plan.output_space,
                     pixel,
                     final_pass.exposure_scale,
                     &tone,

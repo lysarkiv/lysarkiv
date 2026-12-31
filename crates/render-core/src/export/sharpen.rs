@@ -1,5 +1,5 @@
 //! Output sharpening (#300): Sharpen for Screen, run on the finished 8-bit
-//! sRGB render at its output size, just before JPEG encoding, so a
+//! render (sRGB or Display P3) at its output size, just before JPEG encoding, so a
 //! downsized export (a 2000-pixel long edge for the web) does not look soft
 //! and the same setting looks alike at any size.
 //!

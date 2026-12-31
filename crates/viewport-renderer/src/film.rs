@@ -15,7 +15,7 @@
 use std::sync::{Arc, PoisonError, RwLock};
 
 use image_domain::{
-    CurveTable, FilmField, GrainPlan, LookLut, LutInput, PreparedGrading, PreparedLut,
+    CurveTable, FilmField, GrainPlan, LookLut, LutInput, OutputSpace, PreparedGrading, PreparedLut,
     PreparedTone, ProfileStage, Vignettes,
 };
 
@@ -41,6 +41,9 @@ pub struct FilmRequest<'a> {
     /// The full-size render's pitch: a coarser render draws the grain as
     /// the full-size grain looks shrunk (`Plan::match_preview_grain`).
     pub full_pitch_um: f64,
+    /// The space the film's display values are encoded in: sRGB, or
+    /// Display P3 for an export that keeps the slide's wider colours.
+    pub output: OutputSpace,
 }
 
 /// One film render that stays on the GPU: a window of the film frame, from
@@ -334,6 +337,7 @@ impl FilmGeometry {
             origin: (self.window[0], self.window[1]),
             pitch_um: self.pitch_um,
             full_pitch_um: self.full_pitch_um,
+            output: OutputSpace::Srgb,
         }
     }
 
