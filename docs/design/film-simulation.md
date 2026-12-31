@@ -486,7 +486,9 @@ flowchart LR
   recovery and the tone and colour controls, the same point that feeds an
   F-Log LUT today ([LUTs](../tech/luts.md)). The film stage **replaces**
   the camera profile's look table and our base tone curve: the film and
-  paper are the tone curve. Its output is display-referred sRGB.
+  paper are the tone curve. Its output is display-referred sRGB, or
+  Display P3 for a Display P3 export, so colours inside P3 but outside
+  sRGB are kept up to the file's encoding.
 - **Still adjustable before it:** white balance, exposure, highlights and
   shadows, HSL and the other scene-linear controls (they change what the
   film sees, as a filter on the lens would). **After it:** a Display LUT,

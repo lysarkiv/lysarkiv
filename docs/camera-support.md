@@ -68,4 +68,4 @@ and the as-shot dynamic range setting (DR 200 % and 400 %) are applied. For
 the Nikon Z 50, the distortion correction the camera records in the NEF is
 applied (its kit lens relies on it); other Nikon bodies open without it
 until each is validated. JPEG, PNG, TIFF and HEIC are not supported yet; the
-Library skips them. Export writes sRGB JPEGs.
+Library skips them. Export writes sRGB or Display P3 JPEGs.

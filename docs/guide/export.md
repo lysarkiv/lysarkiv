@@ -5,8 +5,9 @@ photo in Develop, as JPEGs with their develop settings:
 
 - **Destination**: a folder (**Choose…**).
 - **Size**: the original size or a long edge in pixels.
-- **JPEG quality**; the output is sRGB, 8-bit, with an embedded sRGB
-  profile.
+- **JPEG quality**; the output is 8-bit, in the chosen colour space.
+- **Colour space**: **sRGB** (the default) or **Display P3**. See
+  [Colour space](#colour-space).
 - **Profile**: a saved set of all these choices (see
   [Export profiles](#export-profiles)).
 - **File name**: a template for the name without `.jpg`, with tokens in
@@ -56,7 +57,7 @@ remembered for the archive.
 | **Copyright and contact only** | Only the creator name, copyright and any IPTC creator contact information. No camera, lens, capture time, GPS, keywords, caption, rating or colour label. |
 | **None** | No photo metadata. |
 
-Every JPEG keeps its sRGB colour profile. Camera and lens serial numbers,
+Every JPEG keeps its colour profile (sRGB or Display P3). Camera and lens serial numbers,
 maker notes and thumbnails are never included. Privacy choices don't
 change the pixels, free text or file-name template. For example, a caption
 or keyword might still name a place, and `{date}` can still put the date in
@@ -128,13 +129,38 @@ it, so a level is a starting point. With **Off** the JPEG is exactly what
 it was without sharpening. Sharpening changes only exports, never the
 photo in Develop or its develop settings.
 
+### Colour space
+
+**sRGB** suits any screen and web page, and is the default. **Display
+P3** holds more saturated colours, which most Mac, iPhone and iPad screens
+and many newer displays can show. Use it when a photo has colours that
+sRGB cannot hold, such as the deep blues and greens of a slide film look:
+in sRGB they are clipped to the nearest colour sRGB has, so detail in them
+flattens; Display P3 keeps those inside its range. Colours outside Display
+P3 too are still clipped.
+
+Each file embeds the matching ICC profile, so apps that read profiles
+show it right. An app or website that ignores profiles shows a Display P3
+file less saturated than it should be, so pick sRGB when you don't know
+where the photo will be shown.
+
+With sRGB an export is exactly what it was before this choice existed.
+With Display P3, a LUT, the Tone Curve, Colour Grading, the post-crop
+vignette and grain work on the Display P3 values. Greys come out the same
+as in sRGB, and saturated colours can shift a little under a strong curve
+or a LUT made for sRGB.
+
+Develop still shows the photo in sRGB, so it shows the colours sRGB
+clips; the Display P3 file can look more saturated than Develop.
+
 ### Export profiles
 
 A profile stores every choice in the dialog: the destination, size,
-quality, file name, what to do if it exists, metadata, keywords and
-sharpening. Under the **Profile** row, the chosen profile's size, quality
-and sharpening are summed up, such as "2000 px, JPEG 90, Sharpen for
-Screen (Standard)". In the dialog's **Profile** row:
+quality, colour space, file name, what to do if it exists, metadata,
+keywords and sharpening. Under the **Profile** row, the chosen profile's
+size, quality and sharpening are summed up, such as "2000 px, JPEG 90,
+Sharpen for Screen (Standard)", with ", Display P3" at the end for a
+Display P3 profile. In the dialog's **Profile** row:
 
 - **Save As…** saves the dialog's choices as a new profile; type its name
   and click **Save Profile**. Names are unique (ignoring case), up to 64

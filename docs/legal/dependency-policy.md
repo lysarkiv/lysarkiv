@@ -291,7 +291,7 @@ The desktop control channel still uses `png` for screenshots.
 | Field | Review |
 |---|---|
 | Package/component | Exact workspace requirements `image` 0.25.10 (default features off, `jpeg` only) and `moxcms` 0.8.1 (default features off) in `crates/render-core`; `image` was also a dev-dependency of `apps/render-cli` until #503 removed it. The desktop app gains the `render-core` path dependency and, on macOS, a non-optional `libc` 0.2.189. The lockfile gains no package: `moxcms` 0.8.1 was already resolved through `image` |
-| Purpose | `render_core::export` (#62): `image`'s `JpegEncoder` encodes the 8-bit sRGB render; `moxcms::ColorProfile::new_srgb().encode()` builds the embedded ICC profile once per process. The EXIF block is project-written (TIFF 6.0 / EXIF 2.32 structure) from `raw-loader`'s capture metadata; no metadata library is added |
+| Purpose | `render_core::export` (#62): `image`'s `JpegEncoder` encodes the 8-bit sRGB render; `moxcms::ColorProfile::new_srgb().encode()` (or `new_display_p3()` for a Display P3 export) builds the embedded ICC profile once per process. The EXIF block is project-written (TIFF 6.0 / EXIF 2.32 structure) from `raw-loader`'s capture metadata; no metadata library is added |
 | Version policy | Exact, through the committed root lockfile; updates require the export tests to stay green |
 | Upstream | <https://github.com/image-rs/image> and <https://github.com/awxkee/moxcms> |
 | License | `image`: MIT OR Apache-2.0; `moxcms`: BSD-3-Clause OR Apache-2.0 (and its `pxfm` dependency: BSD-3-Clause OR Apache-2.0), as already recorded for the image pipeline spike |
