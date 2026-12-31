@@ -21,6 +21,11 @@ colour is eased gently into what the screen or the exported file can show,
 keeping its hue and brightness. Colours well inside that range are not
 touched.
 
+This also holds with a camera profile that brings its own tone curve, such
+as many Adobe and iPhone profiles: colours inside the profile's range look
+exactly as before, and very bright or very strong colours are no longer cut
+off at its edge.
+
 A Saturation or Vibrance boost and the Calibration sliders can now push
 colours further than before, because they are no longer stopped at black;
 the easing at the end keeps them smooth. A film look also receives these

@@ -2,7 +2,8 @@
 // operation for operation (Adobe's DNG specification 1.7.1.0, chapter 6):
 // `profile_scene` (the profile's matrices and HueSatMap, before exposure),
 // `profile_look` (its LookTable, after the tone controls) and
-// `profile_tone` (its tone curve, in place of the base curve). The
+// `profile_tone` (its tone curve, in place of the base curve;
+// `profile_tone_signed` from process 19). The
 // constants are `frame.profile` (`ProfileStage::uniform`); the tables are
 // `profile_table`'s texels (`CameraProfile::texels`), row-major,
 // `PROFILE_TEXTURE_WIDTH` wide. Prepended to `tiled.wgsl`.
@@ -212,12 +213,57 @@ fn profile_tone(rgb: vec3<f32>) -> vec3<f32> {
     return clamp(from_prophoto(mapped), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// `profile_curve` continued above 1 with its last interval's slope.
+fn profile_curve_extended(value: f32) -> f32 {
+    if value > 1.0 {
+        let at = u32(frame.profile[7].y) + PROFILE_TONE_SAMPLES - 1u;
+        let end = profile_texel(at).x;
+        let slope = (end - profile_texel(at - 1u).x) * f32(PROFILE_TONE_SAMPLES - 1u);
+        return end + (value - 1.0) * slope;
+    }
+    return profile_curve(value);
+}
+
+// `ProfileStage::tone_signed` (process 19): `profile_tone` without the
+// clips, the curve continued above 1, and a pixel with a negative ProPhoto
+// channel toned by its neighbour towards grey at the same luminance.
+fn profile_tone_signed(rgb: vec3<f32>) -> vec3<f32> {
+    let signed = clamp(rgb, vec3<f32>(-TONE_INPUT_MAX), vec3<f32>(TONE_INPUT_MAX));
+    let x = to_prophoto(signed);
+    let low = min(x.x, min(x.y, x.z));
+    if low < 0.0 {
+        let luminance = signed.r * LUMINANCE.r + signed.g * LUMINANCE.g + signed.b * LUMINANCE.b;
+        if luminance > 0.0 {
+            let scale = luminance / (luminance - low);
+            let inside = vec3<f32>(luminance) + (x - vec3<f32>(luminance)) * scale;
+            let high = max(inside.x, max(inside.y, inside.z));
+            let tone_zero = profile_texel(u32(frame.profile[7].y)).x;
+            let slope = (profile_curve_extended(high) - tone_zero) / high;
+            return from_prophoto(vec3<f32>(tone_zero) + x * slope);
+        }
+    }
+    let y = max(x, vec3<f32>(0.0));
+    let high = max(y.x, max(y.y, y.z));
+    let low_y = min(y.x, min(y.y, y.z));
+    let tone_high = profile_curve_extended(high);
+    let tone_low = profile_curve_extended(low_y);
+    var mapped = vec3<f32>(tone_high);
+    if high > low_y {
+        let slope = (tone_high - tone_low) / (high - low_y);
+        mapped = vec3<f32>(tone_low) + (y - vec3<f32>(low_y)) * slope;
+    }
+    return from_prophoto(mapped);
+}
+
 // The display step with a profile: its LookTable, then its tone curve if
 // it has one, else the process's, to encoded sRGB; `looked` receives the
 // looked scene for the LUT's log inputs.
 fn profile_display(adjusted: vec3<f32>, looked: ptr<function, vec3<f32>>) -> vec3<f32> {
     *looked = profile_look(adjusted);
     if frame.profile[0].w != 0.0 {
+        if frame.curve_b.w > 0.5 {
+            return linear_to_srgb(compress_gamut(profile_tone_signed(*looked)));
+        }
         return linear_to_srgb(profile_tone(*looked));
     }
     return display(*looked, frame.curve_a, frame.curve_b);

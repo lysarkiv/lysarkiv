@@ -71,10 +71,13 @@ pub fn display_rgb_in(
     profile: Option<&ProfileStage>,
 ) -> [f32; 3] {
     let profile_tone = profile.is_some_and(ProfileStage::has_tone_curve);
+    let signed = ToneCurve::is_signed(tone_curve);
     let (adjusted, curved) = match profile {
         Some(profile) => {
             let looked = profile.look(adjusted);
-            let curved = if profile_tone {
+            let curved = if profile_tone && signed {
+                profile.tone_signed(looked)
+            } else if profile_tone {
                 profile.tone(looked)
             } else {
                 tone_curve.map_or(looked, |curve| curve.apply(looked))
@@ -87,10 +90,9 @@ pub fn display_rgb_in(
         ),
     };
     // Process 19 compresses the gamut softly where earlier processes clip
-    // each channel; a profile's own tone curve keeps its clip.
-    let compress = ToneCurve::is_signed(tone_curve) && !profile_tone;
+    // each channel.
     let display = match output {
-        _ if compress => compress_display_gamut(curved, output).map(linear_to_srgb),
+        _ if signed => compress_display_gamut(curved, output).map(linear_to_srgb),
         OutputSpace::Srgb => curved.map(linear_to_srgb),
         OutputSpace::DisplayP3 => output.from_rec709(curved).map(linear_to_srgb),
     };
