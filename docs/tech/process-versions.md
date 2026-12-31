@@ -70,6 +70,36 @@ Temperature and tint read through the same interpolated matrix. A camera
 with one matrix develops with it as before, apart from the white balance
 being applied through XYZ. Processes 1-18 are unchanged.
 
+Process 19 also keeps colours outside the gamut until the display encode
+(`image_domain::ToneCurve::BASE_V19`, whose `signed` flag the stages read).
+Before, the tone controls, Calibration, the Colour Mixer and Black & White
+each clipped negative channels to 0, and the base curve and the display
+encode clipped each channel to the display range, which shifts the hue of
+strong colours. Under process 19:
+
+- The tone controls, Calibration, the Colour Mixer and Black & White keep
+  negative channels (only the f16 limit of 65504 remains). Their maths
+  works on luminance and carries the colour difference, so a pixel whose
+  channels stay non-negative renders as under process 18. Two controls can
+  now push colours outside the gamut where they used to stop at 0: a
+  Saturation or Vibrance boost, and Calibration (which no longer pulls
+  negatives towards grey).
+- The base curve tones a pixel with a negative channel by its in-gamut
+  neighbour at the same luminance and applies the same slope to all three
+  channels, so the colour difference survives.
+- Without a film look and without a camera profile's own tone curve, the
+  display encode rolls chroma softly into the output gamut (sRGB or
+  Display P3) in OkLab at the same lightness and hue
+  (`image_domain::compress_display_gamut`, `compress_gamut` in
+  `display.wgsl`). Colours below 0.95 of the gamut edge's chroma are
+  unchanged; above it a soft knee reaches the edge. The GPU preview
+  compresses into sRGB, an export into its own output space.
+- A film look reads the signed colour instead of colour clipped to
+  non-negative (`before_film_at`, film mode 1 in `tiled.wgsl`).
+
+A camera profile's own tone curve still clips each channel, under every
+process.
+
 Controls that a later change adds without altering what existing values
 mean do not add a process: they apply identically under every process and
 their neutral value is an exact no-op. White balance (#59) and the tone and
@@ -82,7 +112,7 @@ colour controls (#56) are such controls. Per control:
 | Vibrance, saturation (#56) | Final pass, same place and rule as the tone controls |
 | Colour Grading (#267) | Final pass, on the encoded display values after the Tone Curve and before the post-crop vignette's Paint style; every process. Skipped while every saturation and luminance is 0, so no process was added |
 | Camera profile (#254) | Final pass: the matrices and HueSatMap after the lens vignetting gain and before exposure, the LookTable after the tone and colour controls, and the profile's tone curve (when it has one) in place of the process's base curve; every process. Skipped while no profile is chosen (or it is missing for the camera), so no process was added |
-| Film look (#478) | After the tone and colour controls (clipped to non-negative) and before the LUT, every process. It replaces the process's base curve (`BASE_V4` from process 4, none in 1–3) and the camera profile's look table and tone curve. No film look is an exact no-op, so no process; the look pins its own film model version. See [Film look](film-look.md#film-look-the-edit-model-478) |
+| Film look (#478) | After the tone and colour controls and before the LUT, every process; the film's input is clipped to non-negative up to process 18 and keeps negative channels from process 19. It replaces the process's base curve (`BASE_V4` from process 4, none in 1–3) and the camera profile's look table and tone curve. No film look is an exact no-op, so no process; the look pins its own film model version. See [Film look](film-look.md#film-look-the-edit-model-478) |
 
 So in process 4 or later, a tone control reshapes the scene-linear values the
 base curve then maps, and in processes 1–3 the same values go straight to the

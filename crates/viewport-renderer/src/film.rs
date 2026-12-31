@@ -413,9 +413,9 @@ pub fn before_film(vignettes: &Vignettes) -> Vignettes {
 
 /// The final pass up to the film on one pixel: the lens correction, the
 /// camera profile's scene step, exposure, the local masks and the tone and
-/// colour controls, clipped to non-negative. Also returns the exposed
-/// scene the range masks and the overlay read. The CPU twin of
-/// `tiled.wgsl`'s pass in film mode 1.
+/// colour controls, clipped to non-negative except under process 19
+/// ([`clip_film_input`]). Also returns the exposed scene the range masks
+/// and the overlay read. The CPU twin of `tiled.wgsl`'s pass in film mode 1.
 pub fn before_film_at(
     linear: [f32; 3],
     exposure_scale: f32,
@@ -441,7 +441,19 @@ pub fn before_film_at(
         }
         _ => tone.apply(exposed),
     };
-    (adjusted.map(|channel| channel.max(0.0)), scene)
+    (clip_film_input(adjusted, tone.is_signed()), scene)
+}
+
+/// The film input's clip to non-negative ([`before_film_at`]), skipped for
+/// signed colour (`keep_sign`, process 19 through
+/// [`image_domain::PreparedTone::is_signed`]). The GPU twin is film mode 1
+/// in `tiled.wgsl`.
+pub fn clip_film_input(signed: [f32; 3], keep_sign: bool) -> [f32; 3] {
+    if keep_sign {
+        signed
+    } else {
+        signed.map(|channel| channel.max(0.0))
+    }
 }
 
 /// The final pass after the film on one pixel: the film's display values

@@ -103,8 +103,9 @@ film look at any Amount above 0 rather than fading it.
 **Process version (#199).** A film look does not add a process. No film
 look is an exact no-op under every process, and the look's own model
 version pins the film maths. The film stage's place in the pipeline is
-the same under every process: after the tone and colour controls (clipped
-to non-negative), before the LUT. It replaces the process's base tone curve
+the same under every process: after the tone and colour controls, before
+the LUT. Its input is clipped to non-negative up to process 18; process 19
+keeps negative channels. It replaces the process's base tone curve
 (`BASE_V4` from process 4; none in processes 1–3) and the camera
 profile's look table and tone curve. The film and paper are the tone
 curve. `look-drift` has a `film` recipe for this (see

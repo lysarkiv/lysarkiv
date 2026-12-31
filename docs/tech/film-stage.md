@@ -8,7 +8,8 @@ step makes a film look render in previews and exports.
 
 **Where it runs.** After white balance, exposure, highlight recovery,
 the tone and colour controls, masks and the camera profile's matrices and
-HueSatMap, on scene-linear Rec. 709 clipped to non-negative. It replaces
+HueSatMap, on scene-linear Rec. 709 (clipped to non-negative up to
+process 18; from process 19 negative channels are kept). It replaces
 the base tone curve and the profile's look table and tone curve. After it
 come the LUT (a camera-log LUT reads the film's display values, as a
 Display LUT), the Tone Curve, Colour Grading, the post-crop vignette,

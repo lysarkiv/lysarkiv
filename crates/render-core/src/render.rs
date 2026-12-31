@@ -773,7 +773,7 @@ fn develop_to_rgb8(
     let display_nanos = AtomicU64::new(0);
     let linear = (!stages.linear.is_identity()).then_some(stages.linear.matrix);
     let final_pass = stages.final_pass;
-    let tone = final_pass.tone.prepare();
+    let tone = final_pass.tone.prepare_for(final_pass.tone_curve);
     let shows = |row: usize| (top as usize..(top + shown.height()) as usize).contains(&row);
     let reach = spatial.map_or(0, SpatialKernel::reach) as usize;
     let window_of = |y: usize| y.saturating_sub(reach)..(y + reach + 1).min(plane_rows);
@@ -1397,7 +1397,7 @@ fn develop_rotated_to_rgb8(
     let display_nanos = AtomicU64::new(0);
     let linear = (!stages.linear.is_identity()).then_some(stages.linear.matrix);
     let final_pass = stages.final_pass;
-    let tone = final_pass.tone.prepare();
+    let tone = final_pass.tone.prepare_for(final_pass.tone_curve);
     // With a spatial stage the linear stage runs before it, per strip.
     let late_linear = if spatial.is_some() { None } else { linear };
     let step = 1.0 / f64::from(samples);

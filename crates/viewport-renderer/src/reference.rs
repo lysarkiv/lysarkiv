@@ -1,6 +1,7 @@
 use image_domain::{
     CurveTable, Dimensions, EditParameters, GrainPlan, OutputSpace, PreparedGrading, PreparedLut,
     PreparedTone, ProcessVersion, ProfileStage, ToneCurve, Vignettes, WorkingLinearRgb,
+    compress_display_gamut,
 };
 
 pub fn linear_to_srgb(value: f32) -> f32 {
@@ -69,10 +70,11 @@ pub fn display_rgb_in(
     grading: Option<&PreparedGrading>,
     profile: Option<&ProfileStage>,
 ) -> [f32; 3] {
+    let profile_tone = profile.is_some_and(ProfileStage::has_tone_curve);
     let (adjusted, curved) = match profile {
         Some(profile) => {
             let looked = profile.look(adjusted);
-            let curved = if profile.has_tone_curve() {
+            let curved = if profile_tone {
                 profile.tone(looked)
             } else {
                 tone_curve.map_or(looked, |curve| curve.apply(looked))
@@ -84,7 +86,11 @@ pub fn display_rgb_in(
             tone_curve.map_or(adjusted, |curve| curve.apply(adjusted)),
         ),
     };
+    // Process 19 compresses the gamut softly where earlier processes clip
+    // each channel; a profile's own tone curve keeps its clip.
+    let compress = ToneCurve::is_signed(tone_curve) && !profile_tone;
     let display = match output {
+        _ if compress => compress_display_gamut(curved, output).map(linear_to_srgb),
         OutputSpace::Srgb => curved.map(linear_to_srgb),
         OutputSpace::DisplayP3 => output.from_rec709(curved).map(linear_to_srgb),
     };
@@ -345,7 +351,9 @@ pub fn render_reference(
         | ProcessVersion::V18
         | ProcessVersion::V19 => (
             edits.exposure.scale(),
-            edits.tone.prepare(),
+            edits
+                .tone
+                .prepare_for(ToneCurve::for_process(edits.process)),
             ToneCurve::for_process(edits.process),
         ),
     };

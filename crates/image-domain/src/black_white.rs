@@ -53,7 +53,7 @@
 //! The CPU evaluation here and `display.wgsl` in `viewport-renderer` use the
 //! same [`BlackWhite::uniform`] gains, constants and operation order.
 
-use crate::tone::{LUMINANCE, TONE_INPUT_MAX};
+use crate::tone::{LUMINANCE, stage_input};
 
 /// Linear value of sRGB's display-encoded 0.5: where orange and purple sit
 /// between red and yellow, and between blue and magenta.
@@ -135,7 +135,16 @@ impl BlackWhite {
         }
         // Only the two sliders around the pixel's hue are evaluated, so a
         // CPU render does not recompute all eight gains per pixel.
-        [grey_with(|index| mix_gain(self.mix[index]), rgb); 3]
+        self.apply_with(rgb, false)
+    }
+
+    /// [`Self::apply`], reading a pixel's negative channels too when
+    /// colour is `signed` (process 19). The grey itself is never negative.
+    pub(crate) fn apply_with(&self, rgb: [f32; 3], signed: bool) -> [f32; 3] {
+        if self.is_off() {
+            return rgb;
+        }
+        [grey_with(|index| mix_gain(self.mix[index]), rgb, signed); 3]
     }
 }
 
@@ -177,20 +186,18 @@ fn gain_at(gains: impl Fn(usize) -> f32, h: f32) -> f32 {
     (a * gains(index) + b * gains(next)) / (a + b)
 }
 
-fn grey_with(gains: impl Fn(usize) -> f32, rgb: [f32; 3]) -> f32 {
+fn grey_with(gains: impl Fn(usize) -> f32, rgb: [f32; 3], signed: bool) -> f32 {
     // NaN maps to 0, like the GPU's clamp in practice.
-    let x = rgb.map(|value| {
-        if value.is_nan() {
-            0.0
-        } else {
-            value.clamp(0.0, TONE_INPUT_MAX)
-        }
-    });
+    let x = stage_input(rgb, signed);
     let high = x[0].max(x[1]).max(x[2]);
     let low = x[0].min(x[1]).min(x[2]);
     let luminance = x[0] * LUMINANCE[0] + x[1] * LUMINANCE[1] + x[2] * LUMINANCE[2];
     if high <= low {
-        return luminance;
+        return if signed {
+            luminance.max(0.0)
+        } else {
+            luminance
+        };
     }
     let gain = gain_at(gains, hue(x, high, low));
     (low + (luminance - low) * gain).max(0.0)
@@ -297,6 +304,7 @@ impl BlackWhiteFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tone::TONE_INPUT_MAX;
 
     fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
         a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
