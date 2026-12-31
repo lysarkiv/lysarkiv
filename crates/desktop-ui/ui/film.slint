@@ -163,17 +163,21 @@ export component FilmControls inherits VerticalLayout {
             enabled: root.enabled && FilmState.enabled && row.adjustable;
         }
         OptionNote { text: "Diffusion softens detail and adds a glow around bright areas."; }
-        if FilmState.scans-slide: Checkbox {
-            text: "Brighten like a slide scanner";
-            accessible-id: "develop.film.slide_view_gain";
-            enabled: root.enabled && FilmState.enabled;
-            checked: FilmState.slide-view-gain;
-            toggled(on) => {
-                Commands.run("develop.film.set", "{\"slide_view_gain\":" + (on ? "true" : "false") + "}");
+        // One `if` per switch and its note: each `if` body costs about 15 KB (see the generated UI size check).
+        if FilmState.scans-slide: VerticalLayout {
+            spacing: Metrics.space-xs;
+            Checkbox {
+                text: "Brighten like a slide scanner";
+                accessible-id: "develop.film.slide_view_gain";
+                enabled: root.enabled && FilmState.enabled;
+                checked: FilmState.slide-view-gain;
+                toggled(on) => {
+                    Commands.run("develop.film.set", "{\"slide_view_gain\":" + (on ? "true" : "false") + "}");
+                }
             }
-        }
-        if FilmState.scans-slide: OptionNote {
-            text: "Shows the slide about half a stop brighter, as a scanner does, so skies and highlights keep their colour.";
+            OptionNote {
+                text: "Shows the slide about half a stop brighter, as a scanner does, so skies and highlights keep their colour.";
+            }
         }
         if FilmState.status != "": Text {
             text: FilmState.status;
