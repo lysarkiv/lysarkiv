@@ -6,7 +6,7 @@ const SESSION_FIXTURES: [&str; 2] = [
 ];
 
 /// A folder of `count` photos: hard links to (or copies of) the fixtures.
-fn many_photos(folder: &Path, count: usize) {
+pub(super) fn many_photos(folder: &Path, count: usize) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/raw");
     std::fs::create_dir_all(folder).expect("folder");
     for index in 0..count {

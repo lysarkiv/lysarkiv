@@ -167,6 +167,7 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
             .iter()
             .all(|row| row["kind"] != "import")
     );
+    run("library.source", json!({"kind": "all"})).unwrap();
 
     // FOLDERS' + opens the sheet.
     click(&mut ui, "sidebar.add.section.folders");
@@ -271,6 +272,13 @@ fn import_sheet_adds_the_checked_photos_and_shows_previous_import() {
     let collections = library.borrow().inspect_collections();
     assert_eq!(collections["source"]["kind"], "import", "{collections:#}");
     assert_eq!(collections["source"]["photos"], 2);
+    run("library.back", json!({})).unwrap();
+    assert_eq!(library.borrow().source(), Some(&library::Source::All));
+    run("library.forward", json!({})).unwrap();
+    assert!(
+        matches!(library.borrow().source(), Some(library::Source::Import(_))),
+        "Forward returns to Previous Import"
+    );
     let previous = rows(&library.borrow())
         .into_iter()
         .find(|row| row["kind"] == "import")

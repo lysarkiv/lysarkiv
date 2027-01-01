@@ -415,6 +415,7 @@ pub struct LibraryController {
     importing: import::Importing,
     /// What the grid shows (#228): a folder, All Photos or a collection.
     source: Option<Source>,
+    source_history: resume::SourceHistory,
     /// The folder last opened (its canonical path once the scan resolved
     /// it).
     folder: Option<PathBuf>,
@@ -698,6 +699,7 @@ impl LibraryController {
             removing: remove::Removing::default(),
             importing: import::Importing::new(app, mounts.as_ref()),
             source: None,
+            source_history: resume::SourceHistory::default(),
             folder: None,
             folders: folders::Folders::default(),
             sidebar: collections::Sidebar::new(app),
@@ -882,6 +884,8 @@ impl LibraryController {
                 folder
             }
         };
+        let source = Source::Folder(folder.clone());
+        self.leaving_source(&source);
         if !(same && shown) {
             self.selected = None;
             self.selection.clear();
@@ -890,7 +894,6 @@ impl LibraryController {
             self.scrolling_up = false;
             self.strip.scroll = 0.0;
         }
-        let source = Source::Folder(folder.clone());
         self.restore_source_filter(&source);
         self.restore_availability(&source);
         self.source = Some(source);
@@ -1008,6 +1011,7 @@ impl LibraryController {
             self.refilter();
             changed = true;
         }
+        changed |= self.restore_history_place();
         if let Some((started, count, took)) = self.developing
             && self
                 .renderer
@@ -1524,6 +1528,7 @@ impl LibraryController {
     /// Loads `photos` as the rows of `folder` without scanning it.
     pub fn load_rows(&mut self, folder: &Path, photos: Vec<LibraryPhoto>) {
         let source = Source::Folder(folder.to_path_buf());
+        self.leaving_source(&source);
         self.restore_source_filter(&source);
         self.source = Some(source);
         self.folder = Some(folder.to_path_buf());
@@ -3050,6 +3055,8 @@ impl LibraryController {
         }
         let state = app.global::<LibraryState>();
         state.set_has_source(self.source.is_some());
+        state.set_can_go_back(self.can_navigate_history(false));
+        state.set_can_go_forward(self.can_navigate_history(true));
         state.set_source_label(self.source_label().into());
         state.set_status_label(self.status_label().into());
         self.publish_messages(&state);

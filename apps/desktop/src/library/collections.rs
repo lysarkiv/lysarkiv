@@ -575,15 +575,6 @@ impl LibraryController {
         {
             return Err(format!("there is no keyword {}", id.value()));
         }
-        self.end_survey();
-        let started = Instant::now();
-        if self.source.as_ref() != Some(&source) {
-            self.selected = None;
-            self.selection.clear();
-            self.anchor = None;
-            self.scroll = 0.0;
-            self.strip.scroll = 0.0;
-        }
         if let Source::Volume(volume) = source
             && self.folders.tree.volume(volume).is_none()
         {
@@ -592,6 +583,17 @@ impl LibraryController {
                 volume.value()
             ));
         }
+        let started = Instant::now();
+        let rows = self.read_source_rows(Some(&source))?;
+        self.end_survey();
+        self.leaving_source(&source);
+        if self.source.as_ref() != Some(&source) {
+            self.selected = None;
+            self.selection.clear();
+            self.anchor = None;
+            self.scroll = 0.0;
+            self.strip.scroll = 0.0;
+        }
         self.restore_source_filter(&source);
         self.restore_availability(&source);
         self.source = Some(source);
@@ -599,7 +601,6 @@ impl LibraryController {
         self.status = ScanStatus::Idle;
         self.notice = None;
         self.prioritized.clear();
-        let rows = self.source_rows()?;
         let count = rows.len();
         self.replace_rows(rows);
         self.refilter();
@@ -620,11 +621,15 @@ impl LibraryController {
     /// The rows of a source the catalog lists (not a folder's, which the
     /// indexer sends).
     pub(super) fn source_rows(&self) -> Result<Vec<LibraryPhoto>, String> {
+        self.read_source_rows(self.source.as_ref())
+    }
+
+    fn read_source_rows(&self, source: Option<&Source>) -> Result<Vec<LibraryPhoto>, String> {
         let catalog = self
             .catalog
             .as_ref()
             .map_err(|error| format!("The archive can't be opened: {error}"))?;
-        let rows = match &self.source {
+        let rows = match source {
             Some(Source::All) => catalog.all_photos(&PhotoFilter::default()),
             Some(Source::Collection(id)) => catalog.collection_photos(*id, &PhotoFilter::default()),
             Some(Source::Keyword(id)) => catalog.keyword_photos(*id, &PhotoFilter::default()),

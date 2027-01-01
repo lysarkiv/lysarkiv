@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 
 use super::culling::label_name;
 use super::filter::{AvailabilityChoice, FLAG_NAMES};
+use super::folders::FolderNode;
 use super::metadata_browser::Selection;
-use super::{LibraryController, Source, grid, path_order};
+use super::{LibraryController, ScanStatus, Source, path_order};
 
 /// The most selected photos a session keeps; a larger selection comes back
 /// as its current photo alone.
@@ -54,6 +55,39 @@ pub enum SavedSource {
     Import,
     Collection(CollectionId),
     Keyword(KeywordId),
+}
+
+#[derive(Default)]
+pub(super) struct SourceHistory {
+    back: Vec<Visit>,
+    forward: Vec<Visit>,
+    navigating: bool,
+    pending: Option<GridPlace>,
+}
+
+struct Visit {
+    place: GridPlace,
+    // A listed folder must still be listed. If it has an id, follow it
+    // even when its name or mount path changes.
+    folder_row: Option<FolderRow>,
+}
+
+struct FolderRow {
+    id: Option<i64>,
+}
+
+impl SourceHistory {
+    fn entries(&self, forward: bool) -> &[Visit] {
+        if forward { &self.forward } else { &self.back }
+    }
+
+    fn stack(&mut self, forward: bool) -> &mut Vec<Visit> {
+        if forward {
+            &mut self.forward
+        } else {
+            &mut self.back
+        }
+    }
 }
 
 impl GridPlace {
@@ -201,6 +235,143 @@ impl GridPlace {
 }
 
 impl LibraryController {
+    fn visit(&self) -> Option<Visit> {
+        let place = match &self.source_history.pending {
+            Some(place) => place.clone(),
+            None => self.grid_place()?,
+        };
+        let folder_row = match &place.source {
+            SavedSource::Folder { path, place } => self
+                .folder_at_saved_place(path, place.as_ref())
+                .map(|node| FolderRow { id: node.folder_id }),
+            _ => None,
+        };
+        Some(Visit { place, folder_row })
+    }
+
+    pub(super) fn leaving_source(&mut self, next: &Source) {
+        if self.source.as_ref() == Some(next) {
+            return;
+        }
+        if !self.source_history.navigating
+            && !matches!(
+                (&self.source, next),
+                (Some(Source::Import(_)), Source::Import(_))
+            )
+            && let Some(visit) = self.visit()
+        {
+            self.source_history.back.push(visit);
+            self.source_history.forward.clear();
+        }
+        self.source_history.pending = None;
+        self.resume_top = None;
+    }
+
+    pub(crate) fn can_navigate_history(&self, forward: bool) -> bool {
+        self.source_history
+            .entries(forward)
+            .iter()
+            .rev()
+            .any(|visit| {
+                self.history_source(visit)
+                    .is_some_and(|source| Some(&source) != self.source.as_ref())
+            })
+    }
+
+    pub(crate) fn navigate_history(&mut self, forward: bool) -> Result<(), String> {
+        let current = self.visit();
+        while let Some(visit) = self.source_history.stack(forward).pop() {
+            let Some(source) = self.history_source(&visit) else {
+                continue;
+            };
+            if self.source.as_ref() == Some(&source) {
+                continue;
+            }
+            if let Source::Folder(path) = &source
+                && self.history_folder_gone(path)
+            {
+                eprintln!("library: skipping a removed folder in Archive history");
+                continue;
+            }
+            self.source_history.navigating = true;
+            let shown = self.show_source(source);
+            self.source_history.navigating = false;
+            if let Err(error) = shown {
+                self.source_history.stack(forward).push(visit);
+                return Err(error);
+            }
+            if let Some(current) = current {
+                self.source_history.stack(!forward).push(current);
+            }
+            self.source_history.pending = Some(visit.place);
+            self.restore_history_place();
+            self.update_ui();
+            return Ok(());
+        }
+        self.update_ui();
+        Err(if forward {
+            "No later Archive source"
+        } else {
+            "No earlier Archive source"
+        }
+        .to_owned())
+    }
+
+    fn history_source(&self, visit: &Visit) -> Option<Source> {
+        match &visit.place.source {
+            SavedSource::Folder { path, place } => {
+                let node = match &visit.folder_row {
+                    Some(FolderRow { id: Some(id) }) => self.folders.tree.node_by_id(*id),
+                    _ => self.folder_at_saved_place(path, place.as_ref()),
+                };
+                match node {
+                    Some(node) => (!node.folder_missing).then(|| Source::Folder(node.path.clone())),
+                    None if visit.folder_row.is_some() => None,
+                    None => Some(Source::Folder(path.clone())),
+                }
+            }
+            SavedSource::Volume(id) => self.folders.tree.volume(*id).map(|_| Source::Volume(*id)),
+            saved => self.resumable(saved).ok(),
+        }
+    }
+
+    fn folder_at_saved_place(
+        &self,
+        path: &Path,
+        place: Option<&(VolumeId, String)>,
+    ) -> Option<&FolderNode> {
+        place
+            .and_then(|(volume, relative)| self.folders.tree.node(*volume, relative))
+            .or_else(|| self.folders.tree.node_at(path))
+    }
+
+    // The sidebar may not yet know a local folder was deleted. Never
+    // probe a known offline volume or wait for a network share here.
+    fn history_folder_gone(&self, path: &Path) -> bool {
+        if let Some((volume, _)) = self.place_of(path)
+            && !matches!(self.volume_away(volume), Ok(kind) if kind != Some(VolumeKind::Network))
+        {
+            return false;
+        }
+        super::volumes::is_folder(&self.mounts, path, RESUME_CHECK) == Some(false)
+    }
+
+    pub(super) fn restore_history_place(&mut self) -> bool {
+        if self.folder_load.is_some()
+            || (self.rows.is_empty()
+                && self.awaiting_snapshot
+                && matches!(self.status, ScanStatus::Scanning))
+        {
+            return false;
+        }
+        if let Some(place) = self.source_history.pending.take() {
+            self.set_filters(place.filter, place.availability, place.metadata);
+            self.restore_grid_position(place.current, &place.selection, place.top);
+            return true;
+        }
+        false
+    }
+
     /// Check for a removed local original before a new folder scan has
     /// updated the catalog. Don't probe offline originals or network shares.
     pub(crate) fn session_photo_present(
@@ -301,23 +472,34 @@ impl LibraryController {
                 Some(format!("{why}: showing All Photos"))
             }
         };
-        if let Some((current, path)) = &place.current {
-            if self.positions.contains_key(current) {
-                self.select_ids(&place.selection, current);
-            } else if note.is_none()
-                && let Some(nearest) = self.nearest(path)
-            {
-                self.select_id(&nearest);
-            }
-        }
         if note.is_none() {
-            self.resume_top = place.top.clone();
-            self.scroll_to_resumed_top();
+            self.restore_grid_position(place.current.clone(), &place.selection, place.top.clone());
+        } else if let Some((current, _)) = &place.current
+            && self.positions.contains_key(current)
+        {
+            self.select_ids(&place.selection, current);
         }
         if let Some(note) = &note {
             self.report(note.clone());
         }
         note
+    }
+
+    fn restore_grid_position(
+        &mut self,
+        current: Option<(PhotoId, PathBuf)>,
+        selection: &[PhotoId],
+        top: Option<PhotoId>,
+    ) {
+        if let Some((current, path)) = current {
+            if self.positions.contains_key(&current) {
+                self.select_ids(selection, &current);
+            } else if let Some(nearest) = self.nearest(&path) {
+                self.select_id(&nearest);
+            }
+        }
+        self.resume_top = top;
+        self.scroll_to_resumed_top();
     }
 
     /// Scrolls the grid to the photo the last session had at its top, once
@@ -330,7 +512,7 @@ impl LibraryController {
             return;
         };
         if let Some(&index) = self.positions.get(&top) {
-            let scroll = self.layout.cell_origin(index).1 - grid::GAP;
+            let scroll = self.layout.cell_origin(index).1;
             self.set_scroll(scroll);
             self.update_ui();
         }
@@ -340,10 +522,7 @@ impl LibraryController {
     fn resumable(&self, saved: &SavedSource) -> Result<Source, String> {
         match saved {
             SavedSource::Folder { path, place } => {
-                let node = place
-                    .as_ref()
-                    .and_then(|(volume, relative)| self.folders.tree.node(*volume, relative))
-                    .or_else(|| self.folders.tree.node_at(path));
+                let node = self.folder_at_saved_place(path, place.as_ref());
                 let name = node.map_or_else(|| super::folder_name(path), |node| node.name.clone());
                 let gone = || format!("The folder {name} is gone");
                 let (path, volume) = match node {

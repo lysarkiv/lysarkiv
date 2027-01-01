@@ -92,6 +92,26 @@ export component AppHeader inherits Rectangle {
         }
         Rectangle { width: Metrics.space-sm; }
 
+        if root.library-grid: CentredButton {
+            kind: ButtonKind.icon;
+            icon: Icons.caret-left;
+            label: "Back";
+            hint: "Back";
+            hint-key: "⌥⌘←";
+            id: "header.back";
+            enabled: LibraryState.can-go-back;
+            clicked => { Commands.run("library.back", ""); }
+        }
+        if root.library-grid: CentredButton {
+            kind: ButtonKind.icon;
+            icon: Icons.caret-right;
+            label: "Forward";
+            hint: "Forward";
+            hint-key: "⌥⌘→";
+            id: "header.forward";
+            enabled: LibraryState.can-go-forward;
+            clicked => { Commands.run("library.forward", ""); }
+        }
         Text {
             horizontal-stretch: root.library-grid ? 0 : 1;
             text: root.surveying ? SurveyState.label

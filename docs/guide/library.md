@@ -101,6 +101,11 @@ around existing folders becomes their parent. **+** on the heading opens
   Subfolders** and, on a volume, **Rename…**
   (the name this app shows; the disk keeps its own).
 - Click the source's name in the header to find its row in the sidebar.
+- **Back** and **Forward** in the grid's top bar (also in the
+  **Archive** menu) return to places you visited, with their filters,
+  selected photos and scroll position. They return you to the grid from
+  Loupe or Develop. History lasts only until you quit or open another
+  archive.
 
 **Missing photos and relinking**
 

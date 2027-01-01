@@ -529,6 +529,24 @@ fn a_large_folder_shows_its_first_photos_and_a_newer_click_wins() {
     });
     assert_eq!(library.borrow().photos().len(), 1_000);
 
+    // Back can restore a selection beyond the first batch, even offline.
+    let late = library.borrow().photos()[900].id.clone();
+    library.borrow_mut().select_id(&late);
+    let before = library.borrow().grid_place().unwrap();
+    let commands = std::rc::Rc::clone(&ui.editor.commands);
+    commands
+        .execute("library.source", &json!({"kind": "quick"}))
+        .unwrap();
+    commands.execute("library.back", &json!({})).unwrap();
+    assert!(library.borrow().reading_folder());
+    pump(&mut ui, &library, "the restored folder", |library| {
+        !library.reading_folder()
+    });
+    let restored = library.borrow().grid_place().unwrap();
+    assert_eq!(restored.current, before.current);
+    assert_eq!(restored.selection, before.selection);
+    assert_eq!(restored.top, before.top);
+
     installed.shutdown();
     library.borrow_mut().shutdown();
     drop(library);
