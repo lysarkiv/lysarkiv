@@ -480,7 +480,7 @@ fn development_times(profile: &Profile) -> Option<DevelopmentTimes> {
         && profile.info.channel_model == ChannelModel::Bw
         && profile.channels() == 1
         && minutes.len() > 1)
-        .then(|| DevelopmentTimes {
+        .then_some(DevelopmentTimes {
             minutes,
             default: profile.default_development_time,
         })
