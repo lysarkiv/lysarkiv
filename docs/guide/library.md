@@ -27,6 +27,10 @@ A RAF shot at an in-camera aspect such as 1:1 shows that crop until it is
 changed. The header shows the source and the photo
 count.
 
+When photos extend below the grid, the scrollbar on the right shows
+where you are and how much of the grid is visible. Drag its thumb to move
+through the photos.
+
 **The sidebar**
 
 The Archive sidebar, left of the grid, lists the **sources** the grid can
