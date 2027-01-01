@@ -44,9 +44,11 @@ photo in Develop, as JPEGs with their develop settings:
 The export runs in the background; the strip at the bottom shows progress
 and cancels it. The bar moves while each photo develops, and the label
 names the step it is on: reading, developing, sharpening, encoding or
-writing. Reading a photo from a network share can take a while, and the
-bar waits on "reading…" until it has the file. The choices, and the profile last exported with, are
-remembered for the archive.
+writing. In a batch, export can read and decode the next photo while it
+finishes the current one. Progress and file numbering still follow batch
+order. Cancelling leaves finished JPEGs in place, but no partial JPEG.
+The choices, and the profile last exported with, are remembered for the
+archive.
 
 ### Metadata privacy
 

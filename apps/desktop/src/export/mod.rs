@@ -1030,9 +1030,9 @@ impl ExportController {
         // The export thread stays at the default class: it reads the
         // originals, and a utility thread's reads from a network share wait
         // behind every default-class reader, such as a scan's six index
-        // workers (a 50 MB RAF's decode took 18 s instead of 1 s). It also
-        // decodes and encodes; the develop, most of the work, runs on the
-        // strip workers below Develop.
+        // workers (a 50 MB RAF's decode took 18 s instead of 1 s). The
+        // read-ahead thread also stays at the default class. Most develop
+        // work runs on the strip workers below Develop.
         let thread = std::thread::Builder::new()
             .name("export".to_owned())
             .spawn(move || {
