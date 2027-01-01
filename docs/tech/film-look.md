@@ -65,7 +65,9 @@ NUL byte, then the raw SHA-256 digests of `pack.toml` and `SOURCES.toml`,
 in that order. The source list records each data file's hash. Resolving
 this pin returns the pack directory; resolving a profile or table pin
 returns that file inside its pack. A table's `.toml` sits beside its
-`.npy` file.
+`.npy` file. Packs can share a table if their descriptors have the same
+TOML values. Comments and formatting can differ. Each descriptor still
+has to match its own hash in `SOURCES.toml`.
 
 On load a hash must be 64 hex digits (it is lower-cased) and the model
 must name a commit and a version, or the document fails, like a LUT id.

@@ -111,7 +111,7 @@ pub(super) enum Kind {
     },
     Table {
         identifier: String,
-        metadata_hash: String,
+        normalized_descriptor: String,
     },
 }
 
@@ -379,15 +379,17 @@ pub(super) fn validate(folder: &str, files: &Files) -> Result<Pack> {
                 }
                 path if path.starts_with("luts/spectral_upsampling/") && path.ends_with(".npy") => {
                     let sibling = path.strip_suffix(".npy").ok_or("Not an NPY path.")?;
+                    let descriptor_path = format!("{sibling}.toml");
                     let metadata = files
-                        .get(&format!("{sibling}.toml"))
+                        .get(&descriptor_path)
                         .ok_or("Missing table descriptor (.toml).")?;
                     let table = SpectralTable::load(bytes, metadata)?;
+                    let descriptor: toml::Table = parsed(files, &descriptor_path)?;
                     return Ok(Some((
                         table.title,
                         Kind::Table {
                             identifier: table.identifier,
-                            metadata_hash: hash(metadata),
+                            normalized_descriptor: toml::to_string(&descriptor)?,
                         },
                     )));
                 }

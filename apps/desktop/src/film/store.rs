@@ -701,10 +701,13 @@ fn check_table_conflicts(packs: &BTreeMap<String, Pack>, new_pack: &Pack) -> Res
         .chain(std::iter::once(new_pack))
         .flat_map(|pack| &pack.entries)
     {
-        if let Kind::Table { metadata_hash, .. } = &entry.kind
+        if let Kind::Table {
+            normalized_descriptor,
+            ..
+        } = &entry.kind
             && tables
-                .insert(&entry.data.sha256, metadata_hash)
-                .is_some_and(|hash| hash != metadata_hash)
+                .insert(&entry.data.sha256, normalized_descriptor)
+                .is_some_and(|descriptor| descriptor != normalized_descriptor)
         {
             return Err(format!(
                 "Spectral table {} has conflicting descriptors for the same SHA-256.",
@@ -952,22 +955,48 @@ mod tests {
         store
             .install(&folder(temp.path(), "one-1.0.0", &files("one", "Flat")))
             .unwrap();
-        // The same table bytes with the same descriptor are fine.
-        store
-            .install(&folder(temp.path(), "two-1.0.0", &files("two", "Flat")))
-            .unwrap();
-        assert_eq!(store.choices(Choice::Table).len(), 1);
-        // The same table bytes described differently are refused.
+        let table = store.choices(Choice::Table).pop().unwrap();
         let err = store
-            .install(&folder(
-                temp.path(),
-                "three-1.0.0",
-                &files("three", "Other"),
-            ))
+            .install(&folder(temp.path(), "two-1.0.0", &files("two", "Other")))
             .unwrap_err()
             .to_string();
         assert!(err.contains("conflicting descriptors"), "{err}");
-        assert_eq!(listing(&film_dir(&temp)), ["one-1.0.0", "two-1.0.0"]);
+        assert_eq!(store.choices(Choice::Table), [table]);
+        assert_eq!(listing(&film_dir(&temp)), ["one-1.0.0"]);
+    }
+
+    #[test]
+    fn duplicate_table_descriptors_can_add_comments() {
+        let (temp, store) = store();
+        let mut copy = files("two", "Flat");
+        let descriptor = copy.get_mut("luts/spectral_upsampling/flat.toml").unwrap();
+        let original_hash = pack::hash(descriptor);
+        descriptor.extend(b"\n# The same table from another pack.\n");
+        let updated_hash = pack::hash(descriptor);
+        let sources = copy.get_mut("SOURCES.toml").unwrap();
+        *sources = std::str::from_utf8(sources)
+            .unwrap()
+            .replace(&original_hash, &updated_hash)
+            .into_bytes();
+
+        store.install_files("two-1.0.0", copy).unwrap();
+        let table = store.choices(Choice::Table).pop().unwrap();
+        store
+            .install_files("one-1.0.0", files("one", "Flat"))
+            .unwrap();
+        assert_eq!(store.choices(Choice::Table), std::slice::from_ref(&table));
+        let original_path = store.resolve(&table.sha256).unwrap();
+        assert!(original_path.starts_with(film_dir(&temp).join("one-1.0.0")));
+
+        let reloaded = FilmStore::in_dir(&temp.path().join("data"));
+        assert_eq!(reloaded.resolve(&table.sha256), Some(original_path));
+        reloaded.remove("one-1.0.0").unwrap();
+        assert!(
+            reloaded
+                .resolve(&table.sha256)
+                .unwrap()
+                .starts_with(film_dir(&temp).join("two-1.0.0"))
+        );
     }
 
     #[test]
