@@ -1,6 +1,14 @@
 use super::*;
 use serde_json::json;
 
+/// The Film panel's dropdown row of `kind`, if shown.
+fn option(app: &AppWindow, kind: &str) -> Option<FilmOptionRow> {
+    app.global::<FilmState>()
+        .get_options()
+        .iter()
+        .find(|row| row.kind == kind)
+}
+
 fn multigrade_pack() -> Option<PathBuf> {
     let path = std::env::var_os("FILM_MULTIGRADE_PACK").map(PathBuf::from);
     if path.is_none() {
@@ -45,21 +53,19 @@ fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
         json!({"section": "film", "shown": true}),
     );
     run("develop.panel.move", json!({"section": "film", "to": 0}));
-    let paper = state
-        .get_papers()
+    let output = option(&app, "paper").expect("the Output row");
+    let paper = output
+        .labels
         .iter()
         .position(|name| name == "Ilford Multigrade FB Classic (B&W)")
         .unwrap();
     run(
         "develop.film.paper",
-        json!({"sha256": state.get_paper_ids().row_data(paper).unwrap().as_str()}),
+        json!({"sha256": output.ids.row_data(paper).unwrap().as_str()}),
     );
-    assert!(state.get_has_print_grades());
+    let grades = option(&app, "grade").expect("the Grade row");
     assert_eq!(
-        state
-            .get_grades()
-            .row_data(state.get_grade_index() as usize)
-            .unwrap(),
+        grades.labels.row_data(grades.selected as usize).unwrap(),
         "2 (Normal)"
     );
     assert!(
@@ -104,7 +110,7 @@ fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
     run("edit.undo", json!({}));
     assert_eq!(look(), before);
     run("develop.film.paper", json!({"sha256": "scan"}));
-    assert!(!state.get_has_print_grades());
+    assert!(option(&app, "grade").is_none());
 }
 
 #[test]
@@ -124,7 +130,7 @@ fn film_development_uses_measured_times_and_follows_the_stock() {
     let run = |id, params| commands.execute(id, &params).expect(id);
     run("film.pack.install", json!({"path": pack}));
     let app = ui.app.clone_strong();
-    let state = app.global::<FilmState>();
+    let development = || option(&app, "development").expect("the Development row");
     let stock = |name: &str| {
         let row = app
             .global::<FilmBrowserState>()
@@ -150,10 +156,10 @@ fn film_development_uses_measured_times_and_follows_the_stock() {
 
     stock("Kodak T-Max 400, D-76");
     assert_eq!(
-        state.get_development_labels().iter().collect::<Vec<_>>(),
+        development().labels.iter().collect::<Vec<_>>(),
         ["6 min", "8 min (Normal)", "11 min"]
     );
-    assert_eq!(state.get_development_index(), 1);
+    assert_eq!(development().selected, 1);
     assert_eq!(time(), None);
     assert!(
         commands
@@ -175,25 +181,25 @@ fn film_development_uses_measured_times_and_follows_the_stock() {
     assert_eq!(time(), Some(6.0));
     run("edit.undo", json!({}));
     assert_eq!(time(), None);
-    assert_eq!(state.get_development_index(), 1);
+    assert_eq!(development().selected, 1);
     run("edit.redo", json!({}));
     assert_eq!(time(), Some(6.0));
 
     stock("Kodak T-Max P3200, D-76");
     assert_eq!(time(), Some(6.0));
     assert_eq!(
-        state.get_development_labels().iter().collect::<Vec<_>>(),
+        development().labels.iter().collect::<Vec<_>>(),
         ["6 min", "8 min (Normal)", "10 min", "12 min"]
     );
     stock("Kodak Plus-X 125, D-76");
     assert_eq!(time(), None);
     assert_eq!(
-        state.get_development_labels().iter().collect::<Vec<_>>(),
+        development().labels.iter().collect::<Vec<_>>(),
         ["5 min", "7 min (Normal)", "11 min"]
     );
     run("develop.film.development", json!({"minutes": "7"}));
     stock("Agfa APX 100 (1995), Refinal");
-    assert!(!state.get_has_development_times());
+    assert!(option(&app, "development").is_none());
     assert_eq!(time(), None);
 }
 

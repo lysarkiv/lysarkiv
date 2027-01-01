@@ -3,7 +3,7 @@ use film_model::data::profile::development_time_index;
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use crate::{AppWindow, Editor, FilmControlRow, FilmPackRow, FilmState};
+use crate::{AppWindow, Editor, FilmControlRow, FilmOptionRow, FilmPackRow, FilmState};
 
 pub(crate) mod browser;
 mod pack;
@@ -110,63 +110,97 @@ fn displayed_grade(look: &FilmLook) -> Option<PrintGrade> {
     })
 }
 
-fn sync_grade(state: &FilmState<'_>, look: Option<&FilmLook>) {
-    state.set_has_print_grades(look.is_some());
-    let grade = look.and_then(displayed_grade);
-    let custom = look.is_some() && grade.is_none();
-    state.set_grades(model(
-        custom
-            .then_some(SharedString::from("Custom"))
-            .into_iter()
-            .chain(PrintGrade::ALL.map(|grade| {
-                SharedString::from(if grade == PrintGrade::Two {
-                    "2 (Normal)"
-                } else {
-                    grade.id()
-                })
-            })),
-    ));
-    state.set_grade_ids(model(
-        custom
-            .then_some(SharedString::default())
-            .into_iter()
-            .chain(PrintGrade::ALL.map(|grade| SharedString::from(grade.id()))),
-    ));
-    state.set_grade_index(
-        grade
-            .and_then(|grade| PrintGrade::ALL.iter().position(|g| *g == grade))
-            .map_or(0, |index| index as i32),
-    );
+fn option_row(
+    label: &str,
+    kind: &str,
+    parameter: &str,
+    labels: impl IntoIterator<Item = SharedString>,
+    ids: impl IntoIterator<Item = SharedString>,
+    selected: i32,
+    enabled: bool,
+) -> FilmOptionRow {
+    FilmOptionRow {
+        label: label.into(),
+        kind: kind.into(),
+        parameter: parameter.into(),
+        labels: model(labels),
+        ids: model(ids),
+        selected,
+        enabled,
+        wide: false,
+        note: SharedString::default(),
+    }
 }
 
-fn sync_development(state: &FilmState<'_>, store: &FilmStore, look: Option<&FilmLook>) {
-    let Some((look, development)) =
-        look.and_then(|look| Some((look, store.development_times(&look.stock)?)))
-    else {
-        state.set_has_development_times(false);
-        return;
-    };
+fn grade_row(look: &FilmLook) -> FilmOptionRow {
+    let grade = displayed_grade(look);
+    let custom = grade.is_none();
+    FilmOptionRow {
+        note: "Lower grades soften contrast. Higher grades increase it.".into(),
+        ..option_row(
+            "Grade",
+            "grade",
+            "grade",
+            custom
+                .then_some(SharedString::from("Custom"))
+                .into_iter()
+                .chain(PrintGrade::ALL.map(|grade| {
+                    SharedString::from(if grade == PrintGrade::Two {
+                        "2 (Normal)"
+                    } else {
+                        grade.id()
+                    })
+                })),
+            custom
+                .then_some(SharedString::default())
+                .into_iter()
+                .chain(PrintGrade::ALL.map(|grade| SharedString::from(grade.id()))),
+            grade
+                .and_then(|grade| PrintGrade::ALL.iter().position(|g| *g == grade))
+                .map_or(0, |index| index as i32),
+            true,
+        )
+    }
+}
+
+fn development_row(store: &FilmStore, look: &FilmLook) -> Option<FilmOptionRow> {
+    let development = store.development_times(&look.stock)?;
     let times = &development.minutes;
     let normal = development_time_index(times, development.default);
     let selected = development_time_index(
         times,
         look.development_time.map(f64::from).or(development.default),
     );
-    state.set_development_labels(model(times.iter().enumerate().map(|(index, minutes)| {
-        let suffix = if Some(index) == normal {
-            " (Normal)"
-        } else {
-            ""
-        };
-        SharedString::from(format!("{minutes} min{suffix}"))
-    })));
-    state.set_development_ids(model(
-        times
-            .iter()
-            .map(|minutes| SharedString::from(minutes.to_string())),
-    ));
-    state.set_development_index(selected.map_or(-1, |index| index as i32));
-    state.set_has_development_times(true);
+    Some(FilmOptionRow {
+        wide: true,
+        ..option_row(
+            "Development",
+            "development",
+            "minutes",
+            times.iter().enumerate().map(|(index, minutes)| {
+                let suffix = if Some(index) == normal {
+                    " (Normal)"
+                } else {
+                    ""
+                };
+                SharedString::from(format!("{minutes} min{suffix}"))
+            }),
+            times
+                .iter()
+                .map(|minutes| SharedString::from(minutes.to_string())),
+            selected.map_or(-1, |index| index as i32),
+            true,
+        )
+    })
+}
+
+/// The dropdown row of `kind` (`paper`, `grade`, `table` or
+/// `development`) the Film panel shows, if any.
+pub(crate) fn option(app: &AppWindow, kind: &str) -> Option<FilmOptionRow> {
+    app.global::<FilmState>()
+        .get_options()
+        .iter()
+        .find(|row| row.kind == kind)
 }
 
 fn model<T: Clone + 'static>(values: impl IntoIterator<Item = T>) -> ModelRc<T> {
@@ -235,7 +269,7 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
         .unwrap_or_default();
     state.set_scans_slide(look.is_some_and(|look| store.scans_slide(look)));
     state.set_slide_view_gain(look.is_some_and(|look| look.slide_view_gain));
-    state.set_can_choose_paper(look.is_some_and(|look| look.paper.is_some()) || !papers.is_empty());
+    let can_choose_paper = look.is_some_and(|look| look.paper.is_some()) || !papers.is_empty();
     state.set_has_tables(!tables.is_empty());
     let paper_index = selection(
         &mut papers,
@@ -249,25 +283,33 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
         "Choose table",
         "",
     );
-    state.set_papers(model(
-        papers
-            .iter()
-            .map(|item| SharedString::from(store.paper_label(item))),
-    ));
-    state.set_paper_ids(model(
-        papers.iter().map(|item| SharedString::from(&item.sha256)),
-    ));
-    state.set_paper_index(paper_index);
-    state.set_tables(model(
-        tables.iter().map(|item| SharedString::from(&item.name)),
-    ));
-    state.set_table_ids(model(
-        tables.iter().map(|item| SharedString::from(&item.sha256)),
-    ));
-    state.set_table_index(table_index);
     let graded_look = look.filter(|look| store.has_print_grades(look));
-    sync_grade(&state, graded_look);
-    sync_development(&state, store, look);
+    let options = look.map_or_else(Vec::new, |look| {
+        let mut rows = vec![option_row(
+            "Output",
+            "paper",
+            "sha256",
+            papers
+                .iter()
+                .map(|item| SharedString::from(store.paper_label(item))),
+            papers.iter().map(|item| SharedString::from(&item.sha256)),
+            paper_index,
+            can_choose_paper,
+        )];
+        rows.extend(graded_look.map(grade_row));
+        rows.push(option_row(
+            "Table",
+            "table",
+            "sha256",
+            tables.iter().map(|item| SharedString::from(&item.name)),
+            tables.iter().map(|item| SharedString::from(&item.sha256)),
+            table_index,
+            !tables.is_empty(),
+        ));
+        rows.extend(development_row(store, look));
+        rows
+    });
+    set_options(&state, options);
     let controls: Vec<FilmControlRow> = look
         .cloned()
         .into_iter()
@@ -291,6 +333,27 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
         })
         .collect();
     set_controls(&state, controls);
+}
+
+/// Updates the Film panel's dropdown rows in place, so each keeps its
+/// instance (and the keyboard focus) as its data changes.
+fn set_options(state: &FilmState<'_>, rows: Vec<FilmOptionRow>) {
+    let current = state.get_options();
+    let Some(vec) = current.as_any().downcast_ref::<VecModel<FilmOptionRow>>() else {
+        state.set_options(model(rows));
+        return;
+    };
+    let len = rows.len();
+    for (index, row) in rows.into_iter().enumerate() {
+        if index >= vec.row_count() {
+            vec.push(row);
+        } else {
+            vec.set_row_data(index, row);
+        }
+    }
+    while vec.row_count() > len {
+        vec.remove(vec.row_count() - 1);
+    }
 }
 
 /// Changes only the rows that differ (#500). A new model would rebuild

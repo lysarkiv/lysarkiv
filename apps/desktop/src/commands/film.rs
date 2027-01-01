@@ -195,7 +195,7 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
             "A grade: 00, 0, 1, 2, 3, 4 or 5.",
         )),
         when(app, |app| {
-            editing(app) && app.global::<FilmState>().get_has_print_grades()
+            editing(app) && film::option(app, "grade").is_some()
         }),
         on_editor(editor, |editor, params| {
             let mut look = current(editor).ok_or("Choose a film stock first.")?;
@@ -226,7 +226,7 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
             "A measured time in minutes, as a string.",
         )),
         when(app, |app| {
-            editing(app) && app.global::<FilmState>().get_has_development_times()
+            editing(app) && film::option(app, "development").is_some()
         }),
         on_editor(editor, |editor, params| {
             let mut look = current(editor).ok_or("Choose a film stock first.")?;
