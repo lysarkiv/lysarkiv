@@ -217,9 +217,10 @@ brightening with a +2 EV correction. The unmodified RAFs select DR 100%
 and do not trigger that correction. Zero drift on those files shows only
 that those captures stayed unchanged; it does not mean V18 is neutral.
 A third recipe, `film`, is the typical edits plus a film look (#478):
-the starter pack's Portra 400 on Portra Endura through Arctic 2026,
-pinned by hash. Its row's `film_not_rendered` says why the film stage
-did not run (no film stage in the build, or the data not installed), or
+Portra 400 on Portra Endura through Arctic 2026 from starter pack 1.0.0.
+The recipe stays pinned by hash even though starter pack 1.1.0 uses
+Athanor 2027 for new looks. Its row's `film_not_rendered` says why the film
+stage did not run (no film stage in the build, or the data not installed), or
 is `null` when it did. The report finds the film data in the folder that
 `FILM_PACKS` names (#479), for example the starter pack downloaded with
 `gh release download starter-1.0.0 -R lysarkiv/film-profiles -D

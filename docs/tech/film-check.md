@@ -27,8 +27,9 @@ printed on its usual paper. Mid-grey is matched
 to the chart's: Camera exposure for a slide, Print exposure for a print, as
 the Film panel's brightness match does. It does not meter slides (the
 default **Film exposure** in Settings): its rules compare films at the
-same mid-grey, which the meter would not give. The table is Arctic 2026 unless
-`--table` names another.
+same mid-grey, which the meter would not give. The table is Athanor 2027
+unless `--table` names another. The Negs stocks pack includes both
+`athanor2027` and `arctic2026beta04`.
 
 **What it checks.**
 
@@ -80,7 +81,26 @@ for checks against other published charts. They are rendered, traced and
 written to the summary like the rest; the exposure match, saturation and
 the mean difference to Fotufilm still use the ColorChecker alone.
 
-**What it found first (December 2026).**
+**Athanor 2027 vs Arctic 2026 (beta04), January 2027.** Both runs used the
+same released packs (Starter 1.0.0, spektrafilm 1.0.0 and Negs stocks
+0.23.0-1df3b85), with the default render settings and filters solved again
+where needed. Both rendered 102 stock entries, passed all 30 saturation
+order checks, and passed every check on the five starter stocks.
+
+Arctic failed four grey checks and Athanor failed eight. Both flagged
+crossover in Pro 160NS, Reala 100 and Superia 200, and mid-grey chroma in
+Superia 1600. Athanor also put Superia 200 (2.07), Harman Phoenix 200
+(2.28) and both copies of Portra 800 Push 2 (2.27) over the mid-grey
+chroma limit of 2.0. The largest saturation change was Velvia 50 in
+the Negs pack, from 1.16 to 1.21. This comparison did not run Fotufilm
+or use starter 1.1.0.
+
+A separate run with Athanor and starter 1.1.0 passed every check on its
+five stocks, both on its own and alongside the other packs. Mid-grey
+chroma matched starter 1.0.0 on Athanor to two decimal places for all
+five stocks. The largest change was less than 0.00004 CIELAB chroma.
+
+**What it found first (December 2026, Arctic 2026 beta04).**
 
 - spektrafilm's own stocks and the starter pack pass the rules. Velvia 50
   (from Fotufilm) is the least saturated slide in the Negs pack and fails

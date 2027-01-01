@@ -41,7 +41,7 @@ type Chart = Vec<(String, [f64; 3])>;
 type Labs = Vec<[f64; 3]>;
 
 const RULES: &str = include_str!("../film-check.json");
-const DEFAULT_TABLE: &str = "arctic2026beta04";
+const DEFAULT_TABLE: &str = "athanor2027";
 /// The chart's colour patches and its greys between white and black, by index.
 const COLOURS: std::ops::Range<usize> = 0..18;
 const GREYS: std::ops::Range<usize> = 19..23;

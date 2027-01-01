@@ -54,13 +54,11 @@ be, where it sits in our pipeline, and how to keep the licences right.
   spektrafilm's data licence asks that its name is not used in product
   branding without asking, so the crate needs another name or Andrea
   Volpato's OK (see [Decisions](#open-decisions)).
-- **Spectral table: Arctic 2026 (beta04)**, licence not confirmed yet (see
-  [section 6](#6-data-and-licences)), from spektrafilm itself, with the
-  neutral print filters solved again for it. spektrafilm's filter values
-  were tuned with the Hanatos table, so with any other table greys print
-  slightly tinted (up to a\* −1.6, b\* −1.7 at mid-grey for Ektar on
-  Endura Premier); the solver takes 0.1 s and brings mid-grey back to
-  exactly neutral.
+- **Spectral table: Athanor 2027**, licensed CC BY-SA 4.0 (see
+  [section 6](#6-data-and-licences)). It replaces Arctic 2026 (beta04) in
+  starter pack 1.1.0, with neutral print filters solved for Athanor.
+  New looks use their pack's default table. Existing looks keep the table
+  they were saved with, pinned by hash.
 - **Speed.** On this Studio (M2 Ultra), Negs's GPU path renders 24 MP in 0.26 s and
   60 MP in 0.63 s with grain; our CPU port takes 1.6–4.0 s for 24 MP; Python spektrafilm takes 61 s for 24 MP. A GPU stage of
   our own, written for render-core, is the path to the targets in
@@ -92,8 +90,8 @@ the long side for the accuracy runs. Auto exposure is off everywhere. The
 same input makes the differences come from the engines only; the real
 adapter would feed our own render-core values (see
 [section 7](#7-where-it-sits-in-the-develop-pipeline)). Every engine uses
-the Arctic 2026 table, the CC BY-SA one this report recommends; the Hanatos
-table was downloaded only for the comparison in
+the Arctic 2026 table, the choice at the time; the Hanatos table was
+downloaded only for the comparison in
 [section 10](#10-how-stocks-and-tables-reach-the-app).
 
 Two settings:
@@ -418,9 +416,9 @@ changed. Negs's conversions of them are CC BY-SA 4.0 too, and Negs keeps a
 
 | Table | Source | Licence | Ship? |
 |---|---|---|---|
-| Arctic 2026 (beta04) | spektrafilm `experimental` data | Not confirmed (spektrafilm's README says CC BY-SA 4.0) | Yes, in the starter pack |
+| Arctic 2026 (beta04) | spektrafilm `experimental` data | Not confirmed (`NOASSERTION` in packs) | In older starter packs and other packs |
 | Mallett 2019 | spektrafilm `experimental` data, from Mallett and Yuksel's 2019 paper | Not confirmed (spektrafilm's README says CC BY-SA 4.0) | In a pack |
-| Athanor 2027 v1.0 | Paulo Cunha Martins, Alchemy Color | CC BY-SA 4.0 | In a pack |
+| Athanor 2027 v1.0 | [Paulo Cunha Martins - Alchemy Color (Athanor 2027)](https://github.com/alchemy-color/athanor) | CC BY-SA 4.0 (`LICENSE-DATA.md`) | Default and only table in starter pack 1.1.0; also in Negs stocks |
 | Hanatos 2025 | hanatos (vkdt), via spektrafilm | None stated | No. Add-from-file only, or regenerate with vkdt's BSD-2 tools |
 
 Arctic and Mallett carry no licence line of their own: their `.toml`
@@ -601,14 +599,23 @@ spektrafilm on the same machine (`docs/benchmarks.md`).
 
 Three ways in, all through the same loading and checking code.
 
-**Starter pack.** The starter set from section 2 (five stocks, two papers)
-and one table, Arctic 2026, about 8 MB in total. It is installed by hand
+**Starter pack.** Version 1.1.0 has the starter set from section 2 (five
+stocks, two papers) and one table, Athanor 2027. It is installed by hand
 (Settings ▸ Add Film Pack…), not built into the app. Its neutral print
-filters are solved for Arctic when the pack is built (below), and stored
-beside it.
+filters are solved for Athanor when the pack is built and stored beside
+the table.
 
-**Which table.** A grey ramp from −5 to +4 EV through four stock and paper
-pairs, and our three photos:
+**Which table.** We chose Athanor 2027 because it has a clear CC BY-SA 4.0
+licence and uses the same file format as Arctic. The
+[Athanor benchmarks](https://github.com/alchemy-color/athanor) compare
+both tables against measured spectra and 17 real negatives. Athanor was
+not materially worse in the reported tests: skin error was 0.023 vs
+0.063 stops, Munsell 0.102 vs 0.100, and natural objects 0.176 vs 0.193.
+Near-neutral roughness was 2.9 vs 10.2, and film-frame error was 0.037 vs
+0.039 RMS density (Athanor vs Arctic).
+
+**Earlier Arctic decision.** We compared a grey ramp from −5 to +4 EV
+through four stock and paper pairs, and our three photos:
 
 | Stock → paper | Hanatos: mean grey chroma (EV −3…+2), a\*/b\* at mid-grey | Arctic, Mallett, Athanor (equal on greys) |
 |---|---|---|
@@ -627,9 +634,9 @@ pairs, and our three photos:
 - On the photos, the tables differ in saturated colours. Against Hanatos,
   mean ΔE00: Arctic 1.7–2.6, Mallett 2.1–3.0, Athanor 1.6–3.2. Arctic is
   closest on average and comes from spektrafilm itself.
-- So: **Arctic 2026 (beta04), with re-solved filters.** No table setting
-  at first. "beta04" is in its name; pin the file by hash like everything
-  else.
+- That led to Arctic 2026 (beta04) with re-solved filters in starter pack
+  1.0.0. The photo comparison measured closeness to Hanatos, not accuracy
+  against measured spectra or real negatives. Hanatos is not ground truth.
 
 **Film packs.** A folder or `.zip`, added in Settings, from our profiles
 repository (like `raw-samples` in #402) or elsewhere:
@@ -663,8 +670,8 @@ repository's README (`lysarkiv/film-profiles`). In short:
 - `pack.toml` also has the credit lines to show (`credits`), the default
   table, and `neutral_solved_for`: the table the neutral filters were
   solved with. If the table in use differs, the app solves them again.
-  spektrafilm's and Negs's filters say `hanatos2025`; the starter pack's
-  say `arctic2026beta04`.
+  spektrafilm's and Negs's filters say `hanatos2025`; starter pack 1.1.0
+  says `athanor2027` (1.0.0 said `arctic2026beta04`).
 - The enlarger curves are spektrafilm data too: the default `TH-KG3` lamp
   reads Schott KG3, `TH-KG3-L` adds a lens curve. The Thorlabs dichroics
   are optional (the default enlarger uses analytic ones). Their licence is
@@ -673,11 +680,11 @@ repository's README (`lysarkiv/film-profiles`). In short:
   confirmed, and then `licence_note` says why.
 - A reader refuses a file that is not in `SOURCES.toml` or whose SHA-256
   differs.
-- Three packs so far: the starter pack (7.3 MB; 3.2 MB zipped),
+- The original three packs were the starter pack (7.3 MB; 3.2 MB zipped),
   spektrafilm's 31 profiles, and the 90 that Negs ships (commit 1df3b85,
-  after 0.23.0). Re-solving the starter filters for Arctic moved them by
-  at most 1.02 CC (Ektar 100 on Portra Endura) and prints mid-grey with
-  a\* and b\* at 0.00.
+  after 0.23.0). In starter pack 1.0.0, solving the filters for Arctic moved
+  them by at most 1.02 CC (Ektar 100 on Portra Endura) and brought mid-grey
+  a\* and b\* to 0.00.
 
 **Add from file.** Any spektrafilm profile (`.json`) or table (`.npy` and
 `.toml`) that people download themselves, like adding a LUT; also the way
@@ -801,7 +808,7 @@ Each step is a follow-up issue, split so lanes don't overlap:
    a crate (and later a repository) called `spektrafilm` is fine, or pick
    a neutral name such as `film-model` and describe it as "a Rust port of
    spektrafilm".
-3. **The starter pack's table:** Arctic 2026 (beta04) with re-solved filters.
+3. **The starter pack's table:** Decided, Athanor 2027 with re-solved filters.
 4. **The starter set:** Portra 400, Gold 200 and Ektar 100 on Portra
    Endura, Provia 100F scanned, Double-X on 2302.
 5. **Ask Andrea about "or later"** at the same time? Optional; it would
