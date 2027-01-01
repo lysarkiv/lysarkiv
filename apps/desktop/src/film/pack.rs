@@ -103,7 +103,11 @@ impl Source {
 
 #[derive(Clone, Debug)]
 pub(super) enum Kind {
-    Profile(ProfileInfo),
+    Profile {
+        info: ProfileInfo,
+        monochrome: bool,
+        graded: bool,
+    },
     Table {
         identifier: String,
         metadata_hash: String,
@@ -356,8 +360,14 @@ pub(super) fn validate(folder: &str, files: &Files) -> Result<Pack> {
                     has_presets = true;
                 }
                 path if path.starts_with("profiles/") && path.ends_with(".json") => {
-                    let info = Profile::load(bytes)?.info;
-                    return Ok(Some((info.name.clone(), Kind::Profile(info))));
+                    let profile = Profile::load(bytes)?;
+                    let name = profile.info.name.clone();
+                    let kind = Kind::Profile {
+                        monochrome: profile.has_monochrome_density(),
+                        graded: profile.has_calibrated_print_grades(),
+                        info: profile.info,
+                    };
+                    return Ok(Some((name, kind)));
                 }
                 path if path.starts_with("luts/spectral_upsampling/") && path.ends_with(".npy") => {
                     let sibling = path.strip_suffix(".npy").ok_or("Not an NPY path.")?;

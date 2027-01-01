@@ -373,10 +373,16 @@ fn tune(model: &mut Look, look: &FilmLook) {
     model.exposure_ev = f64::from(look.exposure_ev);
     model.camera_diffusion_strength = f64::from(look.diffusion) / 100.0;
     model.enlarger.print_exposure *= 2_f64.powf(f64::from(look.print_exposure_ev));
-    model.enlarger.y_filter_shift = f64::from(look.filtration_y);
-    model.enlarger.m_filter_shift = f64::from(look.filtration_m);
-    if let Some(filters) = look.neutral_filters {
-        model.enlarger.neutral_filters = filters.map(f64::from);
+    if let Some(grade) = look.print_grade
+        && matches!(&model.output, Output::Print(paper) if paper.has_calibrated_print_grades())
+    {
+        model.enlarger.neutral_filters = grade.filters().map(f64::from);
+    } else {
+        model.enlarger.y_filter_shift = f64::from(look.filtration_y);
+        model.enlarger.m_filter_shift = f64::from(look.filtration_m);
+        if let Some(filters) = look.neutral_filters {
+            model.enlarger.neutral_filters = filters.map(f64::from);
+        }
     }
     let couplers = f64::from(look.couplers) / 100.0;
     model.couplers.amount *= couplers;

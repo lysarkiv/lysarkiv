@@ -68,8 +68,8 @@ fn sort_choices(entries: &mut Vec<FilmData>) {
 impl Choice {
     fn matches(self, kind: &Kind) -> bool {
         match kind {
-            Kind::Profile(info) if pack::is_stock(info) => self == Self::Stock,
-            Kind::Profile(_) => self == Self::Paper,
+            Kind::Profile { info, .. } if pack::is_stock(info) => self == Self::Stock,
+            Kind::Profile { .. } => self == Self::Paper,
             Kind::Table { .. } => self == Self::Table,
         }
     }
@@ -374,7 +374,7 @@ impl FilmStore {
                     .iter()
                     .filter_map(|source| {
                         let entry = entries.get(source.path.as_str())?;
-                        let Kind::Profile(info) = &entry.kind else {
+                        let Kind::Profile { info, .. } = &entry.kind else {
                             return None;
                         };
                         pack::is_stock(info).then(|| BrowserStock {
@@ -456,7 +456,7 @@ impl FilmStore {
                 )
             })
             .ok_or("That film stock is not installed.")?;
-        let Kind::Profile(info) = &stock.kind else {
+        let Kind::Profile { info, .. } = &stock.kind else {
             return Err("Not a film stock.".into());
         };
         let table = pack.entries.iter().find(|entry| {
@@ -479,7 +479,7 @@ impl FilmStore {
     pub(crate) fn scans_slide(&self, look: &FilmLook) -> bool {
         look.paper.is_none()
             && self.find(Choice::Stock, &look.stock.sha256).is_ok_and(
-                |entry| matches!(&entry.kind, Kind::Profile(info) if info.polarity == Polarity::Positive),
+                |entry| matches!(&entry.kind, Kind::Profile { info, .. } if info.polarity == Polarity::Positive),
             )
     }
 
@@ -487,7 +487,7 @@ impl FilmStore {
         let Ok(stock) = self.find(Choice::Stock, &stock.sha256) else {
             return Vec::new();
         };
-        let Kind::Profile(info) = stock.kind else {
+        let Kind::Profile { info, .. } = stock.kind else {
             return Vec::new();
         };
         let mut papers = self
@@ -502,26 +502,110 @@ impl FilmStore {
         papers
     }
 
+    pub(super) fn paper_label(&self, paper: &FilmData) -> String {
+        let medium = match self
+            .find(Choice::Paper, &paper.sha256)
+            .map(|entry| entry.kind)
+        {
+            Ok(Kind::Profile {
+                monochrome: true, ..
+            }) => "B&W",
+            Ok(Kind::Profile { .. }) => "Colour",
+            _ => return paper.name.clone(),
+        };
+        format!("{} ({medium})", paper.name)
+    }
+
+    pub(crate) fn has_print_grades(&self, look: &FilmLook) -> bool {
+        look.paper.as_ref().is_some_and(|paper| {
+            self.find(Choice::Paper, &paper.sha256)
+                .is_ok_and(|entry| matches!(entry.kind, Kind::Profile { graded: true, .. }))
+        })
+    }
+
     pub(crate) fn set_paper(&self, look: &mut FilmLook, hash: Option<&str>) -> Result<()> {
         let Some(hash) = hash else {
             look.paper = None;
             look.neutral_filters = None;
+            look.print_grade = None;
             return Ok(());
         };
         let stock = self.find(Choice::Stock, &look.stock.sha256)?;
         let paper = self.find(Choice::Paper, hash)?;
         let table = self.find(Choice::Table, &look.table.sha256)?;
-        let Kind::Profile(info) = &stock.kind else {
+        let Kind::Profile { info, .. } = &stock.kind else {
             return Err("Not a film stock.".into());
         };
         let print = paper_for(info, &paper).ok_or("That paper cannot print the selected stock.")?;
+        let Kind::Profile {
+            monochrome, graded, ..
+        } = &paper.kind
+        else {
+            return Err("Not a print profile.".into());
+        };
         let Kind::Table { identifier, .. } = &table.kind else {
             return Err("Not a spectral table.".into());
         };
-        look.neutral_filters =
-            Some(self.neutral_filters(look, &paper.data, info, print, identifier)?);
+        let filters = if *monochrome {
+            self.monochrome_filters(look, &paper.data, info, print)?
+        } else {
+            self.neutral_filters(look, &paper.data, info, print, identifier)?
+        };
+        if look
+            .paper
+            .as_ref()
+            .is_none_or(|current| current.sha256 != hash)
+        {
+            look.print_grade = None;
+            if *graded {
+                look.filtration_m = 0.0;
+                look.filtration_y = 0.0;
+            }
+        }
+        look.neutral_filters = Some(filters);
         look.paper = Some(paper.data);
         Ok(())
+    }
+
+    fn monochrome_filters(
+        &self,
+        look: &FilmLook,
+        paper: &FilmData,
+        stock: &ProfileInfo,
+        print: &ProfileInfo,
+    ) -> Result<[f32; 3]> {
+        let packs = self.read();
+        let stock_pack = look
+            .presets
+            .as_ref()
+            .map(|preset| {
+                packs
+                    .values()
+                    .find(|pack| pack.presets.as_ref() == Some(preset))
+                    .ok_or("The film presets are not installed.")
+            })
+            .transpose()?;
+        let illuminant = stock_pack
+            .and_then(|pack| pack.manifest.filters.illuminant.as_deref())
+            .unwrap_or("TH-KG3");
+        let lookup = |pack: &Pack| {
+            pack.neutral
+                .as_ref()?
+                .get(&print.stock, illuminant, &stock.stock)
+        };
+        let base = stock_pack.and_then(lookup).or_else(|| {
+            packs
+                .values()
+                .filter(|pack| {
+                    pack.entries
+                        .iter()
+                        .any(|entry| entry.data.sha256 == paper.sha256)
+                })
+                .find_map(lookup)
+        });
+        Ok(base
+            .unwrap_or(film_model::data::presets::NeutralFilters::FALLBACK)
+            .map(|value| value as f32))
     }
 
     pub(crate) fn set_table(&self, look: &mut FilmLook, hash: &str) -> Result<()> {
@@ -592,10 +676,9 @@ fn usual_paper<'a>(
 }
 
 fn paper_for<'a>(stock: &ProfileInfo, entry: &'a Entry) -> Option<&'a ProfileInfo> {
-    if let Kind::Profile(paper) = &entry.kind
+    if let Kind::Profile { info: paper, .. } = &entry.kind
         && pack::can_print(stock)
         && !pack::is_stock(paper)
-        && stock.channel_model == paper.channel_model
     {
         Some(paper)
     } else {
@@ -627,8 +710,9 @@ fn check_table_conflicts(packs: &BTreeMap<String, Pack>, new_pack: &Pack) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::super::pack::tests::{files, folder};
+    use super::super::pack::tests::{files, folder, profile_json, table_toml};
     use super::*;
+    use develop_settings::film::PrintGrade;
 
     fn store() -> (tempfile::TempDir, FilmStore) {
         let temp = tempfile::tempdir().unwrap();
@@ -649,6 +733,121 @@ mod tests {
             .unwrap_or_default();
         names.sort();
         names
+    }
+
+    #[test]
+    fn mixed_output_choices_keep_silver_filters_without_solving() {
+        let (_temp, store) = store();
+        let mut fixture = files("mixed", "Flat");
+        let add = |files: &mut Files, path: &str, bytes: Vec<u8>| {
+            let source = format!(
+                "\n[[file]]\npath = \"{path}\"\nsha256 = \"{}\"\n",
+                pack::hash(&bytes)
+            );
+            files
+                .get_mut("SOURCES.toml")
+                .unwrap()
+                .extend(source.bytes());
+            files.insert(path.to_owned(), bytes);
+        };
+        for (id, stage, bw, silver) in [
+            ("bw_film", "filming", true, false),
+            ("colour_paper", "printing", false, false),
+            ("bw_paper", "printing", true, false),
+            ("ilford_multigrade_fb_classic", "printing", false, true),
+        ] {
+            let mut profile: serde_json::Value = serde_json::from_slice(&profile_json(id)).unwrap();
+            profile["info"]["stock"] = id.into();
+            profile["info"]["stage"] = stage.into();
+            if bw {
+                profile["info"]["channel_model"] = "bw".into();
+                for key in ["log_sensitivity", "channel_density", "density_curves"] {
+                    for row in profile["data"][key].as_array_mut().unwrap() {
+                        *row = serde_json::json!([row[0]]);
+                    }
+                }
+                for key in ["centers", "amplitudes", "sigmas"] {
+                    profile["data"]["density_curves_model"][key]
+                        .as_array_mut()
+                        .unwrap()
+                        .truncate(1);
+                }
+            } else if silver {
+                for row in profile["data"]["channel_density"].as_array_mut().unwrap() {
+                    *row = serde_json::json!([row[0], row[0], row[0]]);
+                }
+            }
+            add(
+                &mut fixture,
+                &format!("profiles/{id}.json"),
+                serde_json::to_vec(&profile).unwrap(),
+            );
+        }
+        add(
+            &mut fixture,
+            "filters/neutral_print_filters.json",
+            br#"{
+            "bw_paper":{"TH-KG3":{"synthetic":[0,40,60]}},
+            "colour_paper":{"TH-KG3":{"bw_film":[0,55,65]}}
+        }"#
+            .to_vec(),
+        );
+        add(
+            &mut fixture,
+            "luts/spectral_upsampling/other.npy",
+            film_model::data::npy::write_f32(&[4, 4, 81], &[0.4; 4 * 4 * 81]),
+        );
+        add(
+            &mut fixture,
+            "luts/spectral_upsampling/other.toml",
+            String::from_utf8(table_toml("Other"))
+                .unwrap()
+                .replace("flat", "other")
+                .into_bytes(),
+        );
+        fixture
+            .get_mut("pack.toml")
+            .unwrap()
+            .extend(b"\n[filters]\nneutral_solved_for = \"flat\"\n");
+        store.install_files("mixed-1.0.0", fixture).unwrap();
+        let find = |choice, name: &str| {
+            store
+                .choices(choice)
+                .into_iter()
+                .find(|item| item.name == name)
+                .unwrap()
+        };
+        let bw = find(Choice::Stock, "bw_film");
+        let colour = find(Choice::Stock, "Synthetic 100");
+        let colour_paper = find(Choice::Paper, "colour_paper");
+        let bw_paper = find(Choice::Paper, "bw_paper");
+        let ilford = find(Choice::Paper, "ilford_multigrade_fb_classic");
+
+        assert!(store.papers(&bw).contains(&colour_paper));
+        assert!(store.papers(&colour).contains(&bw_paper));
+        let mut look = store.new_look(&bw.sha256).unwrap();
+        store
+            .set_paper(&mut look, Some(&colour_paper.sha256))
+            .unwrap();
+        assert_eq!(look.neutral_filters, Some([0.0, 55.0, 65.0]));
+
+        let mut look = store.new_look(&colour.sha256).unwrap();
+        store.set_paper(&mut look, Some(&bw_paper.sha256)).unwrap();
+        assert_eq!(look.neutral_filters, Some([0.0, 40.0, 60.0]));
+        assert!(!store.has_print_grades(&look));
+        look.filtration_m = 12.0;
+        store.set_paper(&mut look, Some(&ilford.sha256)).unwrap();
+        assert_eq!(look.neutral_filters, Some([0.0, 50.0, 50.0]));
+        assert_eq!(look.filtration_m, 0.0);
+        assert!(store.has_print_grades(&look));
+        look.print_grade = Some(PrintGrade::Five);
+        let other = find(Choice::Table, "Other");
+        store.set_table(&mut look, &other.sha256).unwrap();
+        assert_eq!(look.table, other);
+        assert_eq!(look.neutral_filters, Some([0.0, 50.0, 50.0]));
+        assert_eq!(look.print_grade, Some(PrintGrade::Five));
+        store.set_paper(&mut look, None).unwrap();
+        assert_eq!(look.print_grade, None);
     }
 
     #[test]

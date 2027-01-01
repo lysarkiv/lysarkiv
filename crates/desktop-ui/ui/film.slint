@@ -45,6 +45,10 @@ export global FilmState {
     in property <[string]> papers;
     in property <[string]> paper-ids;
     in property <int> paper-index;
+    in property <bool> has-print-grades;
+    in property <[string]> grades;
+    in property <[string]> grade-ids;
+    in property <int> grade-index;
     in property <[string]> tables;
     in property <[string]> table-ids;
     in property <int> table-index;
@@ -54,6 +58,7 @@ export global FilmState {
 component FilmOption inherits HorizontalLayout {
     in property <string> label;
     in property <string> kind;
+    in property <string> parameter: "sha256";
     in property <[string]> labels;
     in property <[string]> ids;
     in property <int> selected;
@@ -79,7 +84,7 @@ component FilmOption inherits HorizontalLayout {
         current-index: root.selected;
         index-selected(index) => {
             if index >= 0 && index < root.ids.length && root.ids[index] != "" {
-                Commands.run("develop.film." + root.kind, "{\"sha256\":\"" + root.ids[index] + "\"}");
+                Commands.run("develop.film." + root.kind, "{\"" + root.parameter + "\":\"" + root.ids[index] + "\"}");
             }
             self.current-index = root.selected;
         }
@@ -152,6 +157,15 @@ export component FilmControls inherits VerticalLayout {
             label: "Output"; kind: "paper";
             enabled: root.enabled && FilmState.enabled && FilmState.can-choose-paper;
             labels: FilmState.papers; ids: FilmState.paper-ids; selected: FilmState.paper-index;
+        }
+        if FilmState.has-print-grades: VerticalLayout {
+            spacing: Metrics.space-xs;
+            FilmOption {
+                label: "Grade"; kind: "grade"; parameter: "grade";
+                enabled: root.enabled && FilmState.enabled;
+                labels: FilmState.grades; ids: FilmState.grade-ids; selected: FilmState.grade-index;
+            }
+            OptionNote { text: "Lower grades soften contrast. Higher grades increase it."; }
         }
         FilmOption {
             label: "Table"; kind: "table";

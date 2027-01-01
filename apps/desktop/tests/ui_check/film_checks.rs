@@ -1,6 +1,92 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
+    let Some(pack) = std::env::var_os("FILM_MULTIGRADE_PACK") else {
+        eprintln!("Skipping Multigrade UI check: set FILM_MULTIGRADE_PACK to the pack folder.");
+        return;
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let source = root.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let catalog = root.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.editor.set_data_root(Some(root));
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    run("film.pack.install", json!({"path": Path::new(&pack)}));
+    let app = ui.app.clone_strong();
+    let state = app.global::<FilmState>();
+    let stock = app
+        .global::<FilmBrowserState>()
+        .get_rows()
+        .iter()
+        .find(|row| !row.hash.is_empty())
+        .unwrap()
+        .hash;
+    run("develop.film.stock", json!({"sha256": stock.as_str()}));
+    run(
+        "develop.panel.show",
+        json!({"section": "film", "shown": true}),
+    );
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    let paper = state
+        .get_papers()
+        .iter()
+        .position(|name| name == "Ilford Multigrade FB Classic (B&W)")
+        .unwrap();
+    run(
+        "develop.film.paper",
+        json!({"sha256": state.get_paper_ids().row_data(paper).unwrap().as_str()}),
+    );
+    assert!(state.get_has_print_grades());
+    assert_eq!(
+        state
+            .get_grades()
+            .row_data(state.get_grade_index() as usize)
+            .unwrap(),
+        "2 (Normal)"
+    );
+    assert!(
+        !state
+            .get_controls()
+            .iter()
+            .any(|row| row.id.starts_with("filtration_"))
+    );
+    let editor = Rc::clone(&ui.editor);
+    let look = || {
+        editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .film
+            .clone()
+            .unwrap()
+    };
+    let before = look();
+    scroll_panel_to(&mut ui, "develop.section.film");
+    if crate::control::widgets::find(&app, "develop.film.grade").is_err() {
+        click_widget(&mut ui, "develop.section.film");
+    }
+    scroll_panel_to(&mut ui, "develop.film.grade");
+    click_widget(&mut ui, "develop.film.grade");
+    click_widget(&mut ui, "develop.film.grade.6");
+    assert_eq!(
+        look().print_grade,
+        Some(develop_settings::film::PrintGrade::Five)
+    );
+    assert_eq!(look().print_exposure_ev, before.print_exposure_ev);
+    run("edit.undo", json!({}));
+    assert_eq!(look(), before);
+    run("develop.film.paper", json!({"sha256": "scan"}));
+    assert!(!state.get_has_print_grades());
+}
+
 /// Both run in one test, in turn: the second installs the build's film
 /// stage, which is global, and the first checks the panel without one.
 #[test]

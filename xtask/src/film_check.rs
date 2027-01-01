@@ -530,11 +530,7 @@ fn usual_paper<'a>(
     std::iter::once(own)
         .chain(packs)
         .flat_map(|pack| pack.profiles.iter().map(move |p| (pack, p)))
-        .find(|(_, p)| {
-            p.info.stage == Stage::Printing
-                && p.info.stock == target
-                && p.info.channel_model == film.info.channel_model
-        })
+        .find(|(_, p)| p.info.stage == Stage::Printing && p.info.stock == target)
 }
 
 fn measure(
@@ -549,16 +545,16 @@ fn measure(
     let unmix = options
         .unmix
         .filter(|_| !print && film.info.channel_model == ChannelModel::Colour);
-    let (output, route) = if print {
+    let (output, route, paper_pack) = if print {
         let (paper_pack, paper) =
             usual_paper(film, pack, packs).ok_or("its usual paper is not installed")?;
-        let _ = paper_pack;
         (
             Output::Print(Box::new(paper.clone())),
             paper.info.stock.clone(),
+            Some(paper_pack),
         )
     } else {
-        (Output::Scan, "scan".to_owned())
+        (Output::Scan, "scan".to_owned(), None)
     };
     let filters = if pack.filters.kg3.is_some() {
         pack.filters.clone()
@@ -580,13 +576,25 @@ fn measure(
     look.develop_grey_referenced(options.grey_referenced)?;
     look.enlarger.illuminant = pack.illuminant.clone();
     look.apply_neutral_filters(pack.data.neutral_filters.as_ref());
-    if print
-        && film.info.channel_model == ChannelModel::Colour
-        && pack.neutral_solved_for.as_deref() != Some(options.table.as_str())
-    {
-        let shifts = look.solve_neutral_filter_shifts(table, &filters)?;
-        look.enlarger.neutral_filters[1] += shifts.m_filter_shift;
-        look.enlarger.neutral_filters[2] += shifts.y_filter_shift;
+    if let Output::Print(paper) = &look.output {
+        if paper.has_monochrome_density() {
+            let lookup = |pack: &Pack| {
+                pack.data.neutral_filters.as_ref()?.get(
+                    &paper.info.stock,
+                    &look.enlarger.illuminant,
+                    &film.info.stock,
+                )
+            };
+            if let Some(base) = lookup(pack).or_else(|| paper_pack.and_then(lookup)) {
+                look.enlarger.neutral_filters = base;
+            }
+        } else if film.info.channel_model == ChannelModel::Colour
+            && pack.neutral_solved_for.as_deref() != Some(options.table.as_str())
+        {
+            let shifts = look.solve_neutral_filter_shifts(table, &filters)?;
+            look.enlarger.neutral_filters[1] += shifts.m_filter_shift;
+            look.enlarger.neutral_filters[2] += shifts.y_filter_shift;
+        }
     }
     let base_print = look.enlarger.print_exposure;
     let target = luminance(decode_rgb(chart[MID_GREY].1));

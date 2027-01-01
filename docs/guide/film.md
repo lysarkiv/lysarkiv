@@ -31,13 +31,19 @@ or scan it. Film files aren't bundled with the app.
    the grip below the list to resize it. Film and Presets remember their
    heights separately.
 4. Negatives start with their usual paper if installed; slides are scanned.
-   For a negative, choose another compatible paper or **Scan** under
-   **Output**. Changing stock keeps your film settings and **Table** (if it
-   is still installed), which turns the photo's colours into spectra.
+   Under **Output**, choose **Scan** or print on any installed B&W or
+   colour paper, regardless of the negative. The label in parentheses
+   describes the paper, not the film. Changing stock keeps your film
+   settings and **Table** (if it is still installed), which turns the
+   photo's colours into spectra.
 5. Adjust camera exposure, grain, halation or diffusion. With paper
    selected, you can also change print exposure and the yellow and magenta
    filters. More print exposure gives a darker print, as in a darkroom.
    The filters are measured from neutral in Kodak CC units.
+   On Ilford Multigrade FB Classic, **Grade** replaces the filter sliders.
+   Choose a lower grade for softer contrast or a higher grade for harder
+   contrast; **2 (Normal)** is the standard starting point. **Custom**
+   means the print is still using saved filtration that does not match a grade.
    Diffusion softens detail and adds a glow around bright areas.
    The photo updates as you drag a slider, first as a quick draft and then
    in full once you stop. Each drag is one undo step.

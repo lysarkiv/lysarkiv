@@ -607,6 +607,26 @@ impl Profile {
         self.channel_density.cols
     }
 
+    /// One image dye (or silver), even when several emulsions make it.
+    pub fn has_monochrome_density(&self) -> bool {
+        let density = &self.channel_density;
+        (0..density.rows).all(|r| {
+            let [first, rest @ ..] = density.row(r) else {
+                return false;
+            };
+            rest.iter()
+                .all(|v| v == first || (v.is_nan() && first.is_nan()))
+        })
+    }
+
+    /// The paper for which Lysarkiv has measured enlarger settings by grade.
+    pub fn has_calibrated_print_grades(&self) -> bool {
+        self.info.stage == Stage::Printing
+            && self.info.stock == "ilford_multigrade_fb_classic"
+            && self.channels() == 3
+            && self.has_monochrome_density()
+    }
+
     /// Positive (reversal) material?
     pub fn is_positive(&self) -> bool {
         self.info.polarity == Polarity::Positive

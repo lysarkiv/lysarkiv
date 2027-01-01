@@ -122,6 +122,62 @@ impl std::fmt::Display for FilmModel {
     }
 }
 
+/// Measured grades for Ilford Multigrade FB Classic under the TH-KG3 enlarger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrintGrade {
+    #[serde(rename = "00")]
+    DoubleZero,
+    #[serde(rename = "0")]
+    Zero,
+    #[serde(rename = "1")]
+    One,
+    #[serde(rename = "2")]
+    Two,
+    #[serde(rename = "3")]
+    Three,
+    #[serde(rename = "4")]
+    Four,
+    #[serde(rename = "5")]
+    Five,
+}
+
+impl PrintGrade {
+    pub const ALL: [Self; 7] = [
+        Self::DoubleZero,
+        Self::Zero,
+        Self::One,
+        Self::Two,
+        Self::Three,
+        Self::Four,
+        Self::Five,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::DoubleZero => "00",
+            Self::Zero => "0",
+            Self::One => "1",
+            Self::Two => "2",
+            Self::Three => "3",
+            Self::Four => "4",
+            Self::Five => "5",
+        }
+    }
+
+    /// Absolute cyan, magenta and yellow enlarger filters, not shifts.
+    pub const fn filters(self) -> [f32; 3] {
+        match self {
+            Self::DoubleZero => [0.0, 0.0, 110.0],
+            Self::Zero => [0.0, 0.0, 68.0],
+            Self::One => [0.0, 0.0, 25.0],
+            Self::Two => [0.0, 11.0, 0.0],
+            Self::Three => [0.0, 40.0, 0.0],
+            Self::Four => [0.0, 114.0, 0.0],
+            Self::Five => [0.0, 229.0, 0.0],
+        }
+    }
+}
+
 /// A film look: which film data, which model and every Film setting.
 ///
 /// The settings are in the units the Film panel (#481) shows. Each is
@@ -153,6 +209,9 @@ pub struct FilmLook {
     /// fills them in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neutral_filters: Option<[f32; 3]>,
+    /// Overrides neutral filters and manual shifts on the calibrated paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print_grade: Option<PrintGrade>,
     /// Camera exposure, stops.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub exposure_ev: f32,
@@ -259,6 +318,7 @@ impl FilmLook {
             table,
             presets: None,
             neutral_filters: None,
+            print_grade: None,
             exposure_ev: 0.0,
             print_exposure_ev: 0.0,
             filtration_y: 0.0,
@@ -314,6 +374,7 @@ impl FilmLook {
             .transpose()?;
         if self.paper.is_none() {
             self.neutral_filters = None;
+            self.print_grade = None;
         }
         let non_finite = || SettingsError::NonFiniteValue { control: "film" };
         if let Some(filters) = &mut self.neutral_filters {
@@ -494,6 +555,33 @@ pub(crate) mod tests {
                 FilmData::new("33".repeat(32), "Arctic 2026"),
             )
         }
+    }
+
+    #[test]
+    fn choosing_print_grade_preserves_the_legacy_recipe_for_undo() {
+        let old = look();
+        let saved = serde_json::to_value(&old).unwrap();
+        assert!(saved.get("print_grade").is_none());
+        assert_eq!(serde_json::from_value::<FilmLook>(saved).unwrap(), old);
+
+        let mut document = crate::EditDocument::new(
+            crate::DevelopSettings::default(),
+            crate::EditHistory::default(),
+        );
+        assert!(document.set_film(Some(old.clone()), "Choose paper"));
+        let mut graded = old.clone();
+        graded.print_grade = Some(PrintGrade::Five);
+        let graded = graded.sanitized().unwrap();
+        assert_ne!(crate::film_key(&old), crate::film_key(&graded));
+        assert_eq!(serde_json::to_value(&graded).unwrap()["print_grade"], "5");
+        assert!(document.set_film(Some(graded.clone()), "Choose print grade"));
+        assert!(document.undo());
+        assert_eq!(document.committed().adjustments.film.as_ref(), Some(&old));
+        assert!(document.redo());
+        assert_eq!(
+            document.committed().adjustments.film.as_ref(),
+            Some(&graded)
+        );
     }
 
     #[test]

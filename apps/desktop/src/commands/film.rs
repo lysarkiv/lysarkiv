@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use develop_settings::film::FilmLook;
+use develop_settings::film::{FilmLook, PrintGrade};
 use slint::ComponentHandle;
 
 use super::develop::{editing, on_editor, when};
@@ -185,6 +185,37 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
     );
     registry.register(
         CommandSpec::new(
+            "develop.film.grade",
+            "Choose Print Grade",
+            "Changes the contrast grade of a calibrated variable-contrast paper.",
+        )
+        .param(ParamSpec::required(
+            "grade",
+            ParamKind::Text,
+            "A grade: 00, 0, 1, 2, 3, 4 or 5.",
+        )),
+        when(app, |app| {
+            editing(app) && app.global::<FilmState>().get_has_print_grades()
+        }),
+        on_editor(editor, |editor, params| {
+            let mut look = current(editor).ok_or("Choose a film stock first.")?;
+            if !editor.films.borrow().has_print_grades(&look) {
+                return Err(
+                    "Choose Ilford Multigrade FB Classic to set the print grade.".to_owned(),
+                );
+            }
+            let id = params.text("grade").ok_or("Choose a print grade.")?;
+            look.print_grade = Some(
+                PrintGrade::ALL
+                    .into_iter()
+                    .find(|grade| grade.id() == id)
+                    .ok_or("Choose a print grade from 00 to 5.")?,
+            );
+            change(editor, Some(look), "Choose print grade")
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "develop.film.table",
             "Choose Spectral Table",
             "Chooses the table that turns the photo's colours into spectra.",
@@ -266,6 +297,9 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
                 if let Some(value) = params.number(FilmLook::RANGES[control.range].0) {
                     if control.print && look.paper.is_none() {
                         return Err("Choose a paper to change print controls.".to_owned());
+                    }
+                    if control.is_filtration() {
+                        look.print_grade = None;
                     }
                     *(control.value)(&mut look) = value as f32;
                 }

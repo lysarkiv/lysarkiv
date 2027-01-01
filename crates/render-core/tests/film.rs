@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use develop_settings::film::PrintGrade;
 use develop_settings::{DevelopSettings, FilmData, FilmLook, film_key};
-use film_model::colour::delta_e2000_srgb;
+use film_model::colour::{delta_e2000_srgb, srgb_decode};
 use image_domain::{
     ColourGrading, FilmField, GradeRange, LookLut, Lut3d, LutInput, OutputSpace, PointCurve,
     ToneAdjustments, ToneCurves, Vignettes,
@@ -241,6 +242,106 @@ fn delta_e(a: &[f32], b: &[f32]) -> (f64, f64, f64) {
     d.sort_by(f64::total_cmp);
     let p999 = d[((d.len() - 1) as f64 * 0.999) as usize];
     (*d.last().unwrap(), mean, p999)
+}
+
+#[test]
+fn mixed_prints_and_multigrade_render_with_independent_channels() {
+    let Some(pack) = starter() else { return };
+    let starter_resolver = folder_resolver(&pack);
+    let bw_pack = std::env::var_os("FILM_MULTIGRADE_PACK").map(PathBuf::from);
+    let bw_resolver = bw_pack.as_deref().map(folder_resolver);
+    let adapter = FilmAdapter::new(move |hash| {
+        starter_resolver(hash).or_else(|| bw_resolver.as_ref().and_then(|resolve| resolve(hash)))
+    });
+    let device = film_gpu::headless_device();
+    assert!(device.is_some() || !required("FILM_GPU_REQUIRE_ADAPTER"));
+    let input = [
+        0.09, 0.09, 0.09, 0.184, 0.184, 0.184, 0.35, 0.35, 0.35, 0.5, 0.2, 0.1, 0.1, 0.5, 0.2, 0.2,
+        0.1, 0.5,
+    ];
+    let render = |look: &FilmLook, compare_gpu: bool| {
+        let request = FilmRequest {
+            key: film_key(look),
+            seed: 0,
+            input: &input,
+            width: input.len() / 3,
+            height: 1,
+            origin: (0, 0),
+            pitch_um: 20.0,
+            full_pitch_um: 20.0,
+            output: OutputSpace::Srgb,
+        };
+        let cpu = adapter.render_cpu(&request).unwrap();
+        assert!(cpu.iter().all(|sample| sample.is_finite()));
+        if compare_gpu && let Some((dev, queue)) = &device {
+            let gpu = adapter.render_gpu(Some((dev, queue)), &request).unwrap();
+            assert!(gpu.iter().all(|sample| sample.is_finite()));
+            let (max, _, _) = delta_e(&cpu, &gpu);
+            assert!(max < 0.05, "CPU/GPU ΔE00 {max}");
+        }
+        cpu
+    };
+    let assert_monochrome = |rgb: &[f32]| {
+        for p in rgb.chunks_exact(3) {
+            assert!(
+                (p[0] - p[1]).abs() < 0.002 && (p[2] - p[1]).abs() < 0.002,
+                "{p:?}"
+            );
+        }
+    };
+    let profile = |pack: &Path, stock: &str| {
+        FilmData::new(sha(&pack.join(format!("profiles/{stock}.json"))), stock)
+    };
+    let mut bw_on_colour = look(&pack, "kodak_doublex");
+    bw_on_colour.grain_amount = 0.0;
+    let colour = render(&bw_on_colour, true);
+    assert_ne!(&colour[..3], &colour[6..9]);
+    for stock in STOCKS {
+        let mut negative = look(&pack, stock);
+        negative.paper = Some(profile(&pack, "kodak_2302"));
+        negative.grain_amount = 0.0;
+        assert_monochrome(&render(&negative, true));
+    }
+
+    if let Some(bw_pack) = bw_pack {
+        let mut look = look(&pack, "kodak_portra_400");
+        look.stock = profile(&bw_pack, "kodak_technical_pan_technidol");
+        look.paper = Some(profile(&bw_pack, "ilford_multigrade_fb_classic"));
+        look.presets = Some(FilmData::new(presets_pin(&bw_pack).unwrap(), "B&W presets"));
+        look.neutral_filters = Some([0.0, 50.0, 50.0]);
+        look.grain_amount = 0.0;
+        let mut ranges = Vec::new();
+        for grade in PrintGrade::ALL {
+            look.print_grade = Some(grade);
+            assert_monochrome(&render(&look, true));
+            // ISO paper range is measured in enlarger exposure, not
+            // across a fixed pair of scene values on the negative.
+            let density = |ev| {
+                let mut probe = look.clone();
+                probe.print_exposure_ev = ev;
+                let green = render(&probe, false)[4];
+                -srgb_decode(f64::from(green)).log10()
+            };
+            let (base, max) = (density(-10.0), density(10.0));
+            let exposure_at = |target| {
+                let (mut lo, mut hi) = (-10.0, 10.0);
+                for _ in 0..14 {
+                    let mid = (lo + hi) * 0.5;
+                    if density(mid) < target {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                (lo + hi) * 0.5
+            };
+            ranges.push(exposure_at(base + (max - base) * 0.9) - exposure_at(base + 0.04));
+        }
+        assert!(
+            ranges.windows(2).all(|pair| pair[0] > pair[1]),
+            "{ranges:?}"
+        );
+    }
 }
 
 /// The three #336 stocks on three fixture RAWs: the film the export

@@ -1,4 +1,4 @@
-use develop_settings::film::{FilmData, FilmLook, FilmStatus};
+use develop_settings::film::{FilmData, FilmLook, FilmStatus, PrintGrade};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -90,6 +90,57 @@ pub(crate) const CONTROLS: &[Control] = &[
     },
 ];
 
+impl Control {
+    pub(crate) fn is_filtration(&self) -> bool {
+        matches!(
+            FilmLook::RANGES[self.range].0,
+            "filtration_y" | "filtration_m"
+        )
+    }
+}
+
+fn displayed_grade(look: &FilmLook) -> Option<PrintGrade> {
+    look.print_grade.or_else(|| {
+        let [c, m, y] = look.neutral_filters?;
+        let filters = [c, m + look.filtration_m, y + look.filtration_y];
+        if matches!(filters, [0.0, 50.0, 50.0] | [0.0, 0.0, 0.0]) {
+            return Some(PrintGrade::Two);
+        }
+        PrintGrade::ALL
+            .into_iter()
+            .find(|grade| grade.filters() == filters)
+    })
+}
+
+fn sync_grade(state: &FilmState<'_>, look: Option<&FilmLook>) {
+    state.set_has_print_grades(look.is_some());
+    let grade = look.and_then(displayed_grade);
+    let custom = look.is_some() && grade.is_none();
+    state.set_grades(model(
+        custom
+            .then_some(SharedString::from("Custom"))
+            .into_iter()
+            .chain(PrintGrade::ALL.map(|grade| {
+                SharedString::from(if grade == PrintGrade::Two {
+                    "2 (Normal)"
+                } else {
+                    grade.id()
+                })
+            })),
+    ));
+    state.set_grade_ids(model(
+        custom
+            .then_some(SharedString::default())
+            .into_iter()
+            .chain(PrintGrade::ALL.map(|grade| SharedString::from(grade.id()))),
+    ));
+    state.set_grade_index(
+        grade
+            .and_then(|grade| PrintGrade::ALL.iter().position(|g| *g == grade))
+            .map_or(0, |index| index as i32),
+    );
+}
+
 fn model<T: Clone + 'static>(values: impl IntoIterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(values.into_iter().collect::<Vec<_>>()))
 }
@@ -171,7 +222,9 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
         "",
     );
     state.set_papers(model(
-        papers.iter().map(|item| SharedString::from(&item.name)),
+        papers
+            .iter()
+            .map(|item| SharedString::from(store.paper_label(item))),
     ));
     state.set_paper_ids(model(
         papers.iter().map(|item| SharedString::from(&item.sha256)),
@@ -184,23 +237,28 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
         tables.iter().map(|item| SharedString::from(&item.sha256)),
     ));
     state.set_table_index(table_index);
+    let graded_look = look.filter(|look| store.has_print_grades(look));
+    sync_grade(&state, graded_look);
     let controls: Vec<FilmControlRow> = look
         .cloned()
         .into_iter()
         .flat_map(|mut look| {
-            CONTROLS.iter().map(move |control| {
-                let (id, min, max) = FilmLook::RANGES[control.range];
-                FilmControlRow {
-                    id: id.into(),
-                    label: control.label.into(),
-                    unit: control.unit.into(),
-                    min,
-                    max,
-                    default_value: control.default,
-                    value: *(control.value)(&mut look),
-                    adjustable: !control.print || look.paper.is_some(),
-                }
-            })
+            CONTROLS
+                .iter()
+                .filter(|control| graded_look.is_none() || !control.is_filtration())
+                .map(move |control| {
+                    let (id, min, max) = FilmLook::RANGES[control.range];
+                    FilmControlRow {
+                        id: id.into(),
+                        label: control.label.into(),
+                        unit: control.unit.into(),
+                        min,
+                        max,
+                        default_value: control.default,
+                        value: *(control.value)(&mut look),
+                        adjustable: !control.print || look.paper.is_some(),
+                    }
+                })
         })
         .collect();
     set_controls(&state, controls);
@@ -585,8 +643,15 @@ pub(crate) fn stock_look(
     let mut look = store.new_look(hash).map_err(|error| error.to_string())?;
     if let Some(current) = current {
         let mut source = current.clone();
+        let keep_grade = current.paper == look.paper;
+        let graded = store.has_print_grades(&look);
         for control in CONTROLS {
-            *(control.value)(&mut look) = *(control.value)(&mut source);
+            if !graded || keep_grade || !control.is_filtration() {
+                *(control.value)(&mut look) = *(control.value)(&mut source);
+            }
+        }
+        if keep_grade && graded {
+            look.print_grade = current.print_grade;
         }
         if current.table.sha256 != look.table.sha256
             && store.resolve(&current.table.sha256).is_some()
@@ -601,10 +666,26 @@ pub(crate) fn stock_look(
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameCache, LastMatched};
-    use develop_settings::film::{FilmData, FilmLook};
+    use super::{FrameCache, LastMatched, displayed_grade};
+    use develop_settings::film::{FilmData, FilmLook, PrintGrade};
     use std::rc::Rc;
     use std::sync::Arc;
+
+    #[test]
+    fn displayed_grade_recognizes_defaults_without_rewriting_custom_filtration() {
+        let mut look = FilmLook::new(
+            FilmData::new("stock", "Film"),
+            Some(FilmData::new("paper", "Ilford Multigrade FB Classic")),
+            FilmData::new("table", "Table"),
+        );
+        look.neutral_filters = Some([0.0, 50.0, 50.0]);
+        assert_eq!(displayed_grade(&look), Some(PrintGrade::Two));
+        look.filtration_m = 12.0;
+        assert_eq!(displayed_grade(&look), None);
+        look.print_grade = Some(PrintGrade::Five);
+        assert_eq!(displayed_grade(&look), Some(PrintGrade::Five));
+        assert_eq!(look.filtration_m, 12.0);
+    }
 
     #[test]
     fn a_frame_is_kept_for_its_own_photo_only() {
