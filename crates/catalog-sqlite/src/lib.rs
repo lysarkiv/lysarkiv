@@ -101,7 +101,7 @@ pub use library::{
     Availability, CacheEntry, CaptureFacts, ColorLabel, Culling, ExposureTime, FileIdentity, Flag,
     IndexOutcome, IndexState, IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter,
     PhotoMetadata, PreviewKind, PreviewOrigin, Registered, RootId, RowFacts, ScanId, ScanOutcome,
-    ScanSummary, SourceFile, Storage,
+    ScanRegistration, ScanSummary, SourceFile, Storage,
 };
 pub use lightroom::{
     BackfillCatalog, BackfillPhoto, DEVELOP_IMPORT_LABEL, DevelopDeltaE, DevelopImport,

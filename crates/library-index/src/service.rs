@@ -72,13 +72,13 @@ use std::time::Duration;
 use catalog_sqlite::{
     CatalogError, ExposureTime, FileIdentity, GoneTwin, ImportChoice, IndexOutcome, IndexState,
     IndexedPhoto, Library, LibraryPhoto, LibraryRoot, PhotoFilter, PhotoId, PhotoImportId,
-    PhotoMetadata, PreviewOrigin, ScanId, ScanOutcome, SourceFile, Storage, ThumbnailKeeping,
-    Volume, VolumeId, VolumeKind, VolumeState,
+    PhotoMetadata, PreviewOrigin, ScanId, ScanOutcome, ScanRegistration, SourceFile, Storage,
+    ThumbnailKeeping, Volume, VolumeId, VolumeKind, VolumeState,
 };
 use raw_loader::{CaptureMetadata, InspectOptions, RawDecodeError, RawDecoder};
 use render_core::export::CaptureTime;
 
-use crate::discover::{Discovery, file_identity, fingerprint};
+use crate::discover::{Discovery, file_identity, fingerprint, fingerprint_if_current};
 use crate::monitor::{Holder, RefreshReason, VolumeHandle};
 use crate::mounts::{Mount, MountSource, PROBE_DEADLINE, Reach, SystemMounts, with_deadline};
 use crate::offline::IndexPreviews;
@@ -1846,13 +1846,28 @@ impl ScanContext {
             }
             batch = (batch * 2).min(MAX_BATCH);
             progress.discovered += files.len() as u64;
+            let sample = |file: &SourceFile| match fingerprint_if_current(file) {
+                Ok(sample) => sample,
+                Err(error) => {
+                    eprintln!(
+                        "library: checking fingerprint of {}: {error}",
+                        file.path.display()
+                    );
+                    None
+                }
+            };
             let registered = match &files_from {
                 Files::Walk(_) => {
                     let (mut registered, new) = if self.adds() {
-                        (library.register(scan, &files)?, 0)
+                        library.register_scanned(scan, &files, ScanRegistration::All, sample)?
                     } else {
                         let moved = moved_files(&files, library.gone_twins(&files)?);
-                        library.register_known(scan, &files, &moved)?
+                        library.register_scanned(
+                            scan,
+                            &files,
+                            ScanRegistration::Known(&moved),
+                            sample,
+                        )?
                     };
                     // Besides new files a check leaves alone, only what an
                     // Add import left out is not registered.
@@ -1879,7 +1894,11 @@ impl ScanContext {
                     }
                     registered
                 }
-                Files::Feed { .. } => library.register_chosen(scan, &files)?,
+                Files::Feed { .. } => {
+                    library
+                        .register_scanned(scan, &files, ScanRegistration::Chosen, sample)?
+                        .0
+                }
             };
             if let Some(import) = self.import() {
                 let ids: Vec<PhotoId> = registered

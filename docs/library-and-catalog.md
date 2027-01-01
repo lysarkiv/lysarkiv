@@ -296,9 +296,10 @@ replacing the archive file with a backup while the app is closed.
 **Photos and identity.** A `photos` row gives each canonical source path a
 stable UUID the first time a scan finds it or the desktop app opens it. Its
 file identity is size, modification time (ns) and an OS change token (device,
-inode and change time on Unix); a difference in any of them means the file
-changed. Separately, `fingerprint` is `sha256-headtail-v1:` over the size and
-the first and last 64 KiB: cheap enough for every file, it distinguishes
+inode and change time on Unix). If only the change time differs, the scan
+checks the content fingerprint. When it matches, the scan saves the new
+token without re-indexing the photo. The `sha256-headtail-v1:` fingerprint
+covers the size and the first and last 64 KiB: cheap enough for every file, it distinguishes
 edited or replaced files and is meant for later move detection. It is not a
 full-content hash; whole-file hashing (for transfer verification and
 duplicate detection) is deferred until transfers exist. Moves are not yet

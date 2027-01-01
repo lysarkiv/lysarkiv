@@ -70,15 +70,30 @@ fn change_token(metadata: &fs::Metadata) -> String {
 pub fn fingerprint(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
+    fingerprint_file(&mut file, size)
+}
+
+/// Do not use a fingerprint sampled from a different version than the listing.
+pub(crate) fn fingerprint_if_current(source: &SourceFile) -> io::Result<Option<String>> {
+    let mut file = File::open(&source.path)?;
+    if file_identity(&file.metadata()?) != source.identity {
+        return Ok(None);
+    }
+    let sample = fingerprint_file(&mut file, source.identity.byte_size)?;
+    let after = fs::symlink_metadata(&source.path)?;
+    Ok((after.is_file() && file_identity(&after) == source.identity).then_some(sample))
+}
+
+fn fingerprint_file(file: &mut File, size: u64) -> io::Result<String> {
     let mut hasher = Sha256::new();
     hasher.update(size.to_le_bytes());
     let mut buffer = vec![0; FINGERPRINT_SPAN as usize];
-    let head = read_up_to(&mut file, &mut buffer)?;
+    let head = read_up_to(file, &mut buffer)?;
     hasher.update(&buffer[..head]);
     if size > FINGERPRINT_SPAN {
         let start = (size - FINGERPRINT_SPAN).max(head as u64);
         file.seek(SeekFrom::Start(start))?;
-        let tail = read_up_to(&mut file, &mut buffer)?;
+        let tail = read_up_to(file, &mut buffer)?;
         hasher.update(&buffer[..tail]);
     }
     Ok(format!("{FINGERPRINT_SCHEME}:{}", hex(&hasher.finalize())))
