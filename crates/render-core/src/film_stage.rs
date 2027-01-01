@@ -377,6 +377,7 @@ fn tune(model: &mut Look, look: &FilmLook) {
         && matches!(&model.output, Output::Print(paper) if paper.has_calibrated_print_grades())
     {
         model.enlarger.neutral_filters = grade.filters().map(f64::from);
+        model.enlarger.print_exposure *= 2_f64.powf(f64::from(grade.print_exposure_offset_ev()));
     } else {
         model.enlarger.y_filter_shift = f64::from(look.filtration_y);
         model.enlarger.m_filter_shift = f64::from(look.filtration_m);

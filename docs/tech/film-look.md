@@ -26,8 +26,10 @@ settings schema 29) holds one film look, or nothing:
   without a paper, or until the store fills them in.
 - `print_grade`: optional calibrated Ilford Multigrade FB Classic grade,
   stored as a string (`"00"`, `"0"` through `"5"`). An explicit grade
-  sets absolute C/M/Y filtration instead of adding offsets to neutral.
-  If absent, the saved filter settings still apply.
+  sets absolute C/M/Y filtration instead of adding offsets to neutral,
+  and a fixed print exposure offset for that grade that keeps mid grey
+  at its grade 2 density. The offset is not stored in
+  `print_exposure_ev`. If absent, the saved filter settings still apply.
 - The Film settings, each left out at its default: `exposure_ev`
   (−5…5), `print_exposure_ev` (−3…3), `filtration_y` and `filtration_m`
   (−100…100 CC), `couplers`, `halation` and `grain_amount` (0…200 % of

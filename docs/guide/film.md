@@ -42,7 +42,9 @@ or scan it. Film files aren't bundled with the app.
    The filters are measured from neutral in Kodak CC units.
    On Ilford Multigrade FB Classic, **Grade** replaces the filter sliders.
    Choose a lower grade for softer contrast or a higher grade for harder
-   contrast; **2 (Normal)** is the standard starting point. **Custom**
+   contrast; **2 (Normal)** is the standard starting point. Changing the
+   grade keeps mid grey about as bright, so only the contrast changes, and
+   **Print exposure** stays where you set it. **Custom**
    means the print is still using saved filtration that does not match a grade.
    Some B&W films also have a **Development** menu. It lists measured
    development times only, with the profile's standard time marked **Normal**.

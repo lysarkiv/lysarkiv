@@ -397,6 +397,32 @@ fn mixed_prints_and_multigrade_render_with_independent_channels() {
         look.neutral_filters = Some([0.0, 50.0, 50.0]);
         look.grain_amount = 0.0;
         let table = pack.join("luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc.npy");
+        // Each grade's exposure offset keeps mid grey where grade 2 prints
+        // it, without moving the Print exposure setting.
+        for stock in ["kodak_technical_pan_technidol", "kodak_tmax_100_d76"] {
+            let mut probe = look.clone();
+            probe.stock = profile(&bw_pack, stock);
+            probe.print_exposure_ev = 0.0;
+            let mid = |grade| {
+                let mut p = probe.clone();
+                p.print_grade = Some(grade);
+                let rgb = render(&p, true);
+                -srgb_decode(f64::from(rgb[4])).log10()
+            };
+            let normal = mid(PrintGrade::Two);
+            let mids: Vec<(PrintGrade, f64)> =
+                PrintGrade::ALL.iter().map(|&g| (g, mid(g))).collect();
+            let report = mids
+                .iter()
+                .map(|(g, d)| format!("{}: {d:.3}", g.id()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("{stock} mid grey density by grade: {report}");
+            assert!(
+                mids.iter().all(|(_, d)| (d - normal).abs() <= 0.02),
+                "{stock}: mid grey must stay within 0.02 D of grade 2 ({normal:.3}): {report}"
+            );
+        }
         let mut paper = Vec::new();
         let mut viewed = Vec::new();
         for grade in PrintGrade::ALL {

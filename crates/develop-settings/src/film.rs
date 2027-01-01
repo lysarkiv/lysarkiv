@@ -176,6 +176,21 @@ impl PrintGrade {
             Self::Five => [0.0, 229.0, 0.0],
         }
     }
+
+    /// Print exposure, in stops, that keeps mid grey at its grade 2 density.
+    /// It is applied with the grade's filters and never added to the Print
+    /// exposure setting, so that setting stays put when the grade changes.
+    pub const fn print_exposure_offset_ev(self) -> f32 {
+        match self {
+            Self::DoubleZero => -1.05,
+            Self::Zero => -0.61,
+            Self::One => -0.21,
+            Self::Two => 0.0,
+            Self::Three => 0.13,
+            Self::Four => 0.17,
+            Self::Five => 0.17,
+        }
+    }
 }
 
 /// A film look: which film data, which model and every Film setting.
