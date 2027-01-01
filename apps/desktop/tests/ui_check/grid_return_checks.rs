@@ -75,6 +75,52 @@ pub(super) fn close(workspace: PathBuf, ui: Harness, library: Rc<RefCell<Library
 }
 
 #[test]
+fn grid_scrollbar_tracks_the_viewport_and_drags_to_the_end() {
+    require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
+    let (workspace, mut ui, library) = open_grid("grid-scrollbar");
+    let app = ui.app.clone_strong();
+    let state = app.global::<LibraryState>();
+    let (x, y, width, height) = crate::control::widgets::find(&app, "grid")
+        .expect("grid")
+        .rect();
+    let gutter_x = x + width - 4.0;
+    let middle = y + height / 2.0;
+    let pixel_at = |ui: &Harness, y: f32| ui.pixel(gutter_x as u32, y as u32);
+    let track = pixel_at(&ui, y + height - 12.0);
+
+    assert_eq!(state.get_viewport_y(), 0.0);
+    assert_ne!(pixel_at(&ui, y + 12.0), track);
+    ui.dispatch(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(x + width / 2.0, middle),
+        delta_x: 0.0,
+        delta_y: -height,
+    });
+    settle_layout(&mut ui);
+    assert!(state.get_viewport_y() < 0.0, "the wheel scrolls the grid");
+    assert_eq!(pixel_at(&ui, y + 12.0), track);
+
+    // Return to the top, grab the visible thumb, then drag it past the end.
+    state.set_viewport_y(0.0);
+    settle_layout(&mut ui);
+    ui.press(gutter_x, y + 12.0);
+    assert_eq!(
+        state.get_viewport_y(),
+        0.0,
+        "grabbing the thumb doesn't jump"
+    );
+    ui.dispatch(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(gutter_x, y + height + 20.0),
+    });
+    ui.release(gutter_x, y + height + 20.0);
+    settle_layout(&mut ui);
+    assert!((state.get_viewport_y() + state.get_content_height() - height).abs() < 0.5);
+    assert_current_visible(&ui, 119);
+    assert_ne!(pixel_at(&ui, y + height - 12.0), track);
+
+    close(workspace, ui, library);
+}
+
+#[test]
 fn grid_return_keeps_position_and_reveals_the_current_photo() {
     require_raw_fixtures!(["pentax-k10d-iso100.pef"]);
     let (workspace, mut ui, library) = open_grid("grid-return");
