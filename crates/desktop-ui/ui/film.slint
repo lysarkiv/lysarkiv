@@ -98,7 +98,7 @@ component FilmOption inherits HorizontalLayout {
 
 // A note that takes no room when empty: an `if` body costs about 15 KB.
 component FilmNote inherits OptionNote {
-    max-height: root.text == "" ? 0px : 100000px;
+    height: root.text == "" ? 0px : self.preferred-height;
 }
 
 component FilmSliderRow inherits VerticalLayout {
@@ -133,7 +133,6 @@ component FilmSliderRow inherits VerticalLayout {
         reset => { root.set(root.control.default-value, false); root.drag-value = root.control.value; }
     }
     FilmNote {
-        visible: self.text != "";
         text: root.control.id == "print_exposure_ev" && root.control.adjustable
             ? "More print exposure gives a darker print, as in a darkroom." : "";
     }
@@ -174,7 +173,6 @@ export component FilmControls inherits VerticalLayout {
                 labels: option.labels; ids: option.ids; selected: option.selected;
             }
             FilmNote {
-                visible: self.text != "";
                 text: option.note;
             }
         }

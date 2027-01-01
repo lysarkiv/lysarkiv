@@ -100,6 +100,22 @@ fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
         click_widget(&mut ui, "develop.section.film");
     }
     scroll_panel_to(&mut ui, "develop.film.grade");
+    // An empty note takes no room (notes are not in `if` bodies): Output's
+    // row has none and Grade's has one. Slider rows use the same FilmNote.
+    let rect = |id: &str| crate::control::widgets::find(&app, id).expect(id).rect();
+    let gap = |above: &str, below: &str| {
+        let (_, top, _, height) = rect(above);
+        rect(below).1 - (top + height)
+    };
+    let (empty, noted) = (
+        gap("develop.film.paper", "develop.film.grade"),
+        gap("develop.film.grade", "develop.film.table"),
+    );
+    assert!(empty <= 4.5, "an empty note leaves {empty} px under Output");
+    assert!(
+        noted > empty + 8.0,
+        "Grade's note is {noted} px, Output's {empty} px"
+    );
     click_widget(&mut ui, "develop.film.grade");
     click_widget(&mut ui, "develop.film.grade.6");
     assert_eq!(
