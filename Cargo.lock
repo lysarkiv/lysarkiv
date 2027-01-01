@@ -4079,6 +4079,7 @@ dependencies = [
  "image-domain",
  "jxl-color",
  "jxl-oxide",
+ "libc",
  "lysarkiv-env",
  "photo-metadata",
  "rawler",

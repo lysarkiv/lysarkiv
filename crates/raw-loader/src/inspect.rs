@@ -160,7 +160,7 @@ impl RawDecoder {
         let path = path.as_ref();
         supported_extension(path)?;
         let crate::large::Opened { source, large, .. } =
-            contain_panic(path, || crate::large::open(path))??;
+            contain_panic(path, || crate::large::open(path, None))??;
         inspect_opened(&source, large.as_ref(), path, options)
     }
 
@@ -174,7 +174,7 @@ impl RawDecoder {
     ) -> Option<(EmbeddedPreview, ExifOrientation)> {
         let path = path.as_ref();
         supported_extension(path).ok()?;
-        let source = RawSource::new(path).ok()?;
+        let source = crate::source::open(path, None).ok()?;
         let maker = Maker::of_file(source.buf());
         // A maker's own JPEG first: rawler panics on some of these files
         // (an X3F's image data is unimplemented).
