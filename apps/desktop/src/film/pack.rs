@@ -7,7 +7,7 @@ use develop_settings::film::{FilmData, FilmModel};
 use film_model::data::{
     filter::{FilterCurve, Scale},
     presets::{CouplerPresets, GrainPresets, NeutralFilters},
-    profile::{Polarity, Profile, ProfileInfo, Stage},
+    profile::{ChannelModel, Polarity, Profile, ProfileInfo, Stage},
     table::SpectralTable,
 };
 use serde::{Deserialize, Serialize};
@@ -372,13 +372,7 @@ pub(super) fn validate(folder: &str, files: &Files) -> Result<Pack> {
                     let kind = Kind::Profile {
                         monochrome: profile.has_monochrome_density(),
                         graded: profile.has_calibrated_print_grades(),
-                        development: profile
-                            .development_time
-                            .filter(|times| is_stock(&profile.info) && times.len() > 1)
-                            .map(|minutes| DevelopmentTimes {
-                                minutes,
-                                default: profile.default_development_time,
-                            }),
+                        development: development_times(&profile),
                         info: profile.info,
                     };
                     return Ok(Some((name, kind)));
@@ -476,6 +470,20 @@ pub(super) fn is_stock(info: &ProfileInfo) -> bool {
 
 pub(super) fn can_print(info: &ProfileInfo) -> bool {
     is_stock(info) && info.polarity == Polarity::Negative
+}
+
+/// The measured development times offered for a B&W film stock, when it
+/// has more than one.
+fn development_times(profile: &Profile) -> Option<DevelopmentTimes> {
+    let minutes = profile.development_time.clone()?;
+    (is_stock(&profile.info)
+        && profile.info.channel_model == ChannelModel::Bw
+        && profile.channels() == 1
+        && minutes.len() > 1)
+        .then(|| DevelopmentTimes {
+            minutes,
+            default: profile.default_development_time,
+        })
 }
 
 #[cfg(test)]
@@ -620,6 +628,36 @@ scene_illuminant = "D65"
             .iter()
             .map(|(path, bytes)| (format!("{root}/{path}"), bytes.clone()))
             .collect()
+    }
+
+    #[test]
+    fn development_times_are_offered_for_bw_film_stocks_only() {
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&profile_json("Synthetic B&W")).unwrap();
+        json["info"]["channel_model"] = "bw".into();
+        for key in ["log_sensitivity", "channel_density"] {
+            for row in json["data"][key].as_array_mut().unwrap() {
+                *row = serde_json::json!([row[0]]);
+            }
+        }
+        json["data"]["development_time"] = serde_json::json!([5.0, 7.0, 11.0]);
+        json["data"]["default_development_time"] = 7.0.into();
+        let bw = Profile::load(&serde_json::to_vec(&json).unwrap()).unwrap();
+        let times = development_times(&bw).expect("B&W film with three times");
+        assert_eq!(times.minutes, [5.0, 7.0, 11.0]);
+        assert_eq!(times.default, Some(7.0));
+
+        // The loader refuses development times on a colour film, so build
+        // one in memory to check the gate does not rely on that.
+        let mut colour = bw.clone();
+        colour.info.channel_model = ChannelModel::Colour;
+        assert!(development_times(&colour).is_none());
+        let mut paper = bw.clone();
+        paper.info.stage = Stage::Printing;
+        assert!(development_times(&paper).is_none());
+        let mut single = bw;
+        single.development_time = Some(vec![7.0]);
+        assert!(development_times(&single).is_none());
     }
 
     #[test]
