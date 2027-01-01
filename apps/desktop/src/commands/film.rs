@@ -216,6 +216,40 @@ pub(crate) fn register(registry: &Registry, app: &AppWindow, editor: &Rc<Editor>
     );
     registry.register(
         CommandSpec::new(
+            "develop.film.development",
+            "Choose Film Development",
+            "Chooses one of the film profile's measured development times.",
+        )
+        .param(ParamSpec::required(
+            "minutes",
+            ParamKind::Text,
+            "A measured time in minutes, as a string.",
+        )),
+        when(app, |app| {
+            editing(app) && app.global::<FilmState>().get_has_development_times()
+        }),
+        on_editor(editor, |editor, params| {
+            let mut look = current(editor).ok_or("Choose a film stock first.")?;
+            let development = editor
+                .films
+                .borrow()
+                .development_times(&look.stock)
+                .ok_or("This film does not have a choice of development times.")?;
+            let minutes = params
+                .text("minutes")
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|time| {
+                    *time > 0.0
+                        && *time <= f64::from(FilmLook::MAX_DEVELOPMENT_TIME)
+                        && development.minutes.contains(time)
+                })
+                .ok_or("Choose one of the film's measured development times.")?;
+            look.development_time = Some(minutes as f32);
+            change(editor, Some(look), "Choose film development")
+        }),
+    );
+    registry.register(
+        CommandSpec::new(
             "develop.film.table",
             "Choose Spectral Table",
             "Chooses the table that turns the photo's colours into spectra.",

@@ -1,4 +1,5 @@
 use develop_settings::film::{FilmData, FilmLook, FilmStatus, PrintGrade};
+use film_model::data::profile::development_time_index;
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -103,9 +104,6 @@ fn displayed_grade(look: &FilmLook) -> Option<PrintGrade> {
     look.print_grade.or_else(|| {
         let [c, m, y] = look.neutral_filters?;
         let filters = [c, m + look.filtration_m, y + look.filtration_y];
-        if matches!(filters, [0.0, 50.0, 50.0] | [0.0, 0.0, 0.0]) {
-            return Some(PrintGrade::Two);
-        }
         PrintGrade::ALL
             .into_iter()
             .find(|grade| grade.filters() == filters)
@@ -139,6 +137,36 @@ fn sync_grade(state: &FilmState<'_>, look: Option<&FilmLook>) {
             .and_then(|grade| PrintGrade::ALL.iter().position(|g| *g == grade))
             .map_or(0, |index| index as i32),
     );
+}
+
+fn sync_development(state: &FilmState<'_>, store: &FilmStore, look: Option<&FilmLook>) {
+    let Some((look, development)) =
+        look.and_then(|look| Some((look, store.development_times(&look.stock)?)))
+    else {
+        state.set_has_development_times(false);
+        return;
+    };
+    let times = &development.minutes;
+    let normal = development_time_index(times, development.default);
+    let selected = development_time_index(
+        times,
+        look.development_time.map(f64::from).or(development.default),
+    );
+    state.set_development_labels(model(times.iter().enumerate().map(|(index, minutes)| {
+        let suffix = if Some(index) == normal {
+            " (Normal)"
+        } else {
+            ""
+        };
+        SharedString::from(format!("{minutes} min{suffix}"))
+    })));
+    state.set_development_ids(model(
+        times
+            .iter()
+            .map(|minutes| SharedString::from(minutes.to_string())),
+    ));
+    state.set_development_index(selected.map_or(-1, |index| index as i32));
+    state.set_has_development_times(true);
 }
 
 fn model<T: Clone + 'static>(values: impl IntoIterator<Item = T>) -> ModelRc<T> {
@@ -239,6 +267,7 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
     state.set_table_index(table_index);
     let graded_look = look.filter(|look| store.has_print_grades(look));
     sync_grade(&state, graded_look);
+    sync_development(&state, store, look);
     let controls: Vec<FilmControlRow> = look
         .cloned()
         .into_iter()
@@ -653,6 +682,16 @@ pub(crate) fn stock_look(
         if keep_grade && graded {
             look.print_grade = current.print_grade;
         }
+        look.development_time = current.development_time.filter(|time| {
+            store
+                .development_times(&look.stock)
+                .is_some_and(|development| {
+                    development
+                        .minutes
+                        .iter()
+                        .any(|minutes| *minutes as f32 == *time)
+                })
+        });
         if current.table.sha256 != look.table.sha256
             && store.resolve(&current.table.sha256).is_some()
         {
@@ -672,13 +711,17 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn displayed_grade_recognizes_defaults_without_rewriting_custom_filtration() {
+    fn displayed_grade_distinguishes_calibrated_and_legacy_filtration() {
         let mut look = FilmLook::new(
             FilmData::new("stock", "Film"),
             Some(FilmData::new("paper", "Ilford Multigrade FB Classic")),
             FilmData::new("table", "Table"),
         );
         look.neutral_filters = Some([0.0, 50.0, 50.0]);
+        assert_eq!(displayed_grade(&look), None);
+        look.neutral_filters = Some([0.0, 0.0, 0.0]);
+        assert_eq!(displayed_grade(&look), None);
+        look.neutral_filters = Some(PrintGrade::Two.filters());
         assert_eq!(displayed_grade(&look), Some(PrintGrade::Two));
         look.filtration_m = 12.0;
         assert_eq!(displayed_grade(&look), None);

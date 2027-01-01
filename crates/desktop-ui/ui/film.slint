@@ -49,6 +49,10 @@ export global FilmState {
     in property <[string]> grades;
     in property <[string]> grade-ids;
     in property <int> grade-index;
+    in property <bool> has-development-times;
+    in property <[string]> development-labels;
+    in property <[string]> development-ids;
+    in property <int> development-index;
     in property <[string]> tables;
     in property <[string]> table-ids;
     in property <int> table-index;
@@ -57,6 +61,7 @@ export global FilmState {
 
 component FilmOption inherits HorizontalLayout {
     in property <string> label;
+    in property <length> label-width: 58px;
     in property <string> kind;
     in property <string> parameter: "sha256";
     in property <[string]> labels;
@@ -65,7 +70,7 @@ component FilmOption inherits HorizontalLayout {
     in property <bool> enabled;
     spacing: Metrics.space-xs;
     Text {
-        width: 58px;
+        width: root.label-width;
         text: root.label;
         color: Palette.text;
         font-size: Metrics.font-body;
@@ -171,6 +176,11 @@ export component FilmControls inherits VerticalLayout {
             label: "Table"; kind: "table";
             enabled: root.enabled && FilmState.enabled && FilmState.has-tables;
             labels: FilmState.tables; ids: FilmState.table-ids; selected: FilmState.table-index;
+        }
+        if FilmState.has-development-times: FilmOption {
+            label: "Development"; label-width: 92px; kind: "development"; parameter: "minutes";
+            enabled: root.enabled && FilmState.enabled;
+            labels: FilmState.development-labels; ids: FilmState.development-ids; selected: FilmState.development-index;
         }
         for row in FilmState.controls: FilmSliderRow {
             control: row;

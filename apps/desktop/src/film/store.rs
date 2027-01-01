@@ -6,11 +6,11 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use develop_settings::film::{FilmData, FilmLook, FilmStatus};
+use develop_settings::film::{FilmData, FilmLook, FilmStatus, PrintGrade};
 use film_model::data::profile::{ChannelModel, Polarity, ProfileInfo};
 use serde::Serialize;
 
-use super::pack::{self, Entry, Files, Kind, Manifest, Pack, Source, Sources};
+use super::pack::{self, DevelopmentTimes, Entry, Files, Kind, Manifest, Pack, Source, Sources};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -523,6 +523,14 @@ impl FilmStore {
         })
     }
 
+    pub(crate) fn development_times(&self, stock: &FilmData) -> Option<DevelopmentTimes> {
+        let Kind::Profile { development, .. } = self.find(Choice::Stock, &stock.sha256).ok()?.kind
+        else {
+            return None;
+        };
+        development
+    }
+
     pub(crate) fn set_paper(&self, look: &mut FilmLook, hash: Option<&str>) -> Result<()> {
         let Some(hash) = hash else {
             look.paper = None;
@@ -556,7 +564,7 @@ impl FilmStore {
             .as_ref()
             .is_none_or(|current| current.sha256 != hash)
         {
-            look.print_grade = None;
+            look.print_grade = graded.then_some(PrintGrade::Two);
             if *graded {
                 look.filtration_m = 0.0;
                 look.filtration_y = 0.0;
@@ -838,6 +846,7 @@ mod tests {
         look.filtration_m = 12.0;
         store.set_paper(&mut look, Some(&ilford.sha256)).unwrap();
         assert_eq!(look.neutral_filters, Some([0.0, 50.0, 50.0]));
+        assert_eq!(look.print_grade, Some(PrintGrade::Two));
         assert_eq!(look.filtration_m, 0.0);
         assert!(store.has_print_grades(&look));
         look.print_grade = Some(PrintGrade::Five);

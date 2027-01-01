@@ -2,7 +2,8 @@
 //! pack (`lysarkiv/film-profiles`, `starter-1.0.0`) unpacked in the folder
 //! `FILM_PACKS` names (or that folder itself). Without it the tests print a
 //! note and pass, unless `FILM_MODEL_REQUIRE_DATA=1`; without a GPU adapter
-//! they do too, unless `FILM_GPU_REQUIRE_ADAPTER=1`.
+//! they do too, unless `FILM_GPU_REQUIRE_ADAPTER=1`. The mixed print test
+//! also uses the `FILM_MULTIGRADE_PACK` folder to check Ilford grades.
 
 #![cfg(feature = "film")]
 
@@ -249,6 +250,13 @@ fn mixed_prints_and_multigrade_render_with_independent_channels() {
     let Some(pack) = starter() else { return };
     let starter_resolver = folder_resolver(&pack);
     let bw_pack = std::env::var_os("FILM_MULTIGRADE_PACK").map(PathBuf::from);
+    if bw_pack.is_none() {
+        assert!(
+            !required("FILM_MODEL_REQUIRE_DATA"),
+            "FILM_MODEL_REQUIRE_DATA=1 but FILM_MULTIGRADE_PACK is not set"
+        );
+        eprintln!("note: FILM_MULTIGRADE_PACK is not set; skipping the Ilford grade renders");
+    }
     let bw_resolver = bw_pack.as_deref().map(folder_resolver);
     let adapter = FilmAdapter::new(move |hash| {
         starter_resolver(hash).or_else(|| bw_resolver.as_ref().and_then(|resolve| resolve(hash)))

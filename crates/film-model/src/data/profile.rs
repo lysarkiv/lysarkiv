@@ -641,17 +641,10 @@ impl Profile {
         let Some(times) = &self.development_time else {
             return p;
         };
-        let index = match requested.or(self.default_development_time) {
-            None => (times.len() - 1) / 2,
-            Some(t) => {
-                let mut best = 0;
-                for (i, x) in times.iter().enumerate() {
-                    if (x - t).abs() < (times[best] - t).abs() {
-                        best = i;
-                    }
-                }
-                best
-            }
+        let Some(index) =
+            development_time_index(times, requested.or(self.default_development_time))
+        else {
+            return p;
         };
         p.development_time = Some(vec![times[index]]);
         if p.base_density.cols > 1 {
@@ -672,6 +665,26 @@ impl Profile {
         p.model.alphas = self.model.alphas.as_ref().map(pick);
         p
     }
+}
+
+/// Index of the nearest measured time, with the first curve winning ties.
+/// Without a requested time, use the lower middle curve.
+pub fn development_time_index(times: &[f64], requested: Option<f64>) -> Option<usize> {
+    if times.is_empty() {
+        return None;
+    }
+    Some(match requested {
+        None => (times.len() - 1) / 2,
+        Some(time) => {
+            let mut best = 0;
+            for (index, candidate) in times.iter().enumerate().skip(1) {
+                if (candidate - time).abs() < (times[best] - time).abs() {
+                    best = index;
+                }
+            }
+            best
+        }
+    })
 }
 
 #[cfg(test)]

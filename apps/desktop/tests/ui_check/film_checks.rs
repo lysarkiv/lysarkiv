@@ -1,10 +1,22 @@
 use super::*;
 use serde_json::json;
 
+fn multigrade_pack() -> Option<PathBuf> {
+    let path = std::env::var_os("FILM_MULTIGRADE_PACK").map(PathBuf::from);
+    if path.is_none() {
+        assert_ne!(
+            std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(),
+            Ok("1"),
+            "set FILM_MULTIGRADE_PACK to the pack folder"
+        );
+        eprintln!("Skipping Multigrade UI check: set FILM_MULTIGRADE_PACK to the pack folder.");
+    }
+    path
+}
+
 #[test]
 fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
-    let Some(pack) = std::env::var_os("FILM_MULTIGRADE_PACK") else {
-        eprintln!("Skipping Multigrade UI check: set FILM_MULTIGRADE_PACK to the pack folder.");
+    let Some(pack) = multigrade_pack() else {
         return;
     };
     let workspace = tempfile::tempdir().unwrap();
@@ -69,6 +81,14 @@ fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
             .unwrap()
     };
     let before = look();
+    assert_eq!(
+        before.print_grade,
+        Some(develop_settings::film::PrintGrade::Two)
+    );
+    let steps = ui.editor.edits.borrow().document().history().len();
+    run("develop.film.grade", json!({"grade": "2"}));
+    assert_eq!(look(), before);
+    assert_eq!(ui.editor.edits.borrow().document().history().len(), steps);
     scroll_panel_to(&mut ui, "develop.section.film");
     if crate::control::widgets::find(&app, "develop.film.grade").is_err() {
         click_widget(&mut ui, "develop.section.film");
@@ -85,6 +105,96 @@ fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
     assert_eq!(look(), before);
     run("develop.film.paper", json!({"sha256": "scan"}));
     assert!(!state.get_has_print_grades());
+}
+
+#[test]
+fn film_development_uses_measured_times_and_follows_the_stock() {
+    let Some(pack) = multigrade_pack() else {
+        return;
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let source = root.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let catalog = root.join("catalog.sqlite3");
+    let mut ui = Harness::new(&catalog, &source);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.editor.set_data_root(Some(root));
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    run("film.pack.install", json!({"path": pack}));
+    let app = ui.app.clone_strong();
+    let state = app.global::<FilmState>();
+    let stock = |name: &str| {
+        let row = app
+            .global::<FilmBrowserState>()
+            .get_rows()
+            .iter()
+            .find(|row| row.name == name && !row.hash.is_empty())
+            .expect(name);
+        run("develop.film.stock", json!({"sha256": row.hash.as_str()}));
+    };
+    let editor = Rc::clone(&ui.editor);
+    let time = || {
+        editor
+            .edits
+            .borrow()
+            .document()
+            .committed()
+            .adjustments
+            .film
+            .as_ref()
+            .unwrap()
+            .development_time
+    };
+
+    stock("Kodak T-Max 400, D-76");
+    assert_eq!(
+        state.get_development_labels().iter().collect::<Vec<_>>(),
+        ["6 min", "8 min (Normal)", "11 min"]
+    );
+    assert_eq!(state.get_development_index(), 1);
+    assert_eq!(time(), None);
+    assert!(
+        commands
+            .execute("develop.film.development", &json!({"minutes": "9"}))
+            .is_err()
+    );
+    run(
+        "develop.panel.show",
+        json!({"section": "film", "shown": true}),
+    );
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    scroll_panel_to(&mut ui, "develop.section.film");
+    if crate::control::widgets::find(&app, "develop.film.development").is_err() {
+        click_widget(&mut ui, "develop.section.film");
+    }
+    scroll_panel_to(&mut ui, "develop.film.development");
+    click_widget(&mut ui, "develop.film.development");
+    click_widget(&mut ui, "develop.film.development.0");
+    assert_eq!(time(), Some(6.0));
+    run("edit.undo", json!({}));
+    assert_eq!(time(), None);
+    assert_eq!(state.get_development_index(), 1);
+    run("edit.redo", json!({}));
+    assert_eq!(time(), Some(6.0));
+
+    stock("Kodak T-Max P3200, D-76");
+    assert_eq!(time(), Some(6.0));
+    assert_eq!(
+        state.get_development_labels().iter().collect::<Vec<_>>(),
+        ["6 min", "8 min (Normal)", "10 min", "12 min"]
+    );
+    stock("Kodak Plus-X 125, D-76");
+    assert_eq!(time(), None);
+    assert_eq!(
+        state.get_development_labels().iter().collect::<Vec<_>>(),
+        ["5 min", "7 min (Normal)", "11 min"]
+    );
+    run("develop.film.development", json!({"minutes": "7"}));
+    stock("Agfa APX 100 (1995), Refinal");
+    assert!(!state.get_has_development_times());
+    assert_eq!(time(), None);
 }
 
 /// Both run in one test, in turn: the second installs the build's film

@@ -107,11 +107,18 @@ pub(super) enum Kind {
         info: ProfileInfo,
         monochrome: bool,
         graded: bool,
+        development: Option<DevelopmentTimes>,
     },
     Table {
         identifier: String,
         metadata_hash: String,
     },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DevelopmentTimes {
+    pub minutes: Vec<f64>,
+    pub default: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -365,6 +372,13 @@ pub(super) fn validate(folder: &str, files: &Files) -> Result<Pack> {
                     let kind = Kind::Profile {
                         monochrome: profile.has_monochrome_density(),
                         graded: profile.has_calibrated_print_grades(),
+                        development: profile
+                            .development_time
+                            .filter(|times| is_stock(&profile.info) && times.len() > 1)
+                            .map(|minutes| DevelopmentTimes {
+                                minutes,
+                                default: profile.default_development_time,
+                            }),
                         info: profile.info,
                     };
                     return Ok(Some((name, kind)));

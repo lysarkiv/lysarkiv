@@ -44,6 +44,9 @@ or scan it. Film files aren't bundled with the app.
    Choose a lower grade for softer contrast or a higher grade for harder
    contrast; **2 (Normal)** is the standard starting point. **Custom**
    means the print is still using saved filtration that does not match a grade.
+   Some B&W films also have a **Development** menu. It lists measured
+   development times only, with the profile's standard time marked **Normal**.
+   The T-Max P3200 D-76 curves are measured at 24 °C.
    Diffusion softens detail and adds a glow around bright areas.
    The photo updates as you drag a slider, first as a quick draft and then
    in full once you stop. Each drag is one undo step.
