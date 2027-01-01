@@ -245,6 +245,84 @@ fn delta_e(a: &[f32], b: &[f32]) -> (f64, f64, f64) {
     (*d.last().unwrap(), mean, p999)
 }
 
+/// ISO R of the paper alone at `filters` (C, M, Y): visual density against
+/// log10 exposure through the enlarger, from 0.04 over base to 0.9 of the
+/// density range, times 100 (ISO 6846, as Ilford's sheets give it).
+fn paper_iso_range(bw_pack: &Path, table: &Path, filters: [f32; 3]) -> f64 {
+    use film_model::data::{filter::FilterCurve, filter::Scale, profile::Profile};
+    use film_model::{EnlargerFilters, Look, Output, StockData, couplers::iso_visual};
+    let read = |path: PathBuf| std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    let profile = |name: &str| {
+        Profile::load(&read(bw_pack.join(format!("profiles/{name}.json")))).expect(name)
+    };
+    let paper = profile("ilford_multigrade_fb_classic");
+    let enlarger_filters = EnlargerFilters {
+        kg3: Some(
+            FilterCurve::from_csv(
+                &read(bw_pack.join("filters/heat_absorbing/schott/KG3.csv")),
+                Scale::Fraction,
+            )
+            .unwrap(),
+        ),
+        lens: None,
+        dichroics: None,
+    };
+    let table = film_model::data::table::SpectralTable::load(
+        &read(table.to_path_buf()),
+        &read(table.with_extension("toml")),
+    )
+    .unwrap();
+    let mut look = Look::new(
+        profile("kodak_technical_pan_technidol"),
+        Output::Print(Box::new(paper)),
+        &StockData::default(),
+    )
+    .unwrap();
+    look.enlarger.neutral_filters = filters.map(f64::from);
+    let plan = look.plan(&table, &enlarger_filters).unwrap();
+    let print = plan.print.as_ref().expect("a print plan");
+    const WL: usize = 81;
+    // A clear step wedge: each emulsion's exposure under this light.
+    let offsets: Vec<f64> = (0..print.channels)
+        .map(|c| {
+            let raw: f64 = (0..WL)
+                .map(|i| print.light[i] * print.sensitivity[c * WL + i])
+                .sum();
+            raw.max(1e-30).log10()
+        })
+        .collect();
+    let scan = &plan.scan;
+    let density = |log_e: f64| {
+        let spectrum: Vec<f64> = (0..WL)
+            .map(|i| {
+                scan.base_density[i]
+                    + (0..print.channels)
+                        .map(|c| {
+                            print.curves[c].eval(log_e + offsets[c])
+                                * scan.channel_density[c * WL + i]
+                        })
+                        .sum::<f64>()
+            })
+            .collect();
+        iso_visual(&spectrum)
+    };
+    let (lo, hi) = (-30.0, 30.0);
+    let (base, max) = (density(lo), density(hi));
+    let exposure_at = |target: f64| {
+        let (mut a, mut b) = (lo, hi);
+        for _ in 0..60 {
+            let mid = (a + b) * 0.5;
+            if density(mid) < target {
+                a = mid;
+            } else {
+                b = mid;
+            }
+        }
+        (a + b) * 0.5
+    };
+    (exposure_at(base + (max - base) * 0.9) - exposure_at(base + 0.04)) * 100.0
+}
+
 #[test]
 fn mixed_prints_and_multigrade_render_with_independent_channels() {
     let Some(pack) = starter() else { return };
@@ -318,12 +396,16 @@ fn mixed_prints_and_multigrade_render_with_independent_channels() {
         look.presets = Some(FilmData::new(presets_pin(&bw_pack).unwrap(), "B&W presets"));
         look.neutral_filters = Some([0.0, 50.0, 50.0]);
         look.grain_amount = 0.0;
-        let mut ranges = Vec::new();
+        let table = pack.join("luts/spectral_upsampling/arctic2026beta04_reflectance_xy_tc.npy");
+        let mut paper = Vec::new();
+        let mut viewed = Vec::new();
         for grade in PrintGrade::ALL {
             look.print_grade = Some(grade);
             assert_monochrome(&render(&look, true));
-            // ISO paper range is measured in enlarger exposure, not
-            // across a fixed pair of scene values on the negative.
+            paper.push(paper_iso_range(&bw_pack, &table, grade.filters()));
+            // The same range read from the print as displayed, through the
+            // viewing light and output conversion, stepping print exposure
+            // in stops.
             let density = |ev| {
                 let mut probe = look.clone();
                 probe.print_exposure_ev = ev;
@@ -343,11 +425,37 @@ fn mixed_prints_and_multigrade_render_with_independent_channels() {
                 }
                 (lo + hi) * 0.5
             };
-            ranges.push(exposure_at(base + (max - base) * 0.9) - exposure_at(base + 0.04));
+            let stops = exposure_at(base + (max - base) * 0.9) - exposure_at(base + 0.04);
+            viewed.push(f64::from(stops) * std::f64::consts::LOG10_2 * 100.0);
         }
+        let report = |ranges: &[f64]| {
+            PrintGrade::ALL
+                .iter()
+                .zip(ranges)
+                .map(|(grade, r)| format!("{}: R{r:.0}", grade.id()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (paper_report, viewed_report) = (report(&paper), report(&viewed));
+        println!("Multigrade paper ISO ranges: {paper_report}");
+        println!("Multigrade ranges as viewed: {viewed_report}");
+        let falling = |ranges: &[f64]| ranges.windows(2).all(|pair| pair[0] > pair[1]);
         assert!(
-            ranges.windows(2).all(|pair| pair[0] > pair[1]),
-            "{ranges:?}"
+            falling(&paper),
+            "paper ranges must fall from grade 00 to 5: {paper_report}"
+        );
+        assert!(
+            falling(&viewed),
+            "viewed ranges must fall from grade 00 to 5: {viewed_report}"
+        );
+        // Ilford's sheet gives grade 2 about R91.
+        let normal = paper[PrintGrade::ALL
+            .iter()
+            .position(|g| *g == PrintGrade::Two)
+            .unwrap()];
+        assert!(
+            (80.0..=105.0).contains(&normal),
+            "grade 2 paper must be about R80 to R105: {paper_report}"
         );
     }
 }
