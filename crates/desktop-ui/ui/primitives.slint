@@ -52,6 +52,78 @@ export component StatusLine inherits Rectangle {
     }
 }
 
+// The bar of a vertical scroll view, in a gutter of its own at its right
+// (Metrics.scroll-gutter). The thumb drags, a click in the gutter beside
+// it brings that part into view, and the wheel over the gutter scrolls.
+component ScrollGutter inherits Rectangle {
+    in property <length> visible-height;
+    in property <length> content-height;
+    // The content's offset, zero or negative, as a Flickable's content-y.
+    in-out property <length> content-y;
+    // How far the content can scroll.
+    property <length> overflow: max(0px, root.content-height - root.visible-height);
+    property <length> track: root.height - 2 * Metrics.space-xs;
+    property <length> thumb-length: root.overflow <= 0px ? 0px
+        : min(root.track, max(Metrics.scroll-thumb-min-length,
+            root.track * root.visible-height / root.content-height));
+    property <length> thumb-y: Metrics.space-xs + (root.overflow <= 0px ? 0px
+        : (root.track - root.thumb-length) * (-root.content-y / root.overflow));
+    property <bool> active: gutter.has-hover || gutter.pressed;
+    // Where a drag began: the pointer and how far the content was scrolled.
+    property <length> grab-y;
+    property <length> grab-offset;
+
+    function scroll-to(offset: length) {
+        root.content-y = -max(0px, min(root.overflow, offset));
+    }
+
+    width: Metrics.scroll-gutter;
+
+    gutter := TouchArea {
+        enabled: root.overflow > 0px;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                // Beside the thumb: bring that part of the content into view
+                // under the pointer, then drag from there.
+                if (self.mouse-y < root.thumb-y || self.mouse-y > root.thumb-y + root.thumb-length) {
+                    root.scroll-to((self.mouse-y - Metrics.space-xs - root.thumb-length / 2)
+                        * root.overflow / max(1px, root.track - root.thumb-length));
+                }
+                root.grab-y = self.mouse-y;
+                root.grab-offset = -root.content-y;
+            }
+        }
+
+        moved => {
+            if (self.pressed) {
+                root.scroll-to(root.grab-offset + (self.mouse-y - root.grab-y)
+                    * root.overflow / max(1px, root.track - root.thumb-length));
+            }
+        }
+        scroll-event(event) => {
+            if (event.delta-y != 0) {
+                let before = root.content-y;
+                root.scroll-to(-before - event.delta-y);
+                if root.content-y != before {
+                    return accept;
+                }
+            }
+            reject
+        }
+    }
+
+    Rectangle {
+        visible: root.overflow > 0px;
+        property <length> thickness: root.active ? Metrics.scroll-thumb-active-width : Metrics.scroll-thumb-width;
+        x: (Metrics.scroll-gutter - self.thickness) / 2;
+        y: root.thumb-y;
+        width: self.thickness;
+        height: root.thumb-length;
+        border-radius: self.thickness / 2;
+        background: root.active ? Palette.scroll-thumb-active : Palette.scroll-thumb;
+    }
+}
+
 // A side panel's vertical scroll view (the Develop, Crop and Info panels;
 // #204). Its bar sits in a gutter of its own (Metrics.scroll-gutter) at the
 // right instead of over the content, so it never covers a slider's value or
@@ -64,22 +136,6 @@ export component PanelScrollView inherits Rectangle {
     out property <length> visible-height <=> flickable.height;
     in-out property <length> viewport-height <=> flickable.content-height;
     in-out property <length> viewport-y <=> flickable.content-y;
-    // How far the content can scroll.
-    property <length> overflow: max(0px, flickable.content-height - flickable.height);
-    property <length> track: root.height - 2 * Metrics.space-xs;
-    property <length> thumb-length: root.overflow <= 0px ? 0px
-        : min(root.track, max(Metrics.scroll-thumb-min-length,
-            root.track * flickable.height / flickable.content-height));
-    property <length> thumb-y: Metrics.space-xs + (root.overflow <= 0px ? 0px
-        : (root.track - root.thumb-length) * (-flickable.content-y / root.overflow));
-    property <bool> active: gutter.has-hover || gutter.pressed;
-    // Where a drag began: the pointer and how far the content was scrolled.
-    property <length> grab-y;
-    property <length> grab-offset;
-
-    function scroll-to(offset: length) {
-        flickable.content-y = -max(0px, min(root.overflow, offset));
-    }
 
     horizontal-stretch: 1;
     vertical-stretch: 1;
@@ -100,69 +156,82 @@ export component PanelScrollView inherits Rectangle {
         @children
     }
 
-    gutter := TouchArea {
+    ScrollGutter {
         x: flickable.width;
-        width: Metrics.scroll-gutter;
         height: root.height;
-        enabled: root.overflow > 0px;
-        pointer-event(event) => {
-            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
-                // Beside the thumb: bring that part of the content into view
-                // under the pointer, then drag from there.
-                if (self.mouse-y < root.thumb-y || self.mouse-y > root.thumb-y + root.thumb-length) {
-                    root.scroll-to((self.mouse-y - Metrics.space-xs - root.thumb-length / 2)
-                        * root.overflow / max(1px, root.track - root.thumb-length));
-                }
-                root.grab-y = self.mouse-y;
-                root.grab-offset = -flickable.content-y;
-            }
-        }
+        visible-height: flickable.height;
+        content-height: flickable.content-height;
+        content-y <=> flickable.content-y;
+    }
+}
 
-        moved => {
-            if (self.pressed) {
-                root.scroll-to(root.grab-offset + (self.mouse-y - root.grab-y)
-                    * root.overflow / max(1px, root.track - root.thumb-length));
-            }
-        }
+// A scrollable list inside the Develop panel's own scroll view (the Film
+// and Presets lists). The wheel scrolls the list while it can move that
+// way. At its top or bottom a new scroll passes on to the panel around it,
+// as nested scroll views do on macOS; a scroll that reaches the end, and
+// the momentum after it, stops there instead of moving the panel. (The
+// Presets list still takes its wheel input through a Flickable laid over
+// it in adjustments.slint, which keeps every scroll.)
+export component LookListScrollView inherits Rectangle {
+    out property <length> visible-width <=> list.width;
+    in-out property <length> viewport-height;
+    in-out property <length> viewport-y;
+    // A scroll within this long of the list's last one continues it.
+    property <duration> latch: 300ms;
+    // When the list last scrolled, or held a scroll at its end.
+    property <duration> last-scroll: -1s;
+    min-height: Metrics.scroll-thumb-min-length + 2 * Metrics.space-xs;
+    horizontal-stretch: 1;
+
+    // Beneath the list: the wheel over a row comes here, and what this
+    // rejects goes on to the panel.
+    TouchArea {
+        width: list.width;
+        height: root.height;
         scroll-event(event) => {
-            if (event.delta-y != 0) {
-                let before = flickable.content-y;
-                root.scroll-to(-before - event.delta-y);
-                if flickable.content-y != before {
-                    return accept;
-                }
+            if event.delta-y == 0 {
+                return reject;
+            }
+            let before = root.viewport-y;
+            root.viewport-y = max(min(0px, root.height - root.viewport-height),
+                min(0px, before + event.delta-y));
+            if root.viewport-y != before
+                || animation-tick() - root.last-scroll < root.latch {
+                root.last-scroll = animation-tick();
+                return accept;
             }
             reject
         }
     }
+    // Only clips: a Flickable with more to show keeps every wheel event,
+    // even at its end, so this one never has any and the rows move
+    // inside it instead.
+    list := Flickable {
+        width: root.width - Metrics.scroll-gutter;
+        height: root.height;
+        interactive: false;
+        content-width: self.width;
+        content-height: self.height;
 
-    Rectangle {
-        visible: root.overflow > 0px;
-        property <length> thickness: root.active ? Metrics.scroll-thumb-active-width : Metrics.scroll-thumb-width;
-        x: flickable.width + (Metrics.scroll-gutter - self.thickness) / 2;
-        y: root.thumb-y;
-        width: self.thickness;
-        height: root.thumb-length;
-        border-radius: self.thickness / 2;
-        background: root.active ? Palette.scroll-thumb-active : Palette.scroll-thumb;
+        Rectangle {
+            y: root.viewport-y;
+            width: parent.width;
+            height: root.viewport-height;
+
+            @children
+        }
     }
-}
-
-// A scrollable list inside the Develop panel's own scroll view.
-export component LookListScrollView inherits Rectangle {
-    out property <length> visible-width <=> list.visible-width;
-    in-out property <length> viewport-height <=> list.viewport-height;
-    in-out property <length> viewport-y <=> list.viewport-y;
-    min-height: list.min-height;
-    horizontal-stretch: 1;
-
-    list := PanelScrollView {
-        @children
+    ScrollGutter {
+        x: root.visible-width;
+        height: root.height;
+        visible-height: root.height;
+        content-height: root.viewport-height;
+        content-y <=> root.viewport-y;
     }
     Rectangle {
         x: 0px;
         y: root.height - self.height;
-        width: list.visible-width;
+        width: root.visible-width;
         height: 10px;
         visible: root.viewport-height + root.viewport-y - root.height > 1px;
         background: @linear-gradient(180deg, transparent, Palette.panel);

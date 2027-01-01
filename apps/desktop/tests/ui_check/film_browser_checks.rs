@@ -322,3 +322,119 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
             .unwrap();
     });
 }
+
+/// The Films list scrolls on its own until it reaches its top or bottom. A
+/// new scroll there moves the Develop panel instead, but a scroll that runs
+/// into the end stops there rather than carrying on into the panel.
+#[test]
+fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
+    use crate::control::widgets;
+    use i_slint_core::input::{BackendMouseEvent, TouchPhase};
+    use i_slint_core::lengths::LogicalPoint;
+
+    let Some(starter) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK") else {
+        assert_ne!(std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(), Ok("1"));
+        return;
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let catalog = root.join("archive.sqlite3");
+    let source = root.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let mut ui = Harness::new(&catalog, &source);
+    ui.resize(1440, 900);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.editor.set_data_root(Some(root));
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    run("film.pack.install", json!({"path": Path::new(&starter)}));
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    run(
+        "develop.section",
+        json!({"section": "all", "expanded": true}),
+    );
+    let app = ui.app.clone_strong();
+    let film = app.global::<FilmBrowserState>();
+    let row = 22.0;
+    film.set_list_height(3.0 * row);
+    ui.render();
+    let bottom = 3.0 * row - film.get_rows().row_count() as f32 * row;
+    assert!(bottom < 0.0, "the list must overflow");
+    // Where the panel is scrolled to, from the filter above the list.
+    let panel = |ui: &Harness| {
+        widgets::find(&ui.app, "develop.film.filter")
+            .unwrap()
+            .rect()
+            .1
+    };
+    let settle = |ui: &mut Harness| {
+        for _ in 0..40 {
+            ui.wait(32);
+            ui.render();
+        }
+    };
+    // A trackpad gesture over the list, then a pause that ends it.
+    let gesture = |ui: &mut Harness, moves: &[f32]| {
+        let at = widgets::find(&ui.app, "develop.film.list")
+            .unwrap()
+            .point(0.5, 0.5);
+        let phases = std::iter::once((TouchPhase::Started, 0.0))
+            .chain(moves.iter().map(|&delta_y| (TouchPhase::Moved, delta_y)))
+            .chain(std::iter::once((TouchPhase::Ended, 0.0)));
+        for (phase, delta_y) in phases {
+            ui.dispatch(WindowEvent::internal(BackendMouseEvent::Wheel {
+                position: LogicalPoint::new(at.x, at.y),
+                delta_x: 0.0,
+                delta_y,
+                phase,
+            }));
+            ui.wait(16);
+            ui.render();
+        }
+        settle(ui);
+        ui.wait(1_000);
+    };
+    let wheel = |ui: &mut Harness, delta_y| {
+        let position = widgets::find(&ui.app, "develop.film.list")
+            .unwrap()
+            .point(0.5, 0.5);
+        ui.dispatch(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y,
+        });
+        ui.render();
+    };
+
+    let top = panel(&ui);
+    gesture(&mut ui, &[-10.0, -10.0]);
+    assert!(film.get_scroll_position() < 0.0);
+    assert_eq!(panel(&ui), top);
+    // Running into the bottom stops there: the panel keeps still.
+    gesture(&mut ui, &[-100.0, -100.0, -100.0]);
+    assert_eq!(film.get_scroll_position(), bottom);
+    assert_eq!(panel(&ui), top);
+    // A new gesture at the bottom scrolls the panel.
+    gesture(&mut ui, &[-8.0, -8.0]);
+    assert_eq!(film.get_scroll_position(), bottom);
+    let moved = panel(&ui);
+    assert!(moved < top, "{moved} < {top}");
+    // The list still takes a gesture it can follow.
+    gesture(&mut ui, &[8.0, 8.0]);
+    assert!(film.get_scroll_position() > bottom);
+    assert_eq!(panel(&ui), moved);
+
+    // The same for the mouse wheel: up to the top, a turn that follows
+    // at once stops there, and the next one scrolls the panel.
+    wheel(&mut ui, 200.0);
+    assert_eq!(film.get_scroll_position(), 0.0);
+    ui.wait(100);
+    wheel(&mut ui, 10.0);
+    settle(&mut ui);
+    assert_eq!(panel(&ui), moved);
+    ui.wait(1_000);
+    wheel(&mut ui, 10.0);
+    settle(&mut ui);
+    assert_eq!(film.get_scroll_position(), 0.0);
+    assert!(panel(&ui) > moved);
+}

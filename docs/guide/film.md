@@ -29,7 +29,9 @@ or scan it. Film files aren't bundled with the app.
    than one pack has the same film, **Show each film once** (on at first)
    lists it from one pack only; turn it off to see each pack's copy. Drag
    the grip below the list to resize it. Film and Presets remember their
-   heights separately.
+   heights separately. Scrolling over the list scrolls the list. Once it
+   is at its top or bottom, start a new scroll to move the Develop panel
+   around it.
 4. Negatives start with their usual paper if installed; slides are scanned.
    Under **Output**, choose **Scan** or print on any installed B&W or
    colour paper, regardless of the negative. The label in parentheses
