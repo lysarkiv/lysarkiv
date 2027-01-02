@@ -463,6 +463,129 @@ fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
     assert!(panel(&ui) > moved);
 }
 
+/// While the Films list can still scroll, the Develop panel around it
+/// takes none of the scroll: not the trackpad's momentum after a short
+/// flick, and not short gestures in a row, up or down.
+#[test]
+fn film_list_keeps_every_scroll_while_it_can_move() {
+    use crate::control::widgets;
+    use i_slint_core::input::{BackendMouseEvent, TouchPhase};
+    use i_slint_core::lengths::LogicalPoint;
+
+    let Some(starter) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK") else {
+        assert_ne!(std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(), Ok("1"));
+        return;
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let catalog = root.join("archive.sqlite3");
+    let source = root.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let mut ui = Harness::new(&catalog, &source);
+    ui.resize(1440, 900);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.editor.set_data_root(Some(root));
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    run("film.pack.install", json!({"path": Path::new(&starter)}));
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    run(
+        "develop.section",
+        json!({"section": "all", "expanded": true}),
+    );
+    let app = ui.app.clone_strong();
+    let film = app.global::<FilmBrowserState>();
+    let row = 22.0;
+    film.set_list_height(3.0 * row);
+    ui.render();
+    let bottom = 3.0 * row - film.get_rows().row_count() as f32 * row;
+    assert!(bottom < -40.0, "the list must overflow");
+    film.set_scroll_position((bottom / 2.0).round());
+    ui.render();
+    let panel = |ui: &Harness| {
+        widgets::find(&ui.app, "develop.film.filter")
+            .unwrap()
+            .rect()
+            .1
+    };
+    // Trackpad events over the list, each with its phase, as the
+    // platform sends them: the fingers' gesture, then its momentum.
+    let send_at = |ui: &mut Harness, at: slint::LogicalPosition, events: &[(TouchPhase, f32)]| {
+        for &(phase, delta_y) in events {
+            ui.dispatch(WindowEvent::internal(BackendMouseEvent::Wheel {
+                position: LogicalPoint::new(at.x, at.y),
+                delta_x: 0.0,
+                delta_y,
+                phase,
+            }));
+            ui.wait(16);
+            ui.render();
+        }
+    };
+    let send = |ui: &mut Harness, events: &[(TouchPhase, f32)]| {
+        let at = widgets::find(&ui.app, "develop.film.list")
+            .unwrap()
+            .point(0.5, 0.5);
+        send_at(ui, at, events);
+    };
+    use TouchPhase::{Ended, Moved, Started};
+    let top = panel(&ui);
+
+    // A short flick down, then its momentum.
+    let before = film.get_scroll_position();
+    send(
+        &mut ui,
+        &[
+            (Started, 0.0),
+            (Moved, -4.0),
+            (Moved, -4.0),
+            (Ended, 0.0),
+            (Started, -3.0),
+            (Moved, -2.0),
+            (Moved, -2.0),
+            (Moved, -1.0),
+            (Ended, 0.0),
+        ],
+    );
+    assert_eq!(film.get_scroll_position(), before - 16.0);
+    assert_eq!(panel(&ui), top, "the momentum stays with the list");
+
+    // Short gestures in a row, up and down, each starting with a move.
+    for delta_y in [3.0, 3.0, -3.0, 3.0, -3.0, -3.0] {
+        let before = film.get_scroll_position();
+        send(
+            &mut ui,
+            &[(Started, delta_y), (Moved, delta_y), (Ended, 0.0)],
+        );
+        ui.wait(100);
+        ui.render();
+        assert_eq!(film.get_scroll_position(), before + 2.0 * delta_y);
+        assert_eq!(panel(&ui), top, "a short gesture stays with the list");
+    }
+
+    // A gesture over the panel outside the list still scrolls the panel,
+    // its momentum too.
+    ui.wait(1_000);
+    let list = film.get_scroll_position();
+    let at = widgets::find(&ui.app, "develop.film.filter")
+        .unwrap()
+        .point(0.5, 0.5);
+    send_at(
+        &mut ui,
+        at,
+        &[(Started, 0.0), (Moved, -10.0), (Moved, -10.0), (Ended, 0.0)],
+    );
+    let flicked = panel(&ui);
+    assert!(flicked < top - 10.0, "{flicked} < {top} - 10");
+    send_at(
+        &mut ui,
+        at,
+        &[(Started, -8.0), (Moved, -6.0), (Moved, -4.0), (Ended, 0.0)],
+    );
+    assert!(panel(&ui) < flicked, "the momentum scrolls the panel");
+    assert_eq!(film.get_scroll_position(), list);
+}
+
 /// The Film options show greyed before a film is picked, so moving between
 /// a photo without a film and one with a film, or between films, doesn't
 /// move the controls or the sections below.

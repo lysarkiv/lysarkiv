@@ -207,8 +207,13 @@ export component LookListScrollView inherits Rectangle {
         width: root.width;
         height: root.height;
         scroll-event(event) => {
+            // Keep the events that carry no move, such as a trackpad
+            // gesture's start and end. The panel's Flickable would note
+            // the time of one, and for the next 800 ms it takes the wheel
+            // before the list sees it: the momentum of a short flick or
+            // the next short gesture would move the panel.
             if event.delta-y == 0 {
-                return reject;
+                return accept;
             }
             let now = animation-tick();
             let before = root.viewport-y;
