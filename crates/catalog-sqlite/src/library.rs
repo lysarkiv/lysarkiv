@@ -133,14 +133,31 @@ impl IndexState {
 }
 
 /// The cheap identity of one version of a file: size, modification time,
-/// and an OS change token (inode change time on Unix). A difference in any
-/// field means the file must be re-indexed. Content fingerprints are stored
-/// separately and are not part of identity.
+/// and an OS change token (device, inode and change time on Unix).
+/// Content fingerprints are stored separately and are not part of identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileIdentity {
     pub byte_size: u64,
     pub modified_ns: i64,
     pub change_token: String,
+}
+
+fn same_file_id(left: &str, right: &str) -> bool {
+    fn file_id(token: &str) -> Option<(u64, u64)> {
+        let (device, rest) = token.split_once(':')?;
+        let (inode, _) = rest.split_once(':')?;
+        Some((device.parse().ok()?, inode.parse().ok()?))
+    }
+    file_id(left).is_some_and(|id| Some(id) == file_id(right))
+}
+
+impl FileIdentity {
+    fn differs_only_in_change_time(&self, other: &Self) -> bool {
+        self.byte_size == other.byte_size
+            && self.modified_ns == other.modified_ns
+            && self.change_token != other.change_token
+            && same_file_id(&self.change_token, &other.change_token)
+    }
 }
 
 /// A supported file found by a scan.
@@ -149,6 +166,18 @@ pub struct SourceFile {
     /// Absolute, canonical, UTF-8 path.
     pub path: PathBuf,
     pub identity: FileIdentity,
+}
+
+type ScanFingerprints<'a> = HashMap<(&'a Path, &'a FileIdentity), String>;
+
+/// Which files a scan can add to the catalog.
+pub enum ScanRegistration<'a> {
+    /// Add new files unless left out by an earlier import.
+    All,
+    /// Only check known files, except for new paths matched to moved photos.
+    Known(&'a HashSet<PathBuf>),
+    /// Add all explicitly chosen files, including ones left out earlier.
+    Chosen,
 }
 
 /// A discovered file's catalog row, and whether it needs (re-)indexing.
@@ -818,9 +847,9 @@ impl Library {
     /// photo ids; known paths keep theirs (with culling and edits) and are
     /// marked present and seen. Paths are filed under the scanned root's
     /// volume, so a photo is found by `(folder, file name)` on that volume
-    /// even when another volume shares its mount path. A changed file identity resets the photo to
-    /// pending; its previous metadata and thumbnail stay visible until the
-    /// new results replace them.
+    /// even when another volume shares its mount path. A changed file identity
+    /// resets the photo to pending; its previous metadata and thumbnail stay
+    /// in the catalog until the new results replace them.
     ///
     /// A file an Add import left out (see [`Library::record_import_choice`])
     /// is skipped while the catalog does not have it.
@@ -829,23 +858,72 @@ impl Library {
         scan: ScanId,
         files: &[SourceFile],
     ) -> Result<Vec<Registered>, CatalogError> {
-        Ok(self.register_files(scan, files, true, None)?.0)
+        Ok(self
+            .register_files(scan, files, ScanRegistration::All, &HashMap::new())?
+            .0)
     }
 
-    /// [`Library::register`] for the files the catalog already has: a
-    /// folder opened to show what is catalogued (#399) checks its photos
-    /// but adds none. Files the catalog lacks are left alone (no photo,
-    /// no folder row); the count returned is how many of them an Add
-    /// import did not leave out, so are new. The exception is `moved`:
-    /// files the caller matched to a gone photo (see
-    /// [`Library::gone_twins`]), registered so the move is proposed.
-    pub fn register_known(
+    /// Like [`Library::register`], but keep a photo indexed if only its
+    /// change time differs and its fingerprint still matches. The callback
+    /// must sample the discovered file version, and runs outside the write
+    /// transaction. The count is how many new files a check left unregistered
+    /// (not counting files already excluded by an import).
+    pub fn register_scanned(
         &mut self,
         scan: ScanId,
         files: &[SourceFile],
-        moved: &HashSet<PathBuf>,
+        registration: ScanRegistration<'_>,
+        fingerprint: impl FnMut(&SourceFile) -> Option<String>,
     ) -> Result<(Vec<Registered>, u64), CatalogError> {
-        self.register_files(scan, files, true, Some(moved))
+        let fingerprints = self.sample_change_times(scan, files, fingerprint)?;
+        self.register_files(scan, files, registration, &fingerprints)
+    }
+
+    fn sample_change_times<'a>(
+        &self,
+        scan: ScanId,
+        files: &'a [SourceFile],
+        mut fingerprint: impl FnMut(&SourceFile) -> Option<String>,
+    ) -> Result<ScanFingerprints<'a>, CatalogError> {
+        let root = scan_root(&self.connection, scan)?;
+        let mut select = self.connection.prepare_cached(
+            "SELECT p.change_token FROM photos p JOIN folders f ON f.id = p.folder_id
+             WHERE f.volume_id = ?1 AND f.relative_path = ?2 AND p.file_name = ?3
+               AND p.byte_size = ?4 AND p.modified_ns = ?5 AND p.change_token != ?6
+               AND p.index_state = 'indexed' AND p.fingerprint IS NOT NULL",
+        )?;
+        let mut fingerprints = HashMap::new();
+        for file in files {
+            let parent = file
+                .path
+                .parent()
+                .and_then(Path::to_str)
+                .unwrap_or_default();
+            let Some(relative) = relative_to(&root.mount, parent) else {
+                continue;
+            };
+            let size = i64::try_from(file.identity.byte_size)
+                .map_err(|_| CatalogError::InvalidValue("byte_size"))?;
+            let token: Option<String> = select
+                .query_row(
+                    params![
+                        root.volume.0,
+                        relative,
+                        file_name_text(&file.path),
+                        size,
+                        file.identity.modified_ns,
+                        file.identity.change_token
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if token.is_some_and(|token| same_file_id(&token, &file.identity.change_token))
+                && let Some(sample) = fingerprint(file)
+            {
+                fingerprints.insert((file.path.as_path(), &file.identity), sample);
+            }
+        }
+        Ok(fingerprints)
     }
 
     /// Deletes the photos among `ids` that `scan` itself just created and
@@ -873,30 +951,21 @@ impl Library {
         Ok(forgotten)
     }
 
-    /// [`Library::register`] for the photos an import was asked to
-    /// catalogue: none is skipped as left out.
-    pub fn register_chosen(
-        &mut self,
-        scan: ScanId,
-        files: &[SourceFile],
-    ) -> Result<Vec<Registered>, CatalogError> {
-        Ok(self.register_files(scan, files, false, None)?.0)
-    }
-
     fn register_files(
         &mut self,
         scan: ScanId,
         files: &[SourceFile],
-        skip_excluded: bool,
-        known_only: Option<&HashSet<PathBuf>>,
+        registration: ScanRegistration<'_>,
+        fingerprints: &ScanFingerprints<'_>,
     ) -> Result<(Vec<Registered>, u64), CatalogError> {
         let transaction = self.connection.transaction()?;
         let now = unix_time_ms();
         let root = scan_root(&transaction, scan)?;
         let mut folders = HashMap::new();
         let mut registered = Vec::with_capacity(files.len());
-        let mut exclusions = (skip_excluded && crate::imports::any_excluded(&transaction)?)
-            .then(crate::imports::ExclusionCache::default);
+        let mut exclusions = (!matches!(registration, ScanRegistration::Chosen)
+            && crate::imports::any_excluded(&transaction)?)
+        .then(crate::imports::ExclusionCache::default);
         let mut new = 0_u64;
         for file in files {
             let text = utf8(&file.path)?;
@@ -919,7 +988,8 @@ impl Library {
                     .file(&join_relative(&located.relative, name)),
                 None => false,
             };
-            if (excluded || known_only.is_some_and(|moved| !moved.contains(&file.path)))
+            if (excluded
+                || matches!(registration, ScanRegistration::Known(moved) if !moved.contains(&file.path)))
                 && photo_at(&transaction, &file.path)?.is_none()
             {
                 if !excluded {
@@ -928,13 +998,19 @@ impl Library {
                 continue;
             }
             let folder = folder_row(&transaction, &mut folders, &located)?;
-            let existing: Option<(String, Option<FileIdentity>, String)> = transaction
-                .query_row(
-                    "SELECT id, byte_size, modified_ns, change_token, index_state
+            let existing = transaction
+                .prepare_cached(
+                    "SELECT id, byte_size, modified_ns, change_token, index_state, fingerprint
                      FROM photos WHERE folder_id = ?1 AND file_name = ?2",
-                    params![folder, name],
-                    |row| Ok((row.get(0)?, identity_columns(row, 1)?, row.get(4)?)),
-                )
+                )?
+                .query_row(params![folder, name], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        identity_columns(row, 1)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                    ))
+                })
                 .optional()?;
             let byte_size = i64::try_from(file.identity.byte_size)
                 .map_err(|_| CatalogError::InvalidValue("byte_size"))?;
@@ -962,18 +1038,27 @@ impl Library {
                     )?;
                     (id, true)
                 }
-                Some((id, identity, state)) if identity.as_ref() == Some(&file.identity) => {
+                Some((id, Some(identity), state, fingerprint))
+                    if identity == file.identity
+                        || (state == IndexState::Indexed.as_sql()
+                            && identity.differs_only_in_change_time(&file.identity)
+                            && fingerprint.as_ref().is_some_and(|stored| {
+                                fingerprints.get(&(file.path.as_path(), &file.identity))
+                                    == Some(stored)
+                            })) =>
+                {
                     transaction.execute(
                         "UPDATE photos SET
                              availability = 'online', missing_unix_ms = NULL,
-                             seen_scan = MAX(COALESCE(seen_scan, 0), ?2)
+                             seen_scan = MAX(COALESCE(seen_scan, 0), ?2),
+                             change_token = ?3
                          WHERE id = ?1",
-                        params![id, scan.0],
+                        params![id, scan.0, file.identity.change_token],
                     )?;
                     let pending = state == IndexState::Pending.as_sql();
                     (id, pending)
                 }
-                Some((id, _, _)) => {
+                Some((id, _, _, _)) => {
                     transaction.execute(
                         "UPDATE photos SET
                              byte_size = ?2, modified_ns = ?3, change_token = ?4,

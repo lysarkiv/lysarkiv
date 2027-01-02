@@ -146,7 +146,8 @@ use catalog_sqlite::{
     Availability, CacheEntry, CatalogError, ColorLabel, Culling, EditCatalog, ExposureTime,
     FileIdentity, Flag, IndexOutcome, IndexState, IndexedPhoto, KeywordTarget,
     LIBRARY_COMPONENT_VERSION, Library, PhotoDetails, PhotoFilter, PhotoId, PhotoMetadata,
-    PreviewKind, PreviewOrigin, RETAINED_BACKUPS, ScanOutcome, SourceFile, catalog_backups,
+    PreviewKind, PreviewOrigin, RETAINED_BACKUPS, ScanOutcome, ScanRegistration, SourceFile,
+    catalog_backups,
 };
 use common::DOWNGRADE_TO_V6;
 use develop_settings::{ControlId, DevelopSettings, EditDocument, EditHistory, control};
@@ -254,6 +255,73 @@ fn indexed(id: &PhotoId, identity: FileIdentity, key: &str) -> IndexedPhoto {
             details: None,
             thumbnail: Some(thumbnail(key, &format!("fp-{key}"))),
         },
+    }
+}
+
+#[test]
+fn a_scan_keeps_an_index_only_when_the_change_time_and_fingerprint_allow_it() {
+    let workspace = Workspace::new("change-time");
+    let mut library = Library::open(&workspace.catalog()).unwrap();
+    let root = library.open_root(&workspace.root()).unwrap();
+    for (name, size, mtime, token, sample, expected_reads, keeps_index) in [
+        ("unchanged", 10, 1, "1:2:3.0", Some("fp-a"), 0, true),
+        ("permission", 10, 1, "1:2:4.0", Some("fp-a"), 1, true),
+        ("content", 10, 1, "1:2:4.0", Some("fp-b"), 1, false),
+        ("unreadable", 10, 1, "1:2:4.0", None, 1, false),
+        ("mtime", 10, 2, "1:2:4.0", Some("fp-a"), 0, false),
+        ("size", 20, 1, "1:2:4.0", Some("fp-a"), 0, false),
+        ("replaced", 10, 1, "1:3:4.0", Some("fp-a"), 0, false),
+    ] {
+        let path = workspace.source(&format!("{name}.raf"));
+        let mut source = file(&path, 10, 1);
+        source.identity.change_token = "1:2:3.0".into();
+        let scan = library.begin_scan(root.id).unwrap();
+        let id = library
+            .register(scan, std::slice::from_ref(&source))
+            .unwrap()[0]
+            .photo
+            .id
+            .clone();
+        let before = library
+            .record_indexed(scan, &[indexed(&id, source.identity, "a")])
+            .unwrap()
+            .pop()
+            .unwrap();
+        source.identity = FileIdentity {
+            byte_size: size,
+            modified_ns: mtime,
+            change_token: token.into(),
+        };
+        let mut reads = 0;
+        let (registered, _) = library
+            .register_scanned(
+                scan,
+                std::slice::from_ref(&source),
+                ScanRegistration::All,
+                |_| {
+                    reads += 1;
+                    sample.map(str::to_owned)
+                },
+            )
+            .unwrap();
+        let entry = &registered[0];
+        assert_eq!(reads, expected_reads, "{name}");
+        assert_eq!(entry.photo.id, id, "{name}");
+        assert_eq!(
+            entry.photo.identity.as_ref(),
+            Some(&source.identity),
+            "{name}"
+        );
+        assert_eq!(entry.needs_index, !keeps_index, "{name}");
+        if keeps_index {
+            assert_eq!(entry.photo.index_state, IndexState::Indexed, "{name}");
+            assert_eq!(entry.photo.fingerprint, before.fingerprint, "{name}");
+            assert_eq!(entry.photo.thumbnail, before.thumbnail, "{name}");
+            assert_eq!(entry.photo.metadata, before.metadata, "{name}");
+        } else {
+            assert_eq!(entry.photo.index_state, IndexState::Pending, "{name}");
+            assert_eq!(entry.photo.fingerprint, None, "{name}");
+        }
     }
 }
 

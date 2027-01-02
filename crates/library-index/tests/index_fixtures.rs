@@ -31,6 +31,52 @@ const FIXTURES: [&str; 3] = [
     "pentax-k10d-iso100.pef",
 ];
 
+#[cfg(unix)]
+#[test]
+fn changing_permissions_does_not_reindex_a_raw() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let name = FIXTURES[2];
+    require_raw_fixtures!([name]);
+    let workspace = Workspace::new("change-time");
+    let root = workspace.root();
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join(name);
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/raw")
+            .join(name),
+        &path,
+    )
+    .unwrap();
+    let config = workspace.config();
+    let mut service = IndexService::new(config.clone());
+    let first = run_scan(&mut service, &root);
+    let original = by_name(&first, name);
+    assert_eq!(original.index_state, IndexState::Indexed);
+    let before = original.identity.as_ref().unwrap();
+
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode ^ 0o100)).unwrap();
+    let changed = library_index::file_identity(&fs::metadata(&path).unwrap());
+    assert_ne!(changed.change_token, before.change_token);
+    assert_eq!(changed.modified_ns, before.modified_ns);
+    assert_eq!(changed.byte_size, before.byte_size);
+
+    let second = run_scan(&mut service, &root);
+    assert_eq!(second.outcome, ScanOutcome::Completed);
+    assert_eq!(second.progress.queued, 0);
+    let updated = Library::open(&config.catalog_path)
+        .unwrap()
+        .photo(&original.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.index_state, IndexState::Indexed);
+    assert_eq!(updated.identity, Some(changed));
+    assert_eq!(updated.fingerprint, original.fingerprint);
+    assert_eq!(updated.thumbnail, original.thumbnail);
+}
+
 #[test]
 fn sidecar_changes_refresh_metadata_without_rebuilding_derivatives_or_culling() {
     require_raw_fixtures!(FIXTURES);
