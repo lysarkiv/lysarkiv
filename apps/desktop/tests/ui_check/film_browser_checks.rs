@@ -462,3 +462,97 @@ fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
     assert_eq!(film.get_scroll_position(), 0.0);
     assert!(panel(&ui) > moved);
 }
+
+/// The Film options show greyed before a film is picked, so moving between
+/// a photo without a film and one with a film doesn't move the controls or
+/// the sections below. Only the film's status and licence lines are added
+/// at the end.
+#[test]
+fn film_section_keeps_its_height_with_and_without_a_film() {
+    use crate::control::widgets;
+
+    let Some(starter) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK") else {
+        assert_ne!(std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(), Ok("1"));
+        return;
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let catalog = root.join("archive.sqlite3");
+    let source = root.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let mut ui = Harness::new(&catalog, &source);
+    ui.resize(1440, 1600);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.editor.set_data_root(Some(root));
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    run("film.pack.install", json!({"path": Path::new(&starter)}));
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    run(
+        "develop.section",
+        json!({"section": "all", "expanded": false}),
+    );
+    run(
+        "develop.section",
+        json!({"section": "film", "expanded": true}),
+    );
+    let app = ui.app.clone_strong();
+    let film = app.global::<FilmState>();
+    // Where each Film control and the next section's heading are.
+    let layout = |ui: &mut Harness| {
+        ui.render();
+        widgets::list(&ui.app)
+            .into_iter()
+            .filter(|widget| {
+                widget.id.starts_with("develop.film.")
+                    && !widget.id.starts_with("develop.film.row.")
+                    && !widget.id.starts_with("develop.film.menu.")
+                    || widget.id == "develop.section.presets"
+            })
+            .map(|widget| (widget.id.clone(), widget.rect().1))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let without = layout(&mut ui);
+    assert_eq!(film.get_route(), "No film chosen");
+    for id in [
+        "develop.film.paper",
+        "develop.film.grade",
+        "develop.film.exposure_ev",
+        "develop.film.slide_view_gain",
+    ] {
+        assert!(without.contains_key(id), "{id} shows without a film");
+    }
+    let hash = app
+        .global::<FilmBrowserState>()
+        .get_rows()
+        .iter()
+        .find(|row| row.name == "Kodak Portra 400" && !row.hash.is_empty())
+        .expect("Kodak Portra 400")
+        .hash;
+    run("develop.film.stock", json!({"sha256": hash.as_str()}));
+    let with = layout(&mut ui);
+    assert!(film.get_has_look());
+    // The film's status and licence lines, at the end of the section.
+    let (_, status, _, _) = widgets::find(&app, "develop.film.status").unwrap().rect();
+    let credit = film.get_look_credit();
+    let (_, top, _, height) = widgets::list(&app)
+        .into_iter()
+        .find(|widget| widget.label.as_deref() == Some(credit.as_str()))
+        .expect("the licence line")
+        .rect();
+    let lines = top + height - status;
+    for (id, y) in &without {
+        if id == "develop.section.presets" {
+            let moved = with[id] - y;
+            assert!(
+                (lines..=lines + 8.0).contains(&moved),
+                "the next section moves {moved} px for {lines} px of text"
+            );
+        } else {
+            assert_eq!(with.get(id), Some(y), "{id} keeps its place");
+        }
+    }
+    run("edit.undo", json!({}));
+    assert!(!film.get_has_look());
+    assert_eq!(layout(&mut ui), without);
+}

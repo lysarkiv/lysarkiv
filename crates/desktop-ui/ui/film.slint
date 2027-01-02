@@ -72,7 +72,7 @@ component FilmOption inherits HorizontalLayout {
     Text {
         width: root.label-width;
         text: root.label;
-        color: Palette.text;
+        color: root.enabled ? Palette.text : Palette.muted;
         font-size: Metrics.font-body;
         vertical-alignment: center;
     }
@@ -133,7 +133,7 @@ component FilmSliderRow inherits VerticalLayout {
         reset => { root.set(root.control.default-value, false); root.drag-value = root.control.value; }
     }
     FilmNote {
-        text: root.control.id == "print_exposure_ev" && root.control.adjustable
+        text: root.control.id == "print_exposure_ev"
             ? "More print exposure gives a darker print, as in a darkroom." : "";
     }
 }
@@ -148,19 +148,29 @@ export component FilmControls inherits VerticalLayout {
         enabled: root.enabled && FilmState.has-tables;
         shown: FilmState.panel-open && FilmState.section-shown;
     }
-    if FilmState.has-look: VerticalLayout {
+    // The options show without a film too, greyed as when Film is off, so
+    // the section keeps its height between photos and films.
+    if FilmState.has-stocks: VerticalLayout {
         spacing: Metrics.space-xs;
         Rectangle {
             border-radius: 4px;
             border-width: 1px;
             border-color: Palette.faint;
+            two-lines := Text {
+                visible: false;
+                text: "\n";
+                font-size: Metrics.font-body;
+            }
             VerticalLayout {
                 padding: Metrics.space-xs;
+                // Two lines at least: most stocks and papers fit, so the
+                // rows below stay put as the film changes.
                 Text {
                     text: FilmState.route;
-                    color: Palette.text;
+                    color: FilmState.has-look ? Palette.text : Palette.muted;
                     font-size: Metrics.font-body;
                     wrap: word-wrap;
+                    min-height: two-lines.preferred-height;
                 }
             }
         }
@@ -181,13 +191,12 @@ export component FilmControls inherits VerticalLayout {
             enabled: root.enabled && FilmState.enabled && row.adjustable;
         }
         OptionNote { text: "Diffusion softens detail and adds a glow around bright areas."; }
-        // One `if` per switch and its note: each `if` body costs about 15 KB (see the generated UI size check).
-        if FilmState.scans-slide: VerticalLayout {
+        VerticalLayout {
             spacing: Metrics.space-xs;
             Checkbox {
                 text: "Brighten like a slide scanner";
                 accessible-id: "develop.film.slide_view_gain";
-                enabled: root.enabled && FilmState.enabled;
+                enabled: root.enabled && FilmState.enabled && FilmState.scans-slide;
                 checked: FilmState.slide-view-gain;
                 toggled(on) => {
                     Commands.run("develop.film.set", "{\"slide_view_gain\":" + (on ? "true" : "false") + "}");

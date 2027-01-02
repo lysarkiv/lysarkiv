@@ -132,11 +132,26 @@ fn option_row(
     }
 }
 
+const GRADE_NOTE: &str = "Lower grades soften contrast. Higher grades increase it.";
+
+/// A greyed row for a choice the current film or paper doesn't have.
+fn unused_row(label: &str, kind: &str, text: &str) -> FilmOptionRow {
+    option_row(
+        label,
+        kind,
+        "",
+        [text.into()],
+        [SharedString::default()],
+        0,
+        false,
+    )
+}
+
 fn grade_row(look: &FilmLook) -> FilmOptionRow {
     let grade = displayed_grade(look);
     let custom = grade.is_none();
     FilmOptionRow {
-        note: "Lower grades soften contrast. Higher grades increase it.".into(),
+        note: GRADE_NOTE.into(),
         ..option_row(
             "Grade",
             "grade",
@@ -244,7 +259,7 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
             Some(paper) => format!("{} → printed on {}", look.stock.name, paper.name),
             None => format!("{} → scanned", look.stock.name),
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|| "No film chosen".to_owned())
         .into(),
     );
     let status = look.map(|look| store.status(look));
@@ -284,8 +299,10 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
         "",
     );
     let graded_look = look.filter(|look| store.has_print_grades(look));
-    let options = look.map_or_else(Vec::new, |look| {
-        let mut rows = vec![option_row(
+    // Every row shows with or without a film, greyed where it doesn't
+    // apply, so the Film section keeps its height between photos and films.
+    let options = vec![
+        option_row(
             "Output",
             "paper",
             "sha256",
@@ -295,9 +312,15 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
             papers.iter().map(|item| SharedString::from(&item.sha256)),
             paper_index,
             can_choose_paper,
-        )];
-        rows.extend(graded_look.map(grade_row));
-        rows.push(option_row(
+        ),
+        graded_look.map_or_else(
+            || FilmOptionRow {
+                note: GRADE_NOTE.into(),
+                ..unused_row("Grade", "grade", "Graded papers only")
+            },
+            grade_row,
+        ),
+        option_row(
             "Table",
             "table",
             "sha256",
@@ -305,31 +328,34 @@ pub(crate) fn sync(app: &AppWindow, store: &FilmStore, look: Option<&FilmLook>) 
             tables.iter().map(|item| SharedString::from(&item.sha256)),
             table_index,
             !tables.is_empty(),
-        ));
-        rows.extend(development_row(store, look));
-        rows
-    });
+        ),
+        look.and_then(|look| development_row(store, look))
+            .unwrap_or_else(|| FilmOptionRow {
+                wide: true,
+                ..unused_row("Development", "development", "No times for this film")
+            }),
+    ];
     set_options(&state, options);
-    let controls: Vec<FilmControlRow> = look
-        .cloned()
-        .into_iter()
-        .flat_map(|mut look| {
-            CONTROLS
-                .iter()
-                .filter(|control| graded_look.is_none() || !control.is_filtration())
-                .map(move |control| {
-                    let (id, min, max) = FilmLook::RANGES[control.range];
-                    FilmControlRow {
-                        id: id.into(),
-                        label: control.label.into(),
-                        unit: control.unit.into(),
-                        min,
-                        max,
-                        default_value: control.default,
-                        value: *(control.value)(&mut look),
-                        adjustable: !control.print || look.paper.is_some(),
-                    }
-                })
+    let mut shown = look.cloned();
+    let controls: Vec<FilmControlRow> = CONTROLS
+        .iter()
+        .map(|control| {
+            let (id, min, max) = FilmLook::RANGES[control.range];
+            FilmControlRow {
+                id: id.into(),
+                label: control.label.into(),
+                unit: control.unit.into(),
+                min,
+                max,
+                default_value: control.default,
+                value: shown
+                    .as_mut()
+                    .map_or(control.default, |look| *(control.value)(look)),
+                adjustable: shown.as_ref().is_some_and(|look| {
+                    (!control.print || look.paper.is_some())
+                        && (graded_look.is_none() || !control.is_filtration())
+                }),
+            }
         })
         .collect();
     set_controls(&state, controls);

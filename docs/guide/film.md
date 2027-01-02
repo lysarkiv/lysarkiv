@@ -42,13 +42,17 @@ or scan it. Film files aren't bundled with the app.
    selected, you can also change print exposure and the yellow and magenta
    filters. More print exposure gives a darker print, as in a darkroom.
    The filters are measured from neutral in Kodak CC units.
-   On Ilford Multigrade FB Classic, **Grade** replaces the filter sliders.
+   The Film options show before you pick a film too, greyed out, and an
+   option a film or paper doesn't use stays greyed, so the panel doesn't
+   move as you go between photos and films.
+   On Ilford Multigrade FB Classic, **Grade** takes over from the filter
+   sliders, which grey out.
    Choose a lower grade for softer contrast or a higher grade for harder
    contrast; **2 (Normal)** is the standard starting point. Changing the
    grade keeps mid grey about as bright, so only the contrast changes, and
    **Print exposure** stays where you set it. **Custom**
    means the print is still using saved filtration that does not match a grade.
-   Some B&W films also have a **Development** menu. It lists measured
+   Some B&W films also use the **Development** menu. It lists measured
    development times only, with the profile's standard time marked **Normal**.
    The T-Max P3200 D-76 curves are measured at 24 °C.
    Diffusion softens detail and adds a glow around bright areas.
@@ -119,8 +123,9 @@ add up to that.
   other colours.
 - **Brighten like a slide scanner.** A slide scanner brightens the slide
   as it scans it. The switch in the Film panel, on for new slide looks,
-  does the same. Without it, a slide needs more exposure to look bright,
-  and skies and other highlights turn grey and lose their colour.
+  does the same. It is greyed out for films that aren't slides. Without
+  it, a slide needs more exposure to look bright, and skies and other
+  highlights turn grey and lose their colour.
 - **Neutral greys.** Some slide films have a colour cast in their greys,
   as the real film does. If you want neutral greys, use **White balance**
   in Develop as you would for any photo.
