@@ -1844,7 +1844,7 @@ fn cfa_mosaic_registers_with_developed_frame_and_calibration() {
             .expect("reviewed RAW decodes");
         let mosaic = camera.cfa_mosaic().expect("reviewed RAW exposes a mosaic");
         let calibration = camera
-            .as_shot_calibration()
+            .as_shot_calibration_for(DevelopOptions::for_process(ProcessVersion::V4))
             .expect("reviewed RAW has a calibration");
         // Process 4: the calibration covers no position-dependent gain.
         let developed = RawDeveloper

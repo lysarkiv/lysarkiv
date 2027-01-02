@@ -1,11 +1,11 @@
-//! A cancellable export batch: photos one after another, each rendered with a
-//! bounded number of strip workers, so a batch holds one photo's mosaic at a
-//! time.
+//! A cancellable export batch: read and decode at most one photo ahead, and
+//! render and write one photo at a time in batch order.
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, Scope, ScopedJoinHandle};
 
 use image_domain::EditParameters;
 use photo_metadata::{Descriptive, ExportKeywords};
@@ -13,7 +13,7 @@ use raw_loader::MosaicSource;
 
 use super::naming::{FilenameTemplate, MAX_PATH_BYTES, NamingFacts, OverwritePolicy, RelativePath};
 use super::write::{Placed, Taken};
-use super::{ExportError, ExportOptions, Exported, export_reserving};
+use super::{ExportError, ExportOptions, Exported, PreparedSource, finish_export, prepare_source};
 use crate::render::{RenderControl, RenderStep};
 
 /// One photo to export.
@@ -119,6 +119,15 @@ impl ExportBatch {
     pub fn destination(&self, job: &ExportJob) -> Result<PathBuf, String> {
         destination(&self.folder, &self.relative_path(job))
     }
+
+    fn can_read_ahead(&self, job: &ExportJob) -> bool {
+        // Leave cached decodes to their turn so reuse checks the current file.
+        // For Skip, don't open an original just to find out it needn't be read.
+        job.decoded.is_none()
+            && (self.policy != OverwritePolicy::Skip
+                || ((job.naming.is_some() || !self.template.uses_capture_facts())
+                    && self.destination(job).is_ok_and(|path| !path.exists())))
+    }
 }
 
 /// `relative` under `folder`, or why it cannot be written there.
@@ -187,7 +196,7 @@ impl BatchSummary {
     }
 }
 
-/// Runs `batch` on the calling thread until it finishes or `cancel` is set.
+/// Runs `batch` in order, decoding at most one photo ahead on another thread.
 /// A cancelled photo leaves no file; photos already written stay.
 pub fn run_batch(
     batch: &ExportBatch,
@@ -202,6 +211,16 @@ pub fn run_batch(
 pub fn run_batch_with_steps(
     batch: &ExportBatch,
     cancel: &AtomicBool,
+    on_progress: impl FnMut(&ExportProgress),
+    on_step: &(dyn Fn(RenderStep) + Sync),
+) -> BatchSummary {
+    thread::scope(|scope| run_ordered(scope, batch, cancel, on_progress, on_step))
+}
+
+fn run_ordered<'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    batch: &'scope ExportBatch,
+    cancel: &'scope AtomicBool,
     mut on_progress: impl FnMut(&ExportProgress),
     on_step: &(dyn Fn(RenderStep) + Sync),
 ) -> BatchSummary {
@@ -217,6 +236,7 @@ pub fn run_batch_with_steps(
     let folder_error = std::fs::create_dir_all(&batch.folder)
         .err()
         .map(|error| format!("cannot create {}: {error}", batch.folder.display()));
+    let mut ahead: Option<ScopedJoinHandle<'scope, Result<PreparedSource, ExportError>>> = None;
 
     for (index, job) in batch.jobs.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -230,6 +250,10 @@ pub fn run_batch_with_steps(
             outcome: None,
             exported: None,
         });
+        if control.cancelled() {
+            summary.cancelled = true;
+            break;
+        }
         let destination = batch.destination(job).and_then(|destination| {
             match destination.parent() {
                 Some(parent) if parent != batch.folder && folder_error.is_none() => {
@@ -240,6 +264,7 @@ pub fn run_batch_with_steps(
             }
             Ok(destination)
         });
+        let mut prefetched = ahead.take();
         let mut details = None;
         let outcome = match (&folder_error, destination) {
             (Some(error), _) => ExportOutcome::Failed(error.clone()),
@@ -251,36 +276,72 @@ pub fn run_batch_with_steps(
             {
                 ExportOutcome::Skipped(destination)
             }
-            (None, Ok(destination)) => match export_reserving(
-                &job.source,
-                job.decoded.as_ref().map(|decoded| &*decoded.0),
-                job.edits,
-                job.descriptive.as_ref(),
-                job.culling.as_ref(),
-                job.keywords.as_ref(),
-                &batch.options,
-                &destination,
-                batch.policy,
-                &taken,
-                &control,
-            ) {
-                Ok(exported) => {
-                    let outcome = match &exported.placed {
-                        Placed::Written(path) => {
-                            taken.insert(path);
-                            ExportOutcome::Written(path.clone())
-                        }
-                        Placed::Skipped(path) => ExportOutcome::Skipped(path.clone()),
-                    };
-                    details = Some(exported);
-                    outcome
+            (None, Ok(destination)) => {
+                let prepared = if let Some(reader) = prefetched.take() {
+                    control.report(RenderStep::Reading);
+                    reader.join().expect("export reader panicked")
+                } else {
+                    prepare_source(
+                        &job.source,
+                        job.decoded.as_ref(),
+                        job.edits,
+                        &batch.options,
+                        &control,
+                    )
+                };
+                let result = prepared.and_then(|prepared| {
+                    if !control.cancelled()
+                        && let Some(next) = batch.jobs.get(index + 1)
+                        && batch.can_read_ahead(next)
+                    {
+                        // No strip-worker priority or progress callbacks on the reader.
+                        let read_control = RenderControl {
+                            cancel: Some(cancel),
+                            ..RenderControl::default()
+                        };
+                        ahead = Some(scope.spawn(move || {
+                            prepare_source(
+                                &next.source,
+                                None,
+                                next.edits,
+                                &batch.options,
+                                &read_control,
+                            )
+                        }));
+                    }
+                    finish_export(
+                        &job.source,
+                        prepared,
+                        job.edits,
+                        job.descriptive.as_ref(),
+                        job.culling.as_ref(),
+                        job.keywords.as_ref(),
+                        &batch.options,
+                        &destination,
+                        batch.policy,
+                        &taken,
+                        &control,
+                    )
+                });
+                match result {
+                    Ok(exported) => {
+                        let outcome = match &exported.placed {
+                            Placed::Written(path) => {
+                                taken.insert(path);
+                                ExportOutcome::Written(path.clone())
+                            }
+                            Placed::Skipped(path) => ExportOutcome::Skipped(path.clone()),
+                        };
+                        details = Some(exported);
+                        outcome
+                    }
+                    Err(ExportError::Cancelled) => {
+                        summary.cancelled = true;
+                        break;
+                    }
+                    Err(error) => ExportOutcome::Failed(error.to_string()),
                 }
-                Err(ExportError::Cancelled) => {
-                    summary.cancelled = true;
-                    break;
-                }
-                Err(error) => ExportOutcome::Failed(error.to_string()),
-            },
+            }
         };
         on_progress(&ExportProgress {
             index,
@@ -290,6 +351,11 @@ pub fn run_batch_with_steps(
             exported: details,
         });
         summary.outcomes.push((job.source.clone(), outcome));
+        // A skip or a destination error can make a prefetched source unused.
+        // Join before starting another decode to keep the lookahead bounded.
+        if let Some(reader) = prefetched {
+            drop(reader.join().expect("export reader panicked"));
+        }
     }
     summary
 }

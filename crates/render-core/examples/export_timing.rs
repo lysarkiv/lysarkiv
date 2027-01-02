@@ -1,5 +1,6 @@
-//! Times a JPEG export the way File ▸ Export runs it, one photo after
-//! another through `run_batch`, and prints each photo's stage times.
+//! Times a JPEG export the way File ▸ Export runs it, through `run_batch`,
+//! and prints each photo's stage times. Decode can overlap with the
+//! previous photo, so stage times can add up to more than elapsed time.
 //! The output goes to a temporary folder that is removed afterwards.
 //!
 //! `cargo run --release -p render-core --example export_timing -- [--repeat N] [--reuse] FILE...`

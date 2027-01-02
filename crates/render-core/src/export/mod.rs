@@ -14,6 +14,7 @@ mod write;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use image::codecs::jpeg::JpegEncoder;
@@ -205,9 +206,10 @@ pub fn export_jpeg(
     policy: OverwritePolicy,
     control: &RenderControl<'_>,
 ) -> Result<Exported, ExportError> {
-    export_reserving(
+    let prepared = prepare_source(source, None, edits, options, control)?;
+    finish_export(
         source,
-        None,
+        prepared,
         edits,
         None,
         None,
@@ -315,10 +317,42 @@ pub fn with_keywords(
     descriptive
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn export_reserving(
+struct PreparedSource {
+    mosaic: Arc<MosaicSource>,
+    decode: Duration,
+    reused_decode: bool,
+}
+
+fn prepare_source(
     source: &Path,
-    decoded: Option<&MosaicSource>,
+    decoded: Option<&DecodedSource>,
+    edits: EditParameters,
+    options: &ExportOptions,
+    control: &RenderControl<'_>,
+) -> Result<PreparedSource, ExportError> {
+    options.validate()?;
+    if control.cancelled() {
+        return Err(ExportError::Cancelled);
+    }
+    let started = Instant::now();
+    let decoded = decoded.filter(|decoded| reusable(&decoded.0, source, &edits));
+    let mosaic = if let Some(decoded) = decoded {
+        Arc::clone(&decoded.0)
+    } else {
+        control.report(crate::RenderStep::Reading);
+        Arc::new(develop_source(source, edits, control)?)
+    };
+    Ok(PreparedSource {
+        mosaic,
+        decode: started.elapsed(),
+        reused_decode: decoded.is_some(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_export(
+    source: &Path,
+    prepared: PreparedSource,
     edits: EditParameters,
     descriptive: Option<&Descriptive>,
     culling: Option<&ExportCulling>,
@@ -329,29 +363,13 @@ pub(crate) fn export_reserving(
     taken: &write::Taken,
     control: &RenderControl<'_>,
 ) -> Result<Exported, ExportError> {
-    options.validate()?;
-    let request = options.render_request(edits);
-    if request.long_edge == Some(0) {
-        return Err(RenderError::InvalidSize.into());
-    }
     if control.cancelled() {
         return Err(ExportError::Cancelled);
     }
-    let started = Instant::now();
-    let decoded = decoded.filter(|decoded| reusable(decoded, source, &edits));
-    let reused_decode = decoded.is_some();
-    let owned;
-    let mosaic = match decoded {
-        Some(decoded) => decoded,
-        None => {
-            control.report(crate::RenderStep::Reading);
-            owned = develop_source(source, edits, control)?;
-            &owned
-        }
-    };
-    let decode = started.elapsed();
-    let mut rendered = render_source(mosaic, &request, SourceScale::Developed, control)?;
-    rendered.timings.decode = decode;
+    let request = options.render_request(edits);
+    let mosaic = prepared.mosaic;
+    let mut rendered = render_source(&mosaic, &request, SourceScale::Developed, control)?;
+    rendered.timings.decode = prepared.decode;
     let started = Instant::now();
     if let Some(params) = options.sharpening.active() {
         rendered.rgb = sharpen_rgb8(&rendered.rgb, rendered.dimensions.width(), params, control)?;
@@ -394,7 +412,7 @@ pub(crate) fn export_reserving(
         height: rendered.dimensions.height(),
         bytes: bytes.len(),
         render: rendered.timings,
-        reused_decode,
+        reused_decode: prepared.reused_decode,
         sharpen,
         metadata,
         encode,

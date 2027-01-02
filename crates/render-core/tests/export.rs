@@ -6,7 +6,7 @@
 use std::io::Cursor;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use develop_settings::DevelopSettings;
 use image::ImageDecoder;
@@ -919,14 +919,25 @@ fn batch(source: &Path, copies: usize, folder: &Path, policy: OverwritePolicy) -
 fn each_photo_reports_its_steps_in_order() {
     let Some(source) = fixture(PEF) else { return };
     let folder = scratch("steps");
-    let mut batch = batch(&source, 1, &folder, OverwritePolicy::Number);
+    let mut batch = batch(&source, 2, &folder, OverwritePolicy::Number);
     batch.options.sharpening = OutputSharpening::screen(SharpenLevel::Standard);
     let steps = std::sync::Mutex::new(Vec::new());
-    let summary = run_batch_with_steps(&batch, &AtomicBool::new(false), |_| {}, &|step| {
-        steps.lock().expect("steps").push(step);
-    });
-    assert_eq!(summary.written(), 1);
-    let steps = steps.into_inner().expect("steps");
+    let mut completed = Vec::new();
+    let summary = run_batch_with_steps(
+        &batch,
+        &AtomicBool::new(false),
+        |progress| {
+            let mut steps = steps.lock().expect("steps");
+            if progress.outcome.is_some() {
+                completed.push((progress.index, std::mem::take(&mut *steps)));
+            } else {
+                assert!(steps.is_empty(), "steps before photo start: {steps:?}");
+            }
+        },
+        &|step| steps.lock().expect("steps").push(step),
+    );
+    assert_eq!(summary.written(), 2);
+    assert!(steps.into_inner().expect("steps").is_empty());
     let kind = |step: &RenderStep| match step {
         RenderStep::Reading => 0,
         RenderStep::Developing(_) => 1,
@@ -934,18 +945,21 @@ fn each_photo_reports_its_steps_in_order() {
         RenderStep::Encoding => 3,
         RenderStep::Writing => 4,
     };
-    let kinds: Vec<_> = steps.iter().map(kind).collect();
-    assert!(kinds.is_sorted(), "{steps:?}");
-    let mut seen = kinds.clone();
-    seen.dedup();
-    assert_eq!(seen, [0, 1, 2, 3, 4]);
-    for (wanted, done) in [
-        (1, RenderStep::Developing(1.0)),
-        (2, RenderStep::Sharpening(1.0)),
-    ] {
-        let shares: Vec<_> = steps.iter().filter(|step| kind(step) == wanted).collect();
-        assert!(shares.len() >= 2, "{steps:?}");
-        assert!(shares.contains(&&done), "{steps:?}");
+    assert_eq!(completed.len(), 2);
+    for (expected, (index, steps)) in completed.into_iter().enumerate() {
+        assert_eq!(index, expected);
+        let mut kinds: Vec<_> = steps.iter().map(kind).collect();
+        assert!(kinds.is_sorted(), "{steps:?}");
+        kinds.dedup();
+        assert_eq!(kinds, [0, 1, 2, 3, 4]);
+        for (wanted, done) in [
+            (1, RenderStep::Developing(1.0)),
+            (2, RenderStep::Sharpening(1.0)),
+        ] {
+            let shares: Vec<_> = steps.iter().filter(|step| kind(step) == wanted).collect();
+            assert!(shares.len() >= 2, "{steps:?}");
+            assert!(shares.contains(&&done), "{steps:?}");
+        }
     }
     std::fs::remove_dir_all(folder).ok();
 }
@@ -956,21 +970,57 @@ fn cancelling_mid_batch_leaves_only_finished_files() {
     let folder = scratch("cancel");
     let batch = batch(&source, 3, &folder, OverwritePolicy::Number);
     let cancel = AtomicBool::new(false);
+    let writes = AtomicUsize::new(0);
     let mut started = Vec::new();
-    let summary = run_batch(&batch, &cancel, |progress| {
-        if progress.outcome.is_none() {
-            started.push(progress.index);
-            if progress.index == 1 {
+    let summary = run_batch_with_steps(
+        &batch,
+        &cancel,
+        |progress| {
+            if progress.outcome.is_none() {
+                started.push(progress.index);
+            }
+        },
+        &|step| {
+            if step == RenderStep::Writing && writes.fetch_add(1, Ordering::Relaxed) == 1 {
                 cancel.store(true, Ordering::Relaxed);
             }
-        }
-    });
+        },
+    );
     assert!(summary.cancelled);
     assert_eq!(started, [0, 1]);
     assert_eq!(summary.written(), 1);
     let names = listing(&folder);
     assert_eq!(names, ["pentax-k10d-iso100-web.jpg"]);
     assert!(!names.iter().any(|name| name.starts_with(TEMP_PREFIX)));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+#[test]
+fn a_read_ahead_error_does_not_stop_the_batch() {
+    let Some(source) = fixture(PEF) else { return };
+    let folder = scratch("read-ahead-error");
+    let mut batch = batch(&source, 3, &folder, OverwritePolicy::Number);
+    let missing = folder.join("missing.pef");
+    batch.jobs[1].source.clone_from(&missing);
+    let summary = run_batch(&batch, &AtomicBool::new(false), |_| {});
+
+    assert!(!summary.cancelled);
+    let [
+        (first, ExportOutcome::Written(first_path)),
+        (failed, ExportOutcome::Failed(_)),
+        (last, ExportOutcome::Written(last_path)),
+    ] = summary.outcomes.as_slice()
+    else {
+        panic!(
+            "expected a failure between two writes: {:?}",
+            summary.outcomes
+        );
+    };
+    assert_eq!(first, &source);
+    assert_eq!(failed, &missing);
+    assert_eq!(last, &source);
+    assert_eq!(first_path, &folder.join("pentax-k10d-iso100-web.jpg"));
+    assert_eq!(last_path, &folder.join("pentax-k10d-iso100-web-2.jpg"));
     std::fs::remove_dir_all(folder).ok();
 }
 

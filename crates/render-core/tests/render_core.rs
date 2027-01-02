@@ -3030,7 +3030,11 @@ fn lens_vignetting_lifts_the_measured_corner_falloff() {
     for name in [PEF, "fujifilm-gfx-50r-iso100-compressed.raf"] {
         let Some(path) = fixture(name) else { continue };
         let render = |profile: bool, amount: f32| {
-            let mut settings = DevelopSettings::default();
+            // The pixel-based EV bounds depend on the output colour pipeline.
+            let mut settings = DevelopSettings {
+                process_version: ProcessVersion::V18,
+                ..Default::default()
+            };
             settings.adjustments.geometry.profile_corrections = profile;
             settings.adjustments.lens.vignetting = amount;
             render_ok(
