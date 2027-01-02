@@ -43,6 +43,12 @@ fn switch_item(name: &str, command: &str, panel: bool) {
         archive.to_str().unwrap()
     );
     let commands = std::rc::Rc::clone(&ui.editor.commands);
+    for kind in ["all", "quick"] {
+        commands
+            .execute("library.source", &json!({"kind": kind}))
+            .unwrap();
+    }
+    assert!(commands.is_enabled("library.back"));
     if panel {
         commands.execute(command, &json!({})).unwrap();
         let request = picker::pending().unwrap();
@@ -100,6 +106,13 @@ fn switch_item(name: &str, command: &str, panel: bool) {
     library.borrow_mut().shutdown();
     drop(installed);
     drop(library);
+    let next = super::test_library(&ui, library::LibraryPaths::for_bundle(&target));
+    crate::browse::install_callbacks(&ui.app, &next, &ui.editor);
+    next.borrow_mut().show_source(library::Source::All).unwrap();
+    assert!(!commands.is_enabled("library.back"));
+    assert!(!commands.is_enabled("library.forward"));
+    next.borrow_mut().shutdown();
+    drop(next);
     drop(ui);
     std::fs::remove_dir_all(dir).unwrap();
 }

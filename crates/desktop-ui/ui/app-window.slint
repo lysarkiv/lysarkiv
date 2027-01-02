@@ -607,6 +607,19 @@ export component AppWindow inherits Window {
         // Sources and collections (#228; #227 adds folders and volumes).
         Menu {
             title: "Archive";
+            MenuItem {
+                title: "Back";
+                shortcut: @keys(Control + Alt + LeftArrow);
+                enabled: Commands.is-enabled("library.back");
+                activated => { Commands.run("library.back", ""); }
+            }
+            MenuItem {
+                title: "Forward";
+                shortcut: @keys(Control + Alt + RightArrow);
+                enabled: Commands.is-enabled("library.forward");
+                activated => { Commands.run("library.forward", ""); }
+            }
+            MenuSeparator { }
             Menu {
                 title: "Metadata";
                 MenuItem {

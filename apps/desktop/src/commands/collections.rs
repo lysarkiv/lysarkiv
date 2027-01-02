@@ -16,7 +16,7 @@ use super::library::{Context, always, in_grid, in_grid_view, surveying};
 use super::{CommandSpec, ParamKind, ParamSpec, Params, Registry};
 use crate::layout::LayoutHandle;
 use crate::library::{LibraryController, Source};
-use crate::{AppWindow, CollectionState, Editor, SmartState, browse};
+use crate::{AppWindow, CollectionState, Editor, LibraryState, SmartState, browse};
 
 fn id_param(name: &'static str, doc: &'static str) -> ParamSpec {
     ParamSpec::optional(
@@ -151,6 +151,39 @@ pub fn show_source(
 }
 
 pub(super) fn register(registry: &Registry, context: &Context) {
+    for (id, label, description, forward) in [
+        (
+            "library.back",
+            "Back",
+            "Goes back to the previous Archive source and returns to the grid.",
+            false,
+        ),
+        (
+            "library.forward",
+            "Forward",
+            "Goes forward to the next Archive source and returns to the grid.",
+            true,
+        ),
+    ] {
+        registry.register(
+            CommandSpec::new(id, label, description).menu("Archive"),
+            context.when(move |app| {
+                let state = app.global::<LibraryState>();
+                if forward {
+                    state.get_can_go_forward()
+                } else {
+                    state.get_can_go_back()
+                }
+            }),
+            context.run(move |app, library, editor, _| {
+                library.borrow_mut().navigate_history(forward)?;
+                crate::compare::end(library, editor);
+                browse::show_grid(app, library);
+                Ok(())
+            }),
+        );
+    }
+
     registry.register(
         CommandSpec::new(
             "library.source",

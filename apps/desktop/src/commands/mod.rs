@@ -480,6 +480,8 @@ const MENU_KEYS: &[KeyBinding] = &[
     key("menu", "Control + \",\"", "app.settings", ""),
     key("menu", "Control + \"q\"", "app.quit", ""),
     key("menu", "Control + Shift + I", "library.import.open", ""),
+    key("menu", "Control + Alt + LeftArrow", "library.back", ""),
+    key("menu", "Control + Alt + RightArrow", "library.forward", ""),
     key("menu", "Control + N", "library.collection.new", ""),
     key("menu", "Control + K", "library.keyword.assign", ""),
     key("menu", "Control + Shift + E", "export.open", ""),

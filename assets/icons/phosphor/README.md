@@ -26,9 +26,9 @@ Mac bundle carries LICENSE as `Contents/Resources/Licenses/Phosphor-MIT.txt`.
   `-light` suffix dropped from the file name, so both weights share names.
 - `LICENSE` is the package's `LICENSE`.
 
-Regular (57): aperture, arrow-clockwise, arrow-counter-clockwise,
+Regular (58): aperture, arrow-clockwise, arrow-counter-clockwise,
 arrow-u-up-left, arrow-u-up-right, arrows-left-right, bookmark-simple,
-caret-down, caret-right, chart-bar, chart-line, check, circle,
+caret-down, caret-left, caret-right, chart-bar, chart-line, check, circle,
 circle-dashed, circle-half, columns, crop, crosshair-simple, dots-three,
 drop, drop-half, export, eye, eye-slash, eyedropper, flag, flip-horizontal,
 folder-simple, gear, globe, gradient, hard-drive, image, info, intersect,
