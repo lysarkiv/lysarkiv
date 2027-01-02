@@ -45,6 +45,9 @@ or scan it. Film files aren't bundled with the app.
    The Film options show before you pick a film too, greyed out, and an
    option a film or paper doesn't use stays greyed, so the panel doesn't
    move as you go between photos and films.
+   The notes at the end of the section (the film's status and the credits
+   for its files) also keep the same room; long notes end in "…", and the
+   full credits are in Settings › Film.
    On Ilford Multigrade FB Classic, **Grade** takes over from the filter
    sliders, which grey out.
    Choose a lower grade for softer contrast or a higher grade for harder

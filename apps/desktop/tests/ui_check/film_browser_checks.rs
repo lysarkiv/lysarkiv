@@ -464,9 +464,8 @@ fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
 }
 
 /// The Film options show greyed before a film is picked, so moving between
-/// a photo without a film and one with a film doesn't move the controls or
-/// the sections below. Only the film's status and licence lines are added
-/// at the end.
+/// a photo without a film and one with a film, or between films, doesn't
+/// move the controls or the sections below.
 #[test]
 fn film_section_keeps_its_height_with_and_without_a_film() {
     use crate::control::widgets;
@@ -522,36 +521,32 @@ fn film_section_keeps_its_height_with_and_without_a_film() {
     ] {
         assert!(without.contains_key(id), "{id} shows without a film");
     }
-    let hash = app
-        .global::<FilmBrowserState>()
-        .get_rows()
-        .iter()
-        .find(|row| row.name == "Kodak Portra 400" && !row.hash.is_empty())
-        .expect("Kodak Portra 400")
-        .hash;
-    run("develop.film.stock", json!({"sha256": hash.as_str()}));
-    let with = layout(&mut ui);
-    assert!(film.get_has_look());
-    // The film's status and licence lines, at the end of the section.
-    let (_, status, _, _) = widgets::find(&app, "develop.film.status").unwrap().rect();
-    let credit = film.get_look_credit();
-    let (_, top, _, height) = widgets::list(&app)
-        .into_iter()
-        .find(|widget| widget.label.as_deref() == Some(credit.as_str()))
-        .expect("the licence line")
-        .rect();
-    let lines = top + height - status;
-    for (id, y) in &without {
-        if id == "develop.section.presets" {
-            let moved = with[id] - y;
-            assert!(
-                (lines..=lines + 8.0).contains(&moved),
-                "the next section moves {moved} px for {lines} px of text"
-            );
-        } else {
-            assert_eq!(with.get(id), Some(y), "{id} keeps its place");
-        }
+    let pick = |name: &str| {
+        let hash = app
+            .global::<FilmBrowserState>()
+            .get_rows()
+            .iter()
+            .find(|row| row.name == name && !row.hash.is_empty())
+            .expect(name)
+            .hash;
+        run("develop.film.stock", json!({"sha256": hash.as_str()}));
+    };
+    // A print film whose pack misses its paper, so it has a status and
+    // several licence credits, then a scanned slide film.
+    for name in ["Kodak Portra 400", "Fujifilm Provia 100F"] {
+        pick(name);
+        assert!(film.get_has_look());
+        assert_eq!(layout(&mut ui), without, "{name} moves nothing");
     }
+    // The notes keep their full text for screen readers.
+    let notes = widgets::find(&app, "develop.film.notes").unwrap();
+    assert!(
+        notes
+            .label
+            .as_deref()
+            .is_some_and(|label| label.contains(film.get_look_credit().as_str()))
+    );
+    run("edit.undo", json!({}));
     run("edit.undo", json!({}));
     assert!(!film.get_has_look());
     assert_eq!(layout(&mut ui), without);
