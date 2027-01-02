@@ -55,6 +55,7 @@ mod raf;
 mod region;
 mod rgb_tiff;
 pub mod samples;
+mod source;
 mod support;
 mod white_balance;
 mod x3f;

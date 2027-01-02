@@ -176,7 +176,7 @@ impl RawDecoder {
     /// [`Self::decode`], returning [`RawDecodeError::Cancelled`] once
     /// `cancel` is set (#234). `rawler`'s decompression is one call that
     /// cannot be interrupted, so `cancel` is checked before the file is
-    /// read and between the decoder's stages.
+    /// read, between network read chunks, and between the decoder's stages.
     pub fn decode_with(
         &self,
         path: impl AsRef<Path>,
@@ -214,7 +214,7 @@ impl RawDecoder {
             source: file,
             large,
             stamp,
-        } = contain_panic(path, || crate::large::open(path))??;
+        } = contain_panic(path, || crate::large::open(path, cancel))??;
         let length = file.buf().len();
         if length < 8 {
             return Err(RawDecodeError::Malformed {

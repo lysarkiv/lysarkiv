@@ -6,6 +6,13 @@ as `raw_loader::formats`) and develops colour filter array mosaics at as-shot
 or a custom white balance into `image_domain::WorkingLinearRgb`. No `rawler`
 type is part of its public API.
 
+On local macOS volumes, rawler memory-maps ordinary RAW files. On network
+volumes, ordinary reads copy the file into memory instead: if a share drops
+or a file is shortened mid-read, the loader can return an I/O error rather
+than crash on a page fault. A decode can be cancelled between read chunks,
+but not during a blocked read. Oversized linear DNGs still use the separate
+reduced path.
+
 ## Formats, makers and support tiers (#275)
 
 `formats::RAW_FORMATS` is the one list of RAW extensions: rawler's

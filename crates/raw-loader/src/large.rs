@@ -123,16 +123,14 @@ pub(crate) struct Opened {
     pub(crate) stamp: crate::FileStamp,
 }
 
-/// Opens `path` for `rawler`: memory-mapped as usual, or, for a LinearRaw
-/// DNG over `rawler`'s limits that this module reads, as a proxy.
+/// Opens `path` for `rawler`: mapped on local macOS volumes, read into memory
+/// otherwise, or opened as a proxy for a LinearRaw DNG over `rawler`'s limits.
 ///
-/// Only a `.dng` is probed (no other format is read reduced, and a scan
-/// of CR2s or NEFs pays no extra open): its header and IFDs alone, read
-/// into a zeroed buffer of the file's length whose untouched pages are
-/// never allocated, decide; the rest of the proxy is read only for a frame
-/// over the limits, which may be over 50,000 samples a side in a file of
-/// any length.
-pub(crate) fn open(path: &Path) -> Result<Opened, RawDecodeError> {
+/// Only a `.dng` is probed (no other format is read reduced): its header
+/// and IFDs alone are read into a zeroed buffer of the file's length.
+/// Untouched pages are never allocated. The rest of the proxy is read
+/// only for a frame over the limits.
+pub(crate) fn open(path: &Path, cancel: Option<&AtomicBool>) -> Result<Opened, RawDecodeError> {
     let io = |source| RawDecodeError::Io {
         path: path.to_path_buf(),
         source,
@@ -157,7 +155,7 @@ pub(crate) fn open(path: &Path) -> Result<Opened, RawDecodeError> {
         }
     }
     Ok(Opened {
-        source: RawSource::new(path).map_err(io)?,
+        source: crate::source::open(path, cancel)?,
         large: None,
         stamp,
     })
@@ -732,6 +730,35 @@ mod tests {
         scratch(&dng.to_bytes(), name)
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn buffered_and_local_raw_reads_decode_the_same_image() {
+        let (_file, path) = write(&LinearRawDng::gradient(37, 23, 3, false), "buffered");
+        let parent = path.parent().unwrap();
+        let path = parent
+            .join("..")
+            .join(parent.file_name().unwrap())
+            .join(path.file_name().unwrap());
+        let opened = super::open(&path, None).expect("opens local RAW");
+        let buffered = crate::source::with_buffered(|| super::open(&path, None))
+            .expect("opens RAW through ordinary reads");
+        // rawler keeps the caller's path for an in-memory source and canonicalizes a mapped one.
+        assert_eq!(opened.source.path(), path.canonicalize().unwrap());
+        assert_eq!(buffered.source.path(), path);
+        assert_eq!(opened.source.buf(), buffered.source.buf());
+
+        let mapped = RawDecoder.decode(&path).expect("decodes mapped RAW");
+        let buffered = crate::source::with_buffered(|| RawDecoder.decode(&path))
+            .expect("decodes buffered RAW");
+        assert_eq!(mapped.metadata().dimensions, buffered.metadata().dimensions);
+        match (&mapped.raw.data, &buffered.raw.data) {
+            (RawImageData::Integer(mapped), RawImageData::Integer(buffered)) => {
+                assert_eq!(mapped, buffered);
+            }
+            _ => panic!("expected integer samples"),
+        }
+    }
+
     /// Each sample of `dng` reduced by `factor`: the mean of its block.
     fn box_means(dng: &LinearRawDng, factor: usize) -> Vec<f64> {
         let (width, height, channels) = (
@@ -922,7 +949,8 @@ mod tests {
         let dng = LinearRawDng::gradient(16, 8, 3, false);
         let (_dir, path) = write(&dng, "cancel");
         let cancel = AtomicBool::new(true);
-        let opened = with_limits(limits(16 * 8 * 3 - 1), || super::open(&path)).expect("opens");
+        let opened =
+            with_limits(limits(16 * 8 * 3 - 1), || super::open(&path, None)).expect("opens");
         let large = opened.large.expect("read reduced");
         let mut camera = RawDecoder.decode(&path).expect("decodes whole");
         assert!(matches!(
@@ -936,9 +964,9 @@ mod tests {
     fn a_frame_under_the_limits_is_read_whole() {
         let dng = LinearRawDng::gradient(16, 8, 3, true);
         let (_dir, path) = write(&dng, "under");
-        let opened = super::open(&path).expect("opens");
+        let opened = super::open(&path, None).expect("opens");
         assert!(opened.large.is_none());
-        let opened = with_limits(limits(16 * 8 * 3), || super::open(&path)).expect("opens");
+        let opened = with_limits(limits(16 * 8 * 3), || super::open(&path, None)).expect("opens");
         assert!(opened.large.is_none());
     }
 
@@ -980,7 +1008,7 @@ mod tests {
                 ..Limits::DEFAULT
             };
             with_limits(limits, || {
-                let opened = super::open(&path).expect("opens");
+                let opened = super::open(&path, None).expect("opens");
                 assert!(opened.large.is_none(), "{name}");
                 assert!(RawDecoder.decode(&path).is_err(), "{name}");
                 // Inspect is lenient: the file may list with no size.
