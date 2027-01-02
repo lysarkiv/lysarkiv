@@ -322,3 +322,355 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
             .unwrap();
     });
 }
+
+/// The Films list scrolls on its own until it reaches its top or bottom. A
+/// deliberate push past that end moves the Develop panel instead, but a
+/// scroll that runs into the end, or a run of short scrolls, stops there
+/// rather than carrying on into the panel.
+#[test]
+fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
+    use crate::control::widgets;
+    use i_slint_core::input::{BackendMouseEvent, TouchPhase};
+    use i_slint_core::lengths::LogicalPoint;
+
+    let Some(starter) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK") else {
+        assert_ne!(std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(), Ok("1"));
+        return;
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let catalog = root.join("archive.sqlite3");
+    let source = root.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let mut ui = Harness::new(&catalog, &source);
+    ui.resize(1440, 900);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.editor.set_data_root(Some(root));
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    run("film.pack.install", json!({"path": Path::new(&starter)}));
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    run(
+        "develop.section",
+        json!({"section": "all", "expanded": true}),
+    );
+    let app = ui.app.clone_strong();
+    let film = app.global::<FilmBrowserState>();
+    let row = 22.0;
+    film.set_list_height(3.0 * row);
+    ui.render();
+    let bottom = 3.0 * row - film.get_rows().row_count() as f32 * row;
+    assert!(bottom < 0.0, "the list must overflow");
+    // Where the panel is scrolled to, from the filter above the list.
+    let panel = |ui: &Harness| {
+        widgets::find(&ui.app, "develop.film.filter")
+            .unwrap()
+            .rect()
+            .1
+    };
+    let settle = |ui: &mut Harness| {
+        for _ in 0..40 {
+            ui.wait(32);
+            ui.render();
+        }
+    };
+    // A trackpad gesture at a point across the list (its gutter is at the
+    // right edge).
+    let flick = |ui: &mut Harness, across: f32, moves: &[f32]| {
+        let at = widgets::find(&ui.app, "develop.film.list")
+            .unwrap()
+            .point(across, 0.5);
+        let phases = std::iter::once((TouchPhase::Started, 0.0))
+            .chain(moves.iter().map(|&delta_y| (TouchPhase::Moved, delta_y)))
+            .chain(std::iter::once((TouchPhase::Ended, 0.0)));
+        for (phase, delta_y) in phases {
+            ui.dispatch(WindowEvent::internal(BackendMouseEvent::Wheel {
+                position: LogicalPoint::new(at.x, at.y),
+                delta_x: 0.0,
+                delta_y,
+                phase,
+            }));
+            ui.wait(16);
+            ui.render();
+        }
+    };
+    // A gesture over the rows, then a pause that ends it.
+    let gesture = |ui: &mut Harness, moves: &[f32]| {
+        flick(ui, 0.5, moves);
+        settle(ui);
+        ui.wait(1_000);
+    };
+    let wheel = |ui: &mut Harness, delta_y| {
+        let position = widgets::find(&ui.app, "develop.film.list")
+            .unwrap()
+            .point(0.5, 0.5);
+        ui.dispatch(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y,
+        });
+        ui.render();
+    };
+
+    let top = panel(&ui);
+    gesture(&mut ui, &[-10.0, -10.0]);
+    assert!(film.get_scroll_position() < 0.0);
+    assert_eq!(panel(&ui), top);
+    // Running into the bottom stops there: the panel keeps still.
+    gesture(&mut ui, &[-100.0, -100.0, -100.0]);
+    assert_eq!(film.get_scroll_position(), bottom);
+    assert_eq!(panel(&ui), top);
+    // Short scrolls in a row stop at the bottom too, over the rows and
+    // over the gutter, with short pauses between them.
+    for across in [0.5, 0.99, 0.5, 0.99, 0.5] {
+        flick(&mut ui, across, &[-4.0, -4.0]);
+        ui.wait(450);
+        ui.render();
+    }
+    settle(&mut ui);
+    assert_eq!(film.get_scroll_position(), bottom);
+    assert_eq!(panel(&ui), top);
+    // Pushing on past the bottom adds up, and once it is a deliberate
+    // push, the panel scrolls.
+    gesture(&mut ui, &[-30.0, -30.0]);
+    assert_eq!(panel(&ui), top);
+    gesture(&mut ui, &[-30.0, -8.0]);
+    assert_eq!(film.get_scroll_position(), bottom);
+    let moved = panel(&ui);
+    assert!(moved < top, "{moved} < {top}");
+    // The list still takes a gesture it can follow.
+    gesture(&mut ui, &[8.0, 8.0]);
+    assert!(film.get_scroll_position() > bottom);
+    assert_eq!(panel(&ui), moved);
+
+    // The same for the mouse wheel: up to the top, a turn that follows
+    // at once stops there, a small turn later still does, and turning on
+    // past the top scrolls the panel.
+    wheel(&mut ui, 200.0);
+    assert_eq!(film.get_scroll_position(), 0.0);
+    ui.wait(100);
+    wheel(&mut ui, 10.0);
+    settle(&mut ui);
+    assert_eq!(panel(&ui), moved);
+    ui.wait(1_000);
+    wheel(&mut ui, 60.0);
+    settle(&mut ui);
+    assert_eq!(panel(&ui), moved);
+    ui.wait(1_000);
+    wheel(&mut ui, 60.0);
+    settle(&mut ui);
+    assert_eq!(film.get_scroll_position(), 0.0);
+    assert!(panel(&ui) > moved);
+}
+
+/// While the Films list can still scroll, the Develop panel around it
+/// takes none of the scroll: not the trackpad's momentum after a short
+/// flick, and not short gestures in a row, up or down.
+#[test]
+fn film_list_keeps_every_scroll_while_it_can_move() {
+    use crate::control::widgets;
+    use i_slint_core::input::{BackendMouseEvent, TouchPhase};
+    use i_slint_core::lengths::LogicalPoint;
+
+    let Some(starter) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK") else {
+        assert_ne!(std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(), Ok("1"));
+        return;
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let catalog = root.join("archive.sqlite3");
+    let source = root.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let mut ui = Harness::new(&catalog, &source);
+    ui.resize(1440, 900);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.editor.set_data_root(Some(root));
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    run("film.pack.install", json!({"path": Path::new(&starter)}));
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    run(
+        "develop.section",
+        json!({"section": "all", "expanded": true}),
+    );
+    let app = ui.app.clone_strong();
+    let film = app.global::<FilmBrowserState>();
+    let row = 22.0;
+    film.set_list_height(3.0 * row);
+    ui.render();
+    let bottom = 3.0 * row - film.get_rows().row_count() as f32 * row;
+    assert!(bottom < -40.0, "the list must overflow");
+    film.set_scroll_position((bottom / 2.0).round());
+    ui.render();
+    let panel = |ui: &Harness| {
+        widgets::find(&ui.app, "develop.film.filter")
+            .unwrap()
+            .rect()
+            .1
+    };
+    // Trackpad events over the list, each with its phase, as the
+    // platform sends them: the fingers' gesture, then its momentum.
+    let send_at = |ui: &mut Harness, at: slint::LogicalPosition, events: &[(TouchPhase, f32)]| {
+        for &(phase, delta_y) in events {
+            ui.dispatch(WindowEvent::internal(BackendMouseEvent::Wheel {
+                position: LogicalPoint::new(at.x, at.y),
+                delta_x: 0.0,
+                delta_y,
+                phase,
+            }));
+            ui.wait(16);
+            ui.render();
+        }
+    };
+    let send = |ui: &mut Harness, events: &[(TouchPhase, f32)]| {
+        let at = widgets::find(&ui.app, "develop.film.list")
+            .unwrap()
+            .point(0.5, 0.5);
+        send_at(ui, at, events);
+    };
+    use TouchPhase::{Ended, Moved, Started};
+    let top = panel(&ui);
+
+    // A short flick down, then its momentum.
+    let before = film.get_scroll_position();
+    send(
+        &mut ui,
+        &[
+            (Started, 0.0),
+            (Moved, -4.0),
+            (Moved, -4.0),
+            (Ended, 0.0),
+            (Started, -3.0),
+            (Moved, -2.0),
+            (Moved, -2.0),
+            (Moved, -1.0),
+            (Ended, 0.0),
+        ],
+    );
+    assert_eq!(film.get_scroll_position(), before - 16.0);
+    assert_eq!(panel(&ui), top, "the momentum stays with the list");
+
+    // Short gestures in a row, up and down, each starting with a move.
+    for delta_y in [3.0, 3.0, -3.0, 3.0, -3.0, -3.0] {
+        let before = film.get_scroll_position();
+        send(
+            &mut ui,
+            &[(Started, delta_y), (Moved, delta_y), (Ended, 0.0)],
+        );
+        ui.wait(100);
+        ui.render();
+        assert_eq!(film.get_scroll_position(), before + 2.0 * delta_y);
+        assert_eq!(panel(&ui), top, "a short gesture stays with the list");
+    }
+
+    // A gesture over the panel outside the list still scrolls the panel,
+    // its momentum too.
+    ui.wait(1_000);
+    let list = film.get_scroll_position();
+    let at = widgets::find(&ui.app, "develop.film.filter")
+        .unwrap()
+        .point(0.5, 0.5);
+    send_at(
+        &mut ui,
+        at,
+        &[(Started, 0.0), (Moved, -10.0), (Moved, -10.0), (Ended, 0.0)],
+    );
+    let flicked = panel(&ui);
+    assert!(flicked < top - 10.0, "{flicked} < {top} - 10");
+    send_at(
+        &mut ui,
+        at,
+        &[(Started, -8.0), (Moved, -6.0), (Moved, -4.0), (Ended, 0.0)],
+    );
+    assert!(panel(&ui) < flicked, "the momentum scrolls the panel");
+    assert_eq!(film.get_scroll_position(), list);
+}
+
+/// The Film options show greyed before a film is picked, so moving between
+/// a photo without a film and one with a film, or between films, doesn't
+/// move the controls or the sections below.
+#[test]
+fn film_section_keeps_its_height_with_and_without_a_film() {
+    use crate::control::widgets;
+
+    let Some(starter) = lysarkiv_env::var_os("LYSARKIV_FILM_PACK") else {
+        assert_ne!(std::env::var("FILM_MODEL_REQUIRE_DATA").as_deref(), Ok("1"));
+        return;
+    };
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let catalog = root.join("archive.sqlite3");
+    let source = root.join("photo.pef");
+    std::fs::write(&source, b"raw").unwrap();
+    let mut ui = Harness::new(&catalog, &source);
+    ui.resize(1440, 1600);
+    layout::install(&ui.app, &ui.editor.commands, Some(&catalog), || {});
+    ui.editor.set_data_root(Some(root));
+    let commands = Rc::clone(&ui.editor.commands);
+    let run = |id, params| commands.execute(id, &params).expect(id);
+    run("film.pack.install", json!({"path": Path::new(&starter)}));
+    run("develop.panel.move", json!({"section": "film", "to": 0}));
+    run(
+        "develop.section",
+        json!({"section": "all", "expanded": false}),
+    );
+    run(
+        "develop.section",
+        json!({"section": "film", "expanded": true}),
+    );
+    let app = ui.app.clone_strong();
+    let film = app.global::<FilmState>();
+    // Where each Film control and the next section's heading are.
+    let layout = |ui: &mut Harness| {
+        ui.render();
+        widgets::list(&ui.app)
+            .into_iter()
+            .filter(|widget| {
+                widget.id.starts_with("develop.film.")
+                    && !widget.id.starts_with("develop.film.row.")
+                    && !widget.id.starts_with("develop.film.menu.")
+                    || widget.id == "develop.section.presets"
+            })
+            .map(|widget| (widget.id.clone(), widget.rect().1))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let without = layout(&mut ui);
+    assert_eq!(film.get_route(), "No film chosen");
+    for id in [
+        "develop.film.paper",
+        "develop.film.grade",
+        "develop.film.exposure_ev",
+        "develop.film.slide_view_gain",
+    ] {
+        assert!(without.contains_key(id), "{id} shows without a film");
+    }
+    let pick = |name: &str| {
+        let hash = app
+            .global::<FilmBrowserState>()
+            .get_rows()
+            .iter()
+            .find(|row| row.name == name && !row.hash.is_empty())
+            .expect(name)
+            .hash;
+        run("develop.film.stock", json!({"sha256": hash.as_str()}));
+    };
+    // A print film whose pack misses its paper, so it has a status and
+    // several licence credits, then a scanned slide film.
+    for name in ["Kodak Portra 400", "Fujifilm Provia 100F"] {
+        pick(name);
+        assert!(film.get_has_look());
+        assert_eq!(layout(&mut ui), without, "{name} moves nothing");
+    }
+    // The notes keep their full text for screen readers.
+    let notes = widgets::find(&app, "develop.film.notes").unwrap();
+    assert!(
+        notes
+            .label
+            .as_deref()
+            .is_some_and(|label| label.contains(film.get_look_credit().as_str()))
+    );
+    run("edit.undo", json!({}));
+    run("edit.undo", json!({}));
+    assert!(!film.get_has_look());
+    assert_eq!(layout(&mut ui), without);
+}

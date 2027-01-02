@@ -23,7 +23,7 @@ fn multigrade_pack() -> Option<PathBuf> {
 }
 
 #[test]
-fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
+fn calibrated_paper_uses_grade_instead_of_filtration_sliders() {
     let Some(pack) = multigrade_pack() else {
         return;
     };
@@ -68,12 +68,14 @@ fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
         grades.labels.row_data(grades.selected as usize).unwrap(),
         "2 (Normal)"
     );
-    assert!(
-        !state
-            .get_controls()
-            .iter()
-            .any(|row| row.id.starts_with("filtration_"))
-    );
+    // The filter sliders keep their place but can't be changed.
+    let filters: Vec<_> = state
+        .get_controls()
+        .iter()
+        .filter(|row| row.id.starts_with("filtration_"))
+        .collect();
+    assert_eq!(filters.len(), 2);
+    assert!(filters.iter().all(|row| !row.adjustable));
     let editor = Rc::clone(&ui.editor);
     let look = || {
         editor
@@ -126,7 +128,12 @@ fn calibrated_paper_shows_grade_instead_of_filtration_sliders() {
     run("edit.undo", json!({}));
     assert_eq!(look(), before);
     run("develop.film.paper", json!({"sha256": "scan"}));
-    assert!(option(&app, "grade").is_none());
+    assert!(!option(&app, "grade").expect("the Grade row").enabled);
+    assert!(
+        commands
+            .execute("develop.film.grade", &json!({"grade": "2"}))
+            .is_err()
+    );
 }
 
 #[test]
@@ -215,7 +222,7 @@ fn film_development_uses_measured_times_and_follows_the_stock() {
     );
     run("develop.film.development", json!({"minutes": "7"}));
     stock("Agfa APX 100 (1995), Refinal");
-    assert!(option(&app, "development").is_none());
+    assert!(!development().enabled);
     assert_eq!(time(), None);
 }
 
