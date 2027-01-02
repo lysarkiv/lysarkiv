@@ -324,8 +324,9 @@ fn film_browser_filters_sorts_and_remembers_favourites_and_list_height() {
 }
 
 /// The Films list scrolls on its own until it reaches its top or bottom. A
-/// new scroll there moves the Develop panel instead, but a scroll that runs
-/// into the end stops there rather than carrying on into the panel.
+/// deliberate push past that end moves the Develop panel instead, but a
+/// scroll that runs into the end, or a run of short scrolls, stops there
+/// rather than carrying on into the panel.
 #[test]
 fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
     use crate::control::widgets;
@@ -373,11 +374,12 @@ fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
             ui.render();
         }
     };
-    // A trackpad gesture over the list, then a pause that ends it.
-    let gesture = |ui: &mut Harness, moves: &[f32]| {
+    // A trackpad gesture at a point across the list (its gutter is at the
+    // right edge).
+    let flick = |ui: &mut Harness, across: f32, moves: &[f32]| {
         let at = widgets::find(&ui.app, "develop.film.list")
             .unwrap()
-            .point(0.5, 0.5);
+            .point(across, 0.5);
         let phases = std::iter::once((TouchPhase::Started, 0.0))
             .chain(moves.iter().map(|&delta_y| (TouchPhase::Moved, delta_y)))
             .chain(std::iter::once((TouchPhase::Ended, 0.0)));
@@ -391,6 +393,10 @@ fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
             ui.wait(16);
             ui.render();
         }
+    };
+    // A gesture over the rows, then a pause that ends it.
+    let gesture = |ui: &mut Harness, moves: &[f32]| {
+        flick(ui, 0.5, moves);
         settle(ui);
         ui.wait(1_000);
     };
@@ -414,8 +420,21 @@ fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
     gesture(&mut ui, &[-100.0, -100.0, -100.0]);
     assert_eq!(film.get_scroll_position(), bottom);
     assert_eq!(panel(&ui), top);
-    // A new gesture at the bottom scrolls the panel.
-    gesture(&mut ui, &[-8.0, -8.0]);
+    // Short scrolls in a row stop at the bottom too, over the rows and
+    // over the gutter, with short pauses between them.
+    for across in [0.5, 0.99, 0.5, 0.99, 0.5] {
+        flick(&mut ui, across, &[-4.0, -4.0]);
+        ui.wait(450);
+        ui.render();
+    }
+    settle(&mut ui);
+    assert_eq!(film.get_scroll_position(), bottom);
+    assert_eq!(panel(&ui), top);
+    // Pushing on past the bottom adds up, and once it is a deliberate
+    // push, the panel scrolls.
+    gesture(&mut ui, &[-30.0, -30.0]);
+    assert_eq!(panel(&ui), top);
+    gesture(&mut ui, &[-30.0, -8.0]);
     assert_eq!(film.get_scroll_position(), bottom);
     let moved = panel(&ui);
     assert!(moved < top, "{moved} < {top}");
@@ -425,7 +444,8 @@ fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
     assert_eq!(panel(&ui), moved);
 
     // The same for the mouse wheel: up to the top, a turn that follows
-    // at once stops there, and the next one scrolls the panel.
+    // at once stops there, a small turn later still does, and turning on
+    // past the top scrolls the panel.
     wheel(&mut ui, 200.0);
     assert_eq!(film.get_scroll_position(), 0.0);
     ui.wait(100);
@@ -433,7 +453,11 @@ fn film_list_passes_scrolling_on_to_the_panel_at_its_ends() {
     settle(&mut ui);
     assert_eq!(panel(&ui), moved);
     ui.wait(1_000);
-    wheel(&mut ui, 10.0);
+    wheel(&mut ui, 60.0);
+    settle(&mut ui);
+    assert_eq!(panel(&ui), moved);
+    ui.wait(1_000);
+    wheel(&mut ui, 60.0);
     settle(&mut ui);
     assert_eq!(film.get_scroll_position(), 0.0);
     assert!(panel(&ui) > moved);

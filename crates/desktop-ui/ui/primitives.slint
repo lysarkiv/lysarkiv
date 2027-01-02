@@ -176,29 +176,64 @@ export component LookListScrollView inherits Rectangle {
     out property <length> visible-width <=> list.width;
     in-out property <length> viewport-height;
     in-out property <length> viewport-y;
-    // A scroll within this long of the list's last one continues it.
+    // A scroll within this long of the one that moved the list runs on
+    // from it, so a flick that reaches the top or bottom stops there.
     property <duration> latch: 300ms;
-    // When the list last scrolled, or held a scroll at its end.
+    // After that, scrolls past the end add up, and only once they come to
+    // this much does the panel take over. A run of short scrolls stops at
+    // the end; a deliberate push past it moves the panel.
+    property <length> push-limit: 120px;
+    // When the list last moved or held a scroll.
     property <duration> last-scroll: -1s;
+    // Whether the scrolls coming in still run on from one that moved the
+    // list.
+    property <bool> arriving;
+    // How far the scrolls have pushed past the end, signed as delta-y.
+    property <length> push;
     min-height: Metrics.scroll-thumb-min-length + 2 * Metrics.space-xs;
     horizontal-stretch: 1;
 
-    // Beneath the list: the wheel over a row comes here, and what this
-    // rejects goes on to the panel.
+    // The wheel over the gutter moves the list too.
+    changed viewport-y => {
+        root.last-scroll = animation-tick();
+        root.arriving = true;
+        root.push = 0px;
+    }
+
+    // Beneath the list and its gutter: the wheel over a row comes here, as
+    // does what the gutter rejects at an end. What this rejects goes on to
+    // the panel.
     TouchArea {
-        width: list.width;
+        width: root.width;
         height: root.height;
         scroll-event(event) => {
             if event.delta-y == 0 {
                 return reject;
             }
+            let now = animation-tick();
             let before = root.viewport-y;
             root.viewport-y = max(min(0px, root.height - root.viewport-height),
                 min(0px, before + event.delta-y));
-            if root.viewport-y != before
-                || animation-tick() - root.last-scroll < root.latch {
-                root.last-scroll = animation-tick();
+            if root.viewport-y != before {
+                root.last-scroll = now;
+                root.arriving = true;
+                root.push = 0px;
                 return accept;
+            }
+            if root.arriving && now - root.last-scroll < root.latch {
+                root.last-scroll = now;
+                return accept;
+            }
+            root.arriving = false;
+            root.last-scroll = now;
+            if (root.push > 0px) != (event.delta-y > 0px) {
+                root.push = 0px;
+            }
+            if abs(root.push) < root.push-limit {
+                root.push += event.delta-y;
+                if abs(root.push) < root.push-limit {
+                    return accept;
+                }
             }
             reject
         }
