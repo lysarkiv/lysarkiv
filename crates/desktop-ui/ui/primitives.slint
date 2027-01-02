@@ -167,11 +167,11 @@ export component PanelScrollView inherits Rectangle {
 
 // A scrollable list inside the Develop panel's own scroll view (the Film
 // and Presets lists). The wheel scrolls the list while it can move that
-// way. At its top or bottom a new scroll passes on to the panel around it,
-// as nested scroll views do on macOS; a scroll that reaches the end, and
-// the momentum after it, stops there instead of moving the panel. (The
-// Presets list still takes its wheel input through a Flickable laid over
-// it in adjustments.slint, which keeps every scroll.)
+// way. At its top or bottom, a deliberate push past the end passes on to
+// the panel around it; a scroll that reaches the end, the momentum after
+// it, and short scrolls in a row stop there instead of moving the panel.
+// (The Presets list still takes its wheel input through a Flickable laid
+// over it in adjustments.slint, which keeps every scroll.)
 export component LookListScrollView inherits Rectangle {
     out property <length> visible-width <=> list.width;
     in-out property <length> viewport-height;
